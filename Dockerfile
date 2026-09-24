@@ -6,6 +6,7 @@ COPY . .
 RUN CGO_ENABLED=1 go build -o /out/api ./cmd/api && CGO_ENABLED=1 go build -o /out/migrate ./cmd/migrate
 
 FROM debian:bookworm-slim
+RUN apt-get update && apt-get install --no-install-recommends -y ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 app && mkdir /data && chown app:app /data
 COPY --from=build /out/api /usr/local/bin/api
 COPY --from=build /out/migrate /usr/local/bin/migrate
