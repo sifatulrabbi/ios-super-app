@@ -261,7 +261,7 @@ V1 must implement the following product infrastructure.
 - Per-account, per-device six-digit app PIN.
 - Local PIN verification.
 - PIN retry throttling.
-- PIN recovery using email verification/OTP.
+- Dedicated Forgot PIN flow using an email OTP.
 - Account picker for previously used local accounts.
 - Per-account workspace directories.
 - Per-account shell SQLite database.
@@ -300,7 +300,6 @@ V1 must implement the following product infrastructure.
 - Device/installation tracking.
 - Link a device record to a WorkOS user/session.
 - PIN-recovery orchestration.
-- Account/device status contract designed to support future revocation/wipe.
 - Health endpoint.
 - Structured logging.
 - Database migrations.
@@ -333,6 +332,7 @@ Do **not** implement the following unless a later task specifically requests the
 - server module backup;
 - cross-device module synchronization;
 - remote wipe execution;
+- remote account deletion or workspace-wipe propagation;
 - per-module notification preferences;
 - user deletion of notification-history entries;
 - light theme;
@@ -504,8 +504,8 @@ Static iOS launch screen
 → WorkOS email verification if required
 → Authentication succeeds
 → Register/upsert device with Go backend
-→ Create six-digit local PIN
 → Create local account/workspace registry entry
+→ Create six-digit local PIN
 → Initialize workspace
 → Home
 ```
@@ -563,7 +563,7 @@ Flow:
 Select remembered account
 → WorkOS authentication
 → Confirm WorkOS user ID matches selected local account
-→ Create a NEW six-digit PIN for this login/device session
+→ Enter the existing six-digit PIN, or use Forgot PIN
 → Attach existing local workspace
 → Initialize
 → Home
@@ -721,7 +721,10 @@ Show only basic identity metadata:
 Provide:
 
 - select/login;
-- `Remove from this iPhone`.
+- an `X` action to remove the local account and its data from this iPhone after destructive confirmation;
+- an `Add Account` action to sign in as a different account and create a separate local workspace and PIN.
+
+Every remembered account remains listed after logout. Signing in as another WorkOS identity creates another local account; it does not overwrite or erase any existing workspace.
 
 ## 9.3 Remove from this iPhone
 
@@ -750,7 +753,8 @@ The app PIN is:
 - exactly six digits in V1;
 - per account;
 - per device;
-- created after each fresh WorkOS login on that device;
+- created when an account first gets a local workspace on that device;
+- retained when that account logs out and keeps local data;
 - used for normal local unlock;
 - independent from the iPhone passcode;
 - not Face ID-backed in V1.
@@ -803,18 +807,18 @@ A successful PIN unlock resets the failure counter.
 
 ## 10.4 PIN creation
 
-After every fresh WorkOS login on that device:
+When an account first signs in on this device:
 
 ```text
 WorkOS login succeeds
-→ identify/create local workspace
+→ create local workspace
 → user creates six-digit PIN
 → confirm PIN
 → store new local verifier
 → start workspace
 ```
 
-If the account has an existing local workspace, the new PIN does not modify its module data.
+If the account already has a local workspace, successful WorkOS login leads to the existing PIN screen. Login alone never replaces that PIN. Forgot PIN is the only recovery path for replacing it without deleting the workspace.
 
 ## 10.5 Forgot PIN
 
@@ -832,47 +836,35 @@ Locked screen
 → existing local module data remains unchanged
 ```
 
-### Preferred V1 recovery implementation
+### V1 recovery boundary
 
-Use WorkOS **Magic Auth** as the email-code mechanism rather than inventing an independent OTP email system.
-
-WorkOS Magic Auth currently provides a six-digit one-time code and can deliver the email. Codes currently expire after 10 minutes.
-
-References:
-
-- https://workos.com/docs/authkit/magic-auth
-- https://workos.com/docs/reference/authkit/magic-auth
-
-The Go server should orchestrate PIN recovery so the WorkOS API key remains server-side.
+Forgot PIN is a dedicated app-PIN recovery flow. It is not WorkOS password reset, WorkOS email verification, or a second sign-in flow. WorkOS remains the source of the account identity and trusted email address. The Go backend owns the separate recovery challenge, email delivery, expiry, one-time use, and rate limits. Do not use WorkOS Magic Auth as a substitute: it is an authentication method, not a standalone PIN-recovery verifier.
 
 Suggested flow:
 
 ```text
 POST /v1/pin-recovery/start
-Authorization: existing WorkOS session, when available
+Authorization: valid WorkOS session
 
 Go server
 → determine authenticated user/email
-→ request WorkOS Magic Auth challenge
-→ store challenge metadata, never the raw code
-→ WorkOS sends email
+→ create a dedicated six-digit PIN-recovery challenge
+→ store a verifier and challenge metadata, never the raw code
+→ send the code to the account's trusted email address
 → return challenge ID
 
 POST /v1/pin-recovery/verify
 → challenge ID + six-digit code
-→ server verifies through WorkOS Magic Auth authentication
-→ server verifies returned user matches the target account
+→ server verifies the dedicated challenge for that account
 → mark challenge consumed
-→ return short-lived reset authorization
+→ return a verified success response
 
 iOS
-→ accepts reset authorization
+→ offers PIN creation in this recovery flow
 → replaces local PIN verifier
 ```
 
-If WorkOS changes its API, preserve the app-facing Go contract and update only the backend integration.
-
-If the existing WorkOS session is terminally invalid, fall back to full WorkOS login rather than allowing an unauthenticated caller to reset a remembered account's PIN.
+If the WorkOS session is terminally invalid, the user first signs in again. That sign-in leads to the existing PIN screen; it does not set a new PIN. The user can then enter the PIN or choose the dedicated Forgot PIN flow.
 
 ---
 
@@ -946,8 +938,7 @@ Logout is stronger than lock.
 - stop module services;
 - cancel account/module background scheduling where possible;
 - cancel pending local notifications associated with that account when they represent future module work;
-- remove the active PIN verifier;
-- remove PIN throttle state;
+- retain the PIN verifier and throttle state when keeping local data;
 - end/clear the local WorkOS authentication session;
 - inform the backend/device record as best effort;
 - return to account selection/authentication.
@@ -959,7 +950,7 @@ The persisted in-app notification history can remain with the account workspace 
 ### Log out and keep local data
 
 - remove auth session;
-- remove PIN verifier;
+- keep the existing PIN verifier and throttle state;
 - keep account registry entry;
 - keep account workspace;
 - keep module data/settings/notifications;
@@ -969,7 +960,7 @@ Next login:
 
 ```text
 WorkOS authentication
-→ create a NEW local PIN
+→ enter the existing PIN, or use Forgot PIN
 → reconnect to existing workspace
 ```
 
@@ -2172,7 +2163,7 @@ Redact or prohibit:
 - PIN verifier/salt where unnecessary;
 - WorkOS access tokens;
 - WorkOS refresh tokens;
-- Magic Auth/OTP codes;
+- OTP codes;
 - SSH keys;
 - cookies;
 - Authorization headers;
@@ -2387,7 +2378,6 @@ Minimum conceptual schema:
 app_users (
     workos_user_id text primary key,
     email text not null,
-    status text not null,
     created_at timestamptz not null,
     updated_at timestamptz not null
 )
@@ -2409,16 +2399,13 @@ devices (
     os_version text null,
     app_version text null,
     app_build text null,
-    status text not null,
-    wipe_required boolean not null default false,
     created_at timestamptz not null,
     last_seen_at timestamptz not null,
-    revoked_at timestamptz null,
     unique (workos_user_id, installation_id)
 )
 ```
 
-V1 does not execute remote wipe, but the data model leaves room for future state.
+V1 tracks installations. It does not receive remote wipe or remote account-deletion commands. Add any future remote-management fields only when that feature is designed.
 
 Do not collect invasive fingerprinting data.
 
@@ -2426,21 +2413,21 @@ Do not collect invasive fingerprinting data.
 
 ## 39.3 pin_recovery_challenges
 
-If needed around WorkOS Magic Auth orchestration:
+For the dedicated Forgot PIN flow:
 
 ```sql
 pin_recovery_challenges (
     id uuid primary key,
     workos_user_id text not null,
-    device_id uuid null,
-    workos_magic_auth_id text not null,
+    device_id uuid not null,
+    code_verifier text not null,
     expires_at timestamptz not null,
     consumed_at timestamptz null,
     created_at timestamptz not null
 )
 ```
 
-Do not store the raw six-digit code.
+Do not store the raw six-digit code. Protect the verifier against offline guessing, and enforce server-side expiry, attempt limits, and one-time consumption.
 
 ## 39.4 Optional event/idempotency table
 
@@ -2510,17 +2497,12 @@ Response:
 ```json
 {
   "device": {
-    "id": "uuid",
-    "status": "active",
-    "wipe_required": false
-  },
-  "account": {
-    "status": "active"
+    "id": "uuid"
   }
 }
 ```
 
-Future fields can carry backup/sync capabilities without changing authentication.
+This endpoint does not order a local data wipe or report remote account-deletion state in V1.
 
 ## 40.3 PIN recovery start
 
@@ -2533,8 +2515,9 @@ Server:
 
 - validates user;
 - rate-limits;
-- creates WorkOS Magic Auth email challenge;
-- stores challenge metadata;
+- creates a dedicated PIN-recovery email code;
+- stores a protected code verifier and challenge metadata;
+- sends the code to the authenticated account's trusted email address;
 - returns opaque challenge ID.
 
 Response:
@@ -2567,43 +2550,13 @@ Request:
 Server:
 
 - verifies challenge belongs to authenticated account/device context;
-- verifies code through WorkOS;
-- verifies returned WorkOS user matches target user;
+- verifies the dedicated code with expiry and attempt limits;
 - marks challenge consumed;
-- returns a short-lived one-time reset authorization.
+- returns success without an extra reset token.
 
-Response example:
+The iOS app then offers PIN creation in that active recovery flow and writes the new local verifier. If the app process ends before the new PIN is saved, the user starts a new challenge. The backend never receives the new app PIN.
 
-```json
-{
-  "reset_token": "opaque-short-lived-value",
-  "expires_at": "..."
-}
-```
-
-The reset token is not an encryption secret. It only authorizes the client state transition to replace its local PIN verifier.
-
-## 40.5 Complete PIN reset
-
-Two reasonable implementations exist:
-
-### Option A — local completion
-
-The verify endpoint is sufficient. iOS validates the returned reset authorization internally and writes the new local PIN.
-
-### Option B — explicit completion endpoint
-
-```http
-POST /v1/pin-recovery/complete
-```
-
-This records an audit event that the reset completed.
-
-V1 may use Option A to keep the server smaller.
-
-The backend never receives the new app PIN.
-
-## 40.6 Logout
+## 40.5 Logout
 
 Recommended app-level endpoint:
 
@@ -2620,7 +2573,7 @@ Best effort:
 
 The iOS app must still clear local auth state even if this network request fails.
 
-## 40.7 Error envelope
+## 40.6 Error envelope
 
 Use a stable machine-readable shape:
 
@@ -2691,49 +2644,19 @@ But this UI is optional/not mandatory in V1.
 
 ---
 
-# 43. Future revocation and remote wipe plumbing
+# 43. Remote data management is not V1
 
-The long-term security rule is:
+V1 has no remote workspace wipe, remote deletion propagation, cloud restore, or backend command that deletes local data. Do not build remote-wipe fields, polling, APNs, or handlers merely for future use. Local workspace deletion happens only through a confirmed action on this iPhone.
 
-> Remotely removing/revoking a device should eventually remove its local account data.
-
-However, actual remote wipe is **not a V1 feature** because cloud backup does not exist yet.
-
-V1 should only avoid making it impossible later.
-
-Recommended plumbing:
-
-- `devices.status`;
-- `devices.wipe_required`;
-- stable device ID;
-- backend bootstrap response includes device state;
-- module data is already grouped under one account workspace directory;
-- auth and workspace deletion are coordinated through a central account manager.
-
-Later, a real remote wipe can be triggered through:
-
-- authenticated polling;
-- push notification/APNs;
-- WorkOS session revocation detection;
-- server device-state checks.
-
-Do not destructively wipe V1 data merely because of a transient auth/network error.
+WorkOS session validity is separate from workspace deletion. When connectivity returns and the session is found to be terminally invalid, return to login and keep the remembered account, its workspace, and its PIN. A transient network failure does not force logout.
 
 ---
 
-# 44. Account deletion behavior
+# 44. Local account deletion behavior
 
-Product decision:
+The account picker offers an `X` action that removes a remembered account and its workspace from this iPhone after destructive confirmation. The separate "Log out and erase local data" action has the same local-data consequence for the active account.
 
-If the backend authoritatively reports that an account was permanently deleted, its local workspace should be deleted.
-
-Important implementation rule:
-
-- this must be an explicit authoritative account-deleted state;
-- never infer account deletion from `401`, network failure, refresh failure, or missing backend data;
-- if external account deletion cannot be safely proven to an offline device in V1, defer destructive action until the server provides a trustworthy state.
-
-This prevents accidental local data loss.
+V1 never infers permission to erase local data from a `401`, a password reset, a network failure, or an external account event. Remote account deletion and cross-device workspace wipes are not V1 features.
 
 ---
 
@@ -2781,7 +2704,7 @@ Use this table as a behavioral invariant.
 | Scheduled module notifications may continue |    Yes |           Cancel future account work |
 | Notification history retained               |    Yes |               Yes if local data kept |
 | Recents retained                            |    Yes | Yes if local data kept, but inactive |
-| New PIN required                            |     No |                 Yes after next login |
+| New PIN required                            |     No | No if local data is kept; yes for a new account |
 
 ---
 
@@ -2862,7 +2785,7 @@ This allows a Browser module to delete its WebKit profile when:
 
 - Clear Module Data is confirmed;
 - Remove Account From This iPhone is confirmed;
-- future remote wipe executes.
+- the user removes the local account from this iPhone.
 
 Reference:
 
@@ -3089,7 +3012,8 @@ Actions may include:
 
 - revoke session;
 - remove device;
-- remote wipe after backup support exists.
+
+Remote local-data management is not part of V1.
 
 Rely on WorkOS session APIs where possible instead of recreating them.
 
@@ -3234,7 +3158,7 @@ It coordinates:
 - Keychain cleanup;
 - registry removal.
 
-This will also become the basis for future remote wipe.
+Do not call this operation from a remote event in V1.
 
 ---
 
@@ -3723,11 +3647,15 @@ Required areas:
 - PIN verifier correctness;
 - PIN throttle tiers;
 - throttle survives restart;
-- logout clears PIN/session state;
+- logout clears the auth session but keeps the PIN when local data is retained;
 - logout keep-data;
 - logout erase-data;
+- re-login to a remembered account requires its existing PIN;
+- login to a different account creates a separate workspace and PIN;
+- Forgot PIN replaces only the local PIN after its dedicated email challenge;
 - account picker behavior;
 - local account removal;
+- a terminal auth failure returns to login without deleting local data;
 - notification mark read/unread;
 - notification deep-link routing;
 - capability bus typed dispatch;
@@ -3785,6 +3713,7 @@ Test:
 - recovery challenge belongs to correct user;
 - challenge expiry;
 - challenge one-time consumption;
+- recovery challenge is distinct from WorkOS authentication and email verification;
 - OTP is never logged;
 - rate limiting;
 - logout best effort.
@@ -3798,6 +3727,10 @@ Minimum:
 - first auth handoff can be mocked;
 - PIN create;
 - PIN lock/unlock;
+- logout and re-login to a remembered account with its existing PIN;
+- add a different account without overwriting the first workspace;
+- account-picker `X` removes only the selected account after confirmation;
+- Forgot PIN resets the local PIN without changing WorkOS account credentials;
 - Home;
 - open module fixture;
 - Home button;
@@ -3966,10 +3899,9 @@ Deliverable: failures are diagnosable without Xcode.
 ## Phase 10 — PIN recovery
 
 - Go recovery endpoints;
-- WorkOS Magic Auth orchestration;
+- dedicated app-PIN email challenge and delivery;
 - email code;
 - verify;
-- reset authorization;
 - replace local PIN without touching module data.
 
 Deliverable: Forgot PIN end-to-end.
@@ -4001,11 +3933,15 @@ The shell is ready for module development only when all of these are true.
 - [ ] Auth tokens are stored in Keychain.
 - [ ] Go API validates WorkOS identity.
 - [ ] Device is tracked in Go backend.
+- [ ] Signing in to a remembered account requires its existing PIN and does not create a new one.
+- [ ] Signing in to a different account creates a separate workspace and PIN.
+- [ ] Account picker lists every remembered local account and offers confirmed local deletion.
 
 ## PIN
 
-- [ ] Fresh login requires PIN creation.
+- [ ] First login for a new local account requires PIN creation.
 - [ ] Normal reopen requires only PIN.
+- [ ] Logout with local data retained preserves the PIN for the next login.
 - [ ] Raw PIN is never stored.
 - [ ] Wrong attempts enforce required lockouts.
 - [ ] Restart cannot bypass lockout.
@@ -4131,7 +4067,7 @@ These are not missing requirements. They are intentionally postponed.
 - Backup encryption implementation.
 - First-party cloud object-storage provider.
 - Cross-device sync conflict resolution.
-- Remote wipe delivery channel.
+- All remote data management, including remote wipe and remote account-deletion propagation.
 - Remote feature flags.
 - Global command/search index.
 - Multiple instances per module.
@@ -4156,7 +4092,7 @@ These choices make the specification buildable, but can be changed later without
 - explicit SQL backend migrations.
 - structured rotating file logs up to about 14 days / bounded size.
 - alphabetic fixed shell items living in the same Home grid.
-- WorkOS Magic Auth as the email OTP mechanism for app-PIN recovery.
+- a dedicated backend-owned email OTP for app-PIN recovery, separate from WorkOS account authentication and email verification.
 - local-first behavior during transient network outages.
 - 30-minute repeated PIN lockouts after the explicitly defined 15-attempt tier.
 - test fixture module for infrastructure validation.
@@ -4254,12 +4190,6 @@ Pay particular attention to background execution and executable-code rules.
 - Email verification  
   https://workos.com/docs/authkit/email-verification
 
-- Magic Auth  
-  https://workos.com/docs/authkit/magic-auth
-
-- Magic Auth API  
-  https://workos.com/docs/reference/authkit/magic-auth
-
 - Password reset  
   https://workos.com/docs/reference/authkit/password-reset
 
@@ -4337,18 +4267,19 @@ For quick orientation, this is the final set of decisions captured from the brai
 | PIN scope                          | Per account + per device                              |
 | PIN validation                     | Local                                                 |
 | PIN storage                        | Verifier only, Keychain                               |
-| PIN after login                    | Always create a new PIN                               |
-| PIN recovery                       | Email six-digit OTP; prefer WorkOS Magic Auth via Go  |
+| PIN after login                    | New account: create PIN; remembered account: existing PIN |
+| PIN recovery                       | Dedicated email six-digit OTP via Go backend          |
 | Normal reopen                      | PIN only                                              |
 | Face ID                            | Not V1                                                |
 | Default lock                       | Immediately                                           |
 | Lock options                       | Immediate / 5m / 30m / 1h / Never                     |
 | Lock vs background                 | Lock UI; supported background activity may continue   |
 | Process restart                    | PIN required before modules init                      |
-| Logout                             | Stops module/background work and clears auth/PIN      |
+| Logout                             | Stops module/background work and clears auth; keeps PIN with local data |
 | Logout keep data                   | Supported                                             |
 | Logout erase data                  | Supported                                             |
 | Local accounts                     | Remembered account picker                             |
+| Logout with local data             | Keep workspace and PIN; re-login then enter PIN       |
 | Cloud module data                  | None V1                                               |
 | Future backups                     | iCloud + first-party server                           |
 | Custom encryption                  | Not V1                                                |
@@ -4394,7 +4325,7 @@ For quick orientation, this is the final set of decisions captured from the brai
 | Browser cookies/login              | Persistent, account-scoped                            |
 | Background execution               | Only supported iOS mechanisms                         |
 | Remote session/device view         | Future/optional                                       |
-| Future remote revoke               | Should eventually wipe local data after backup exists |
+| Remote data management             | Not V1                                                |
 | Module data on server              | None V1                                               |
 
 ---
