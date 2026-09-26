@@ -32,13 +32,15 @@ const nowUnix = 1800000000
 var canonicalULID = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 
 type testApp struct {
-	handler  http.Handler
-	db       *sqlite.DB
-	key      *rsa.PrivateKey
-	now      time.Time
-	logs     *bytes.Buffer
-	jwks     *httptest.Server
-	jwksHits *atomic.Int64
+	handler       http.Handler
+	db            *sqlite.DB
+	key           *rsa.PrivateKey
+	issuer        string
+	now           time.Time
+	logs          *bytes.Buffer
+	jwks          *httptest.Server
+	jwksHits      *atomic.Int64
+	discoveryHits *atomic.Int64
 }
 
 type stubRefresher struct{ token string }
@@ -91,10 +93,19 @@ func newTestApp(t *testing.T) *testApp {
 		t.Fatal(err)
 	}
 	hits := &atomic.Int64{}
+	discoveryHits := &atomic.Int64{}
 	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(jwksBody)
+		switch r.URL.Path {
+		case "/user_management/client_test/.well-known/openid-configuration":
+			discoveryHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"issuer": "http://" + r.Host + "/user_management/client_test", "jwks_uri": "http://" + r.Host + "/sso/jwks/client_test"})
+		case "/sso/jwks/client_test":
+			hits.Add(1)
+			_, _ = w.Write(jwksBody)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(jwks.Close)
 	db, err := sqlite.Open(filepath.Join(t.TempDir(), "test.sqlite"))
@@ -106,18 +117,23 @@ func newTestApp(t *testing.T) *testApp {
 		t.Fatal(err)
 	}
 	now := time.Unix(nowUnix, 0)
-	verifier, err := workos.NewVerifier(workos.Config{JWKSURL: jwks.URL, Issuer: "https://api.workos.com", ClientID: "client_test", Clock: func() time.Time { return now }, AllowInsecureLoopbackForTests: true})
+	config, err := workos.DiscoverConfig(context.Background(), "client_test", jwks.URL, jwks.Client(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Clock = func() time.Time { return now }
+	verifier, err := workos.NewVerifier(config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	logs := &bytes.Buffer{}
 	handler := httpapi.New(bootstrap.New(verifier, db, func() time.Time { return now }), db.Ready, slog.New(slog.NewJSONHandler(logs, nil)))
-	return &testApp{handler: handler, db: db, key: key, now: now, logs: logs, jwks: jwks, jwksHits: hits}
+	return &testApp{handler: handler, db: db, key: key, issuer: config.Issuer, now: now, logs: logs, jwks: jwks, jwksHits: hits, discoveryHits: discoveryHits}
 }
 
 func (a *testApp) token(t *testing.T, overrides map[string]any) string {
 	t.Helper()
-	claims := map[string]any{"iss": "https://api.workos.com", "sub": "user_one", "client_id": "client_test", "sid": "session_one", "iat": a.now.Add(-time.Minute).Unix(), "exp": a.now.Add(time.Hour).Unix()}
+	claims := map[string]any{"iss": a.issuer, "sub": "user_one", "client_id": "client_test", "sid": "session_one", "iat": a.now.Add(-time.Minute).Unix(), "exp": a.now.Add(time.Hour).Unix()}
 	for k, v := range overrides {
 		if v == nil {
 			delete(claims, k)
@@ -179,6 +195,9 @@ func TestBootstrapCreatesOneAccountScopedInstallationAndRetriesReturnItsID(t *te
 	}
 	if responseData(t, retry)["data"].(map[string]any)["device_id"] != data["device_id"] {
 		t.Fatal("retry changed device ID")
+	}
+	if app.discoveryHits.Load() != 1 {
+		t.Fatalf("WorkOS discovery repeated during bootstrap: %d", app.discoveryHits.Load())
 	}
 	other := app.request(t, app.token(t, map[string]any{"sub": "user_two"}), body)
 	if other.Code != http.StatusOK {
@@ -282,6 +301,7 @@ func TestBootstrapRejectsUnverifiedTokensWithoutWritingRows(t *testing.T) {
 		"invalid signature": forged,
 		"expired":           app.token(t, map[string]any{"exp": app.now.Add(-time.Second).Unix()}),
 		"wrong issuer":      app.token(t, map[string]any{"iss": "https://attacker.example"}),
+		"bare API issuer":   app.token(t, map[string]any{"iss": app.jwks.URL}),
 		"wrong client":      app.token(t, map[string]any{"client_id": "client_other"}),
 		"missing session":   app.token(t, map[string]any{"sid": nil}),
 		"missing subject":   app.token(t, map[string]any{"sub": nil}),

@@ -4,7 +4,7 @@ V1 is a native iPhone shell with a small Go backend. The canonical product contr
 
 ## Run the Go API
 
-Put the verified staging `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `WORKOS_ISSUER`, and `WORKOS_JWKS_URL` in the ignored `.env` file. Docker Compose reads that file automatically. The API key stays server-side and is needed only to rotate WorkOS refresh tokens; never include it in iOS configuration. Then run:
+Put the verified staging `WORKOS_CLIENT_ID` and `WORKOS_API_KEY` in the ignored `.env` file. Docker Compose reads that file automatically. The API discovers the application's exact token issuer and signing-key URL from WorkOS using the client ID, rather than trusting copied issuer/JWKS strings. The API key stays server-side and is needed only to rotate WorkOS refresh tokens; never include it in iOS configuration. Then run:
 
 ```sh
 make up
@@ -17,11 +17,11 @@ make health
 
 The first backend slice validates a WorkOS AuthKit session access token and registers an account-scoped app installation. It does not handle WorkOS sign-in, local workspaces, app PINs, or recovery. The server stores no bearer token, password, PIN, or module data. The `device_id` it returns is a server record identifier, not proof of a particular physical iPhone or an authorization credential.
 
-Set `DATABASE_PATH`, `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `WORKOS_ISSUER`, and `WORKOS_JWKS_URL` in the process environment. The JWKS URL must be the WorkOS session-token JWKS for the configured client, as described in [WorkOS session-token documentation](https://workos.com/docs/reference/authkit/session-tokens). The issuer must match the actual WorkOS staging token exactly, including any custom AuthKit domain. The API key is used only for server-side refresh, not JWT verification. Do not commit real configuration or credentials.
+Set `DATABASE_PATH`, `WORKOS_CLIENT_ID`, and `WORKOS_API_KEY` in the process environment. At startup, the API reads the issuer and JWKS URL from the application's [WorkOS OIDC discovery document](https://workos.com/docs/cli/emulate#oidc-discovery). The AuthKit session issuer includes a `/user_management/<client-id>` path; the bare `https://api.workos.com` origin is not its issuer. In a multi-application WorkOS environment, [the issuer may refer to the default application](https://workos.com/docs/authkit/applications#access-token-claims), while the JWT's `client_id` identifies the current application. Discovery is bound to WorkOS's HTTPS origin and the configured application's JWKS endpoint, and fails closed if unavailable or malformed. The API key is used only for server-side refresh, not JWT verification. Do not commit real configuration or credentials.
 
 ```sh
 DATABASE_PATH=/tmp/ios-super-app.sqlite go run ./cmd/migrate
-DATABASE_PATH=/tmp/ios-super-app.sqlite WORKOS_CLIENT_ID=client_your_staging_id WORKOS_API_KEY=sk_your_local_secret WORKOS_ISSUER=https://api.workos.com WORKOS_JWKS_URL=https://api.workos.com/sso/jwks/client_your_staging_id LISTEN_ADDR=127.0.0.1:8435 go run ./cmd/api
+DATABASE_PATH=/tmp/ios-super-app.sqlite WORKOS_CLIENT_ID=client_your_staging_id WORKOS_API_KEY=sk_your_local_secret LISTEN_ADDR=127.0.0.1:8435 go run ./cmd/api
 go test ./...
 go vet ./...
 go build ./...
@@ -33,4 +33,4 @@ Run migration explicitly before starting the API; startup never changes the sche
 
 `POST /v1/auth/refresh` accepts JSON `{"refresh_token":"..."}` over HTTPS. The API exchanges it with WorkOS using the server-only API key and returns rotated `access_token` and `refresh_token` in the same success envelope. Invalid refresh credentials return 401; upstream failure returns 503. The client must replace its Keychain pair on every successful rotation. Never log or persist the raw token on the server, and do not cache a successful refresh response.
 
-The backend accepts only a WorkOS-signed user session token with configured issuer and client ID, valid timestamps, and a session ID. The WorkOS session-token example does not include `aud`, so this slice does not require it; staging token shape remains an integration check before release. JWKS keys are cached for five minutes, so a newly rotated signing key can be rejected until refresh. A real staging sign-in and iPhone demonstration belong to later child issues.
+The backend accepts only a WorkOS-signed user session token with the discovered issuer and configured client ID, valid timestamps, and a session ID. The WorkOS session-token example does not include `aud`, so this slice does not require it. JWKS keys are cached for five minutes, so a newly rotated signing key can be rejected until refresh. A real staging sign-in and iPhone demonstration are part of ISA-14 verification.

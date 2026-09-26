@@ -22,10 +22,8 @@ func main() {
 	path := os.Getenv("DATABASE_PATH")
 	clientID := os.Getenv("WORKOS_CLIENT_ID")
 	apiKey := os.Getenv("WORKOS_API_KEY")
-	issuer := os.Getenv("WORKOS_ISSUER")
-	jwksURL := os.Getenv("WORKOS_JWKS_URL")
-	if path == "" || clientID == "" || apiKey == "" || issuer == "" || jwksURL == "" {
-		logger.Error("DATABASE_PATH, WORKOS_CLIENT_ID, WORKOS_API_KEY, WORKOS_ISSUER, and WORKOS_JWKS_URL are required")
+	if path == "" || clientID == "" || apiKey == "" {
+		logger.Error("DATABASE_PATH, WORKOS_CLIENT_ID, and WORKOS_API_KEY are required")
 		os.Exit(1)
 	}
 	db, err := sqlite.Open(path)
@@ -38,7 +36,15 @@ func main() {
 		logger.Error("database is not migrated; run cmd/migrate first")
 		os.Exit(1)
 	}
-	verifier, err := workos.NewVerifier(workos.Config{JWKSURL: jwksURL, Issuer: issuer, ClientID: clientID, Clock: time.Now})
+	discoveryClient := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	workosConfig, err := workos.DiscoverConfig(context.Background(), clientID, "https://api.workos.com", discoveryClient, false)
+	if err != nil {
+		logger.Error("WorkOS application discovery unavailable", "error", err)
+		os.Exit(1)
+	}
+	workosConfig.Clock = time.Now
+	workosConfig.OnReject = func(reason string) { logger.Warn("access token rejected", "reason", reason) }
+	verifier, err := workos.NewVerifier(workosConfig)
 	if err != nil {
 		logger.Error("invalid WorkOS configuration")
 		os.Exit(1)
