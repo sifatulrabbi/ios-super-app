@@ -21,6 +21,7 @@ enum AppConfiguration {
 
 @MainActor final class WorkOSAuthProvider: NSObject, AuthProvider, ASWebAuthenticationPresentationContextProviding {
     private let client = PublicClient(clientID: AppConfiguration.value("WorkOSClientID"))
+    private let refresher = ServerTokenRefresher(apiURL: AppConfiguration.apiURL)
     private var activeSession: ASWebAuthenticationSession?
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
@@ -64,14 +65,34 @@ enum AppConfiguration {
     }
 
     func refresh(_ token: String) async throws -> AuthTokens {
-        var request = URLRequest(url: AppConfiguration.apiURL.appending(path: "v1/auth/refresh"))
+        try await refresher.refresh(token)
+    }
+}
+
+@MainActor struct ServerTokenRefresher {
+    typealias Send = (URLRequest) async throws -> (Data, URLResponse)
+
+    private let apiURL: URL
+    private let send: Send
+
+    init(apiURL: URL, send: @escaping Send = { try await URLSession.shared.data(for: $0) }) {
+        self.apiURL = apiURL
+        self.send = send
+    }
+
+    func refresh(_ token: String) async throws -> AuthTokens {
+        var request = URLRequest(url: apiURL.appending(path: "v1/auth/refresh"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["refresh_token": token])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
+        let (data, response) = try await send(request)
+        guard let response = response as? HTTPURLResponse else {
+            throw BootstrapError.unavailable
+        }
+        if response.statusCode == 401 {
             throw BootstrapError.unauthorized
         }
+        guard response.statusCode == 200 else { throw BootstrapError.unavailable }
         let envelope = try JSONDecoder().decode(RefreshEnvelope.self, from: data)
         return AuthTokens(accessToken: envelope.data.accessToken, refreshToken: envelope.data.refreshToken)
     }

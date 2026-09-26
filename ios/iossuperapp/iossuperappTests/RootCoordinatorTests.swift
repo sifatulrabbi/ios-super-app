@@ -95,6 +95,23 @@ struct RootCoordinatorTests {
         #expect(bootstrap.requestCount == 2)
         #expect(coordinator.state == .serverRejected)
     }
+
+    @Test func temporaryRefreshFailureCanRetryWithoutSigningInAgain() async {
+        let auth = StubAuth()
+        auth.unavailableRefreshResponses = 1
+        let bootstrap = StubBootstrap()
+        bootstrap.unauthorizedResponses = 2
+        let coordinator = RootCoordinator(auth: auth, sessions: StubSessions(), installations: StubInstallations(), bootstrap: bootstrap)
+
+        await coordinator.signIn()
+        #expect(coordinator.state == .recoverableError)
+
+        await coordinator.retryBootstrap()
+        #expect(auth.signInCount == 1)
+        #expect(auth.refreshCount == 2)
+        #expect(bootstrap.requestCount == 3)
+        #expect(coordinator.state == .authenticatedSetup(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+    }
 }
 
 @MainActor private final class StubAuth: AuthProvider {
@@ -102,6 +119,7 @@ struct RootCoordinatorTests {
     var refreshCount = 0
     var cancelNext = false
     var rejectRefresh = false
+    var unavailableRefreshResponses = 0
 
     func signIn() async throws -> AuthTokens {
         signInCount += 1
@@ -112,6 +130,10 @@ struct RootCoordinatorTests {
     func refresh(_ token: String) async throws -> AuthTokens {
         refreshCount += 1
         if rejectRefresh { throw BootstrapError.unauthorized }
+        if unavailableRefreshResponses > 0 {
+            unavailableRefreshResponses -= 1
+            throw BootstrapError.unavailable
+        }
         return AuthTokens(accessToken: "new-access", refreshToken: "new-refresh")
     }
 }
