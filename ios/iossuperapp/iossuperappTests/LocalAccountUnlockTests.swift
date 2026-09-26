@@ -1,0 +1,252 @@
+import Foundation
+import Testing
+@testable import iossuperapp
+
+struct LocalAccountUnlockTests {
+    private static let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    private static let start: Int64 = 1_800_000_000_000
+
+    @Test func noStoreMeansNoRememberedAccountAndCreatesNothing() async throws {
+        let root = Self.makeRoot()
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials())
+
+        #expect(try await service.rememberedAccount() == nil)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test func rememberedAccountIsTheMostRecentlyUsedReadyAccount() async throws {
+        let root = Self.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = UnlockTestClock(Self.start)
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials(), pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read)
+        guard case let .needsPIN(first) = try await service.prepare(accountID: "user_one"),
+              case let .needsPIN(second) = try await service.prepare(accountID: "user_two"),
+              case .needsPIN = try await service.prepare(accountID: "user_pending") else {
+            Issue.record("Each new account should need a first PIN")
+            return
+        }
+        try await service.createPIN(accountID: "user_one", workspaceID: first, pin: "111111")
+        clock.advance(1_000)
+        try await service.createPIN(accountID: "user_two", workspaceID: second, pin: "222222")
+        #expect(try await service.rememberedAccount() == RememberedAccount(accountID: "user_two", workspaceID: second))
+
+        clock.advance(1_000)
+        #expect(try await service.unlock(accountID: "user_one", workspaceID: first, pin: "111111") == .unlocked)
+        #expect(try await service.rememberedAccount() == RememberedAccount(accountID: "user_one", workspaceID: first))
+    }
+
+    @Test func correctPINUnlocksAndWrongPINDoesNot() async throws {
+        let (service, root, _, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004287") == .wrongPIN)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
+    }
+
+    @Test func unlockAndPrepareNeverOpenTheShellDatabase() async throws {
+        let (service, root, _, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Unreadable bytes make any SQLite open fail, so success proves the file stayed closed.
+        try Data("not a database".utf8).write(to: Self.shellURL(root))
+
+        #expect(try await service.prepare(accountID: "user_server") == .existingPINRequired(workspaceID: Self.workspaceID))
+        #expect(try await service.rememberedAccount() == RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID))
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
+        await #expect(throws: (any Error).self) {
+            try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+    }
+
+    @Test func openWorkspaceSucceedsForTheMatchingReadyAccountOnly() async throws {
+        let (service, root, _, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        await #expect(throws: LocalSetupError.damagedWorkspace) {
+            try await service.openWorkspace(accountID: "another_user", workspaceID: Self.workspaceID)
+        }
+    }
+
+    @Test func everyLockoutTierIsReachedAndTheCorrectPINIsRefusedWhileLocked() async throws {
+        let (service, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for (tier, duration) in [(1, Int64(30_000)), (2, 300_000), (3, 1_800_000), (4, 1_800_000)] {
+            for _ in 1...4 {
+                #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .wrongPIN, "tier \(tier)")
+            }
+            #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .lockedOut(retryAfterMilliseconds: duration))
+            clock.advance(duration - 1)
+            #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 1))
+            clock.advance(1)
+        }
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
+    }
+
+    @Test func attemptsDuringLockoutAreNotCountedAndDoNotExtendIt() async throws {
+        let (service, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+
+        clock.advance(10_000)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .lockedOut(retryAfterMilliseconds: 20_000))
+        clock.advance(20_000)
+        // The sixth counted failure is not a lockout boundary.
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .wrongPIN)
+    }
+
+    @Test func lockoutAndRetryCountSurviveAProcessRestart() async throws {
+        let (service, root, clock, credentials) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+        clock.advance(5_000)
+
+        let restarted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read)
+        #expect(try await restarted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 25_000))
+        clock.advance(25_000)
+        for _ in 1...4 {
+            #expect(try await restarted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .wrongPIN)
+        }
+        #expect(try await restarted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .lockedOut(retryAfterMilliseconds: 300_000))
+    }
+
+    @Test func successResetsTheRetryCount() async throws {
+        let (service, root, _, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...4 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
+
+        for _ in 1...4 {
+            #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .wrongPIN)
+        }
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .lockedOut(retryAfterMilliseconds: 30_000))
+    }
+
+    @Test func movingTheClockBackwardRestartsTheLockoutInsteadOfEndingIt() async throws {
+        let (service, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+
+        clock.advance(-3_600_000)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
+        clock.advance(29_999)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 1))
+        clock.advance(1)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
+    }
+
+    @Test func attemptIsRecordedBeforeVerificationSoAnInterruptedCheckStillCounts() async throws {
+        let (_, root, clock, credentials) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A hasher that fails mid-check stands in for the process dying during PIN verification.
+        let interrupted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: InterruptedHasher(), nowMilliseconds: clock.read)
+        for _ in 1...5 {
+            await #expect(throws: LocalSetupError.invalidCredential) {
+                try await interrupted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
+            }
+        }
+
+        let restarted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read)
+        #expect(try await restarted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
+    }
+
+    @Test func failuresAndLockoutsNeverDeleteData() async throws {
+        let (service, root, _, credentials) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...20 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+
+        #expect(FileManager.default.fileExists(atPath: Self.shellURL(root).path))
+        #expect(try credentials.load(workspaceID: Self.workspaceID) != nil)
+        #expect(try await service.rememberedAccount() == RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID))
+    }
+
+    @Test func missingVerifierFailsClosedWithoutDeletingTheWorkspace() async throws {
+        let (_, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let emptyKeychain = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials(), pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read)
+
+        await #expect(throws: LocalSetupError.missingCredential) {
+            try await emptyKeychain.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
+        }
+        #expect(FileManager.default.fileExists(atPath: Self.shellURL(root).path))
+    }
+
+    @Test func unlockRefusesAWorkspaceThatBelongsToAnotherAccount() async throws {
+        let (service, root, _, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        await #expect(throws: LocalSetupError.damagedWorkspace) {
+            try await service.unlock(accountID: "another_user", workspaceID: Self.workspaceID, pin: "004286")
+        }
+    }
+
+    private static func makeRoot() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("isa16-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    private static func shellURL(_ root: URL) -> URL {
+        root.appendingPathComponent("Accounts/\(workspaceID)/shell.sqlite")
+    }
+
+    private static func readyService() async throws -> (LocalAccountSetupService, URL, UnlockTestClock, UnlockTestCredentials) {
+        let root = makeRoot()
+        let clock = UnlockTestClock(start)
+        let credentials = UnlockTestCredentials()
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { workspaceID }, nowMilliseconds: clock.read)
+        _ = try await service.prepare(accountID: "user_server")
+        try await service.createPIN(accountID: "user_server", workspaceID: workspaceID, pin: "004286")
+        return (service, root, clock, credentials)
+    }
+}
+
+final class UnlockTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now: Int64
+
+    init(_ now: Int64) { self.now = now }
+
+    var read: @Sendable () -> Int64 { { [self] in lock.withLock { now } } }
+
+    func advance(_ milliseconds: Int64) { lock.withLock { now += milliseconds } }
+}
+
+/// Stores the PIN digits in the verifier so tests avoid 600k PBKDF2 rounds per attempt.
+nonisolated struct UnlockTestHasher: PINHashing {
+    func create(pin: String, workspaceID: String, createdAtMilliseconds: Int64) throws -> PINCredential {
+        guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
+        return PINCredential(version: 1, workspaceID: workspaceID, salt: Data(repeating: 0x41, count: 32), rounds: PBKDF2PINHasher.minimumRounds, derivedVerifier: Self.verifier(pin), createdAtMilliseconds: createdAtMilliseconds)
+    }
+
+    func matches(pin: String, credential: PINCredential) throws -> Bool {
+        guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
+        return credential.derivedVerifier == Self.verifier(pin)
+    }
+
+    private static func verifier(_ pin: String) -> Data {
+        Data(pin.utf8) + Data(repeating: 0, count: 32 - pin.utf8.count)
+    }
+}
+
+private nonisolated struct InterruptedHasher: PINHashing {
+    func create(pin: String, workspaceID: String, createdAtMilliseconds: Int64) throws -> PINCredential {
+        throw LocalSetupError.invalidCredential
+    }
+
+    func matches(pin: String, credential: PINCredential) throws -> Bool {
+        throw LocalSetupError.invalidCredential
+    }
+}
+
+final class UnlockTestCredentials: PINCredentialStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: PINCredential] = [:]
+
+    func load(workspaceID: String) throws -> PINCredential? { lock.withLock { values[workspaceID] } }
+
+    func add(_ credential: PINCredential) throws {
+        try lock.withLock {
+            guard values[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
+            values[credential.workspaceID] = credential
+        }
+    }
+}
