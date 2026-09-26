@@ -1,0 +1,194 @@
+import AuthenticationServices
+import Foundation
+import Security
+import UIKit
+import WorkOS
+
+enum AppConfiguration {
+    static let redirectURI = "com.sifatulrabbi.iossuperapp://auth/callback"
+    static let callbackScheme = "com.sifatulrabbi.iossuperapp"
+
+    static func value(_ key: String) -> String {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String,
+              !value.isEmpty, !value.contains("$(") else {
+            fatalError("Missing application configuration: \(key)")
+        }
+        return value
+    }
+
+    static var apiURL: URL { URL(string: "https://\(value("APIHostname"))")! }
+}
+
+@MainActor final class WorkOSAuthProvider: NSObject, AuthProvider, ASWebAuthenticationPresentationContextProviding {
+    private let client = PublicClient(clientID: AppConfiguration.value("WorkOSClientID"))
+    private var activeSession: ASWebAuthenticationSession?
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+    }
+
+    func signIn() async throws -> AuthTokens {
+        let authorization = try client.getAuthorizationUrlWithPKCE(redirectUri: AppConfiguration.redirectURI, provider: "authkit")
+        let callback = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+            let session = ASWebAuthenticationSession(url: authorization.url, callbackURLScheme: AppConfiguration.callbackScheme) { [weak self] url, error in
+                self?.activeSession = nil
+                if let error {
+                    let nsError = error as NSError
+                    continuation.resume(throwing: nsError.domain == ASWebAuthenticationSessionError.errorDomain && nsError.code == ASWebAuthenticationSessionError.canceledLogin.rawValue ? CancellationError() : error)
+                } else if let url {
+                    continuation.resume(returning: url)
+                } else {
+                    continuation.resume(throwing: URLError(.badServerResponse))
+                }
+            }
+            session.presentationContextProvider = self
+            session.prefersEphemeralWebBrowserSession = true
+            activeSession = session
+            if !session.start() {
+                activeSession = nil
+                continuation.resume(throwing: URLError(.cannotLoadFromNetwork))
+            }
+        }
+        guard callback.scheme == AppConfiguration.callbackScheme,
+              callback.host == "auth", callback.path == "/callback",
+              let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
+              query.first(where: { $0.name == "state" })?.value == authorization.state,
+              let code = query.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+            throw URLError(.badServerResponse)
+        }
+        let result = try await client.authenticateWithCode(code: code, codeVerifier: authorization.codeVerifier)
+        return AuthTokens(accessToken: result.accessToken, refreshToken: result.refreshToken)
+    }
+
+    func refresh(_ token: String) async throws -> AuthTokens {
+        var request = URLRequest(url: AppConfiguration.apiURL.appending(path: "v1/auth/refresh"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["refresh_token": token])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
+            throw BootstrapError.unauthorized
+        }
+        let envelope = try JSONDecoder().decode(RefreshEnvelope.self, from: data)
+        return AuthTokens(accessToken: envelope.data.accessToken, refreshToken: envelope.data.refreshToken)
+    }
+}
+
+private struct RefreshEnvelope: Decodable {
+    struct Tokens: Decodable {
+        let accessToken: String
+        let refreshToken: String
+        enum CodingKeys: String, CodingKey { case accessToken = "access_token", refreshToken = "refresh_token" }
+    }
+    let data: Tokens
+}
+
+private enum SecureItem {
+    static let service = "com.sifatulrabbi.iossuperapp"
+
+    static func load(_ account: String) throws -> Data? {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else { throw KeychainError(status: status) }
+        return data
+    }
+
+    static func save(_ data: Data, account: String) throws {
+        let selector: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+        let updated = SecItemUpdate(selector as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw KeychainError(status: updated) }
+        var item = selector
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let added = SecItemAdd(item as CFDictionary, nil)
+        guard added == errSecSuccess else { throw KeychainError(status: added) }
+    }
+}
+
+private struct KeychainError: Error { let status: OSStatus }
+
+@MainActor struct KeychainSessionStore: SessionStore {
+    func save(_ tokens: AuthTokens) async throws {
+        try SecureItem.save(JSONEncoder().encode(tokens), account: "session")
+    }
+    func load() async throws -> AuthTokens? {
+        guard let data = try SecureItem.load("session") else { return nil }
+        return try JSONDecoder().decode(AuthTokens.self, from: data)
+    }
+}
+
+@MainActor struct KeychainInstallationStore: InstallationStore {
+    func installationID() async throws -> String {
+        if let data = try SecureItem.load("installation"), let value = String(data: data, encoding: .utf8) { return value }
+        let value = try ULID.new()
+        try SecureItem.save(Data(value.utf8), account: "installation")
+        return value
+    }
+}
+
+enum ULID {
+    private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    static func new() throws -> String {
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for index in 0..<6 { bytes[index] = UInt8((now >> (40 - index * 8)) & 0xff) }
+        guard SecRandomCopyBytes(kSecRandomDefault, 10, &bytes[6]) == errSecSuccess else { throw KeychainError(status: errSecInternalError) }
+        var output = ""
+        for character in 0..<26 {
+            var digit = 0
+            for bit in 0..<5 {
+                let source = character * 5 + bit - 2
+                digit <<= 1
+                if source >= 0 && source < 128 {
+                    digit |= Int((bytes[source / 8] >> (7 - source % 8)) & 1)
+                }
+            }
+            output.append(alphabet[digit])
+        }
+        return output
+    }
+}
+
+@MainActor struct HTTPBootstrapClient: BootstrapClient {
+    private struct Input: Encodable {
+        struct Device: Encodable {
+            let platform = "ios"
+            let model = "iPhone"
+            let osVersion = UIDevice.current.systemVersion
+            let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"
+            let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+            enum CodingKeys: String, CodingKey { case platform, model, osVersion = "os_version", appVersion = "app_version", appBuild = "app_build" }
+        }
+        let installationID: String
+        let device = Device()
+        enum CodingKeys: String, CodingKey { case installationID = "installation_id", device }
+    }
+    private struct Envelope: Decodable {
+        struct Identity: Decodable {
+            let accountID: String
+            let deviceID: String
+            enum CodingKeys: String, CodingKey { case accountID = "account_id", deviceID = "device_id" }
+        }
+        let data: Identity
+    }
+
+    func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
+        var request = URLRequest(url: AppConfiguration.apiURL.appending(path: "v1/device/bootstrap"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONEncoder().encode(Input(installationID: installationID))
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw BootstrapError.unavailable }
+        if response.statusCode == 401 { throw BootstrapError.unauthorized }
+        guard response.statusCode == 200 else { throw response.statusCode >= 500 ? BootstrapError.unavailable : BootstrapError.rejected }
+        let identity = try JSONDecoder().decode(Envelope.self, from: data).data
+        return BootstrapIdentity(accountID: identity.accountID, deviceID: identity.deviceID)
+    }
+}

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>APIHostname</key>
+	<string>$(API_HOSTNAME)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.sifatulrabbi.iossuperapp</string>
+			</array>
+		</dict>
+	</array>
+	<key>WorkOSClientID</key>
+	<string>$(WORKOS_CLIENT_ID)</string>
+</dict>
+</plist>

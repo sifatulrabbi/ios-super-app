@@ -1,0 +1,3 @@
+// Public staging identifiers only. Never put WORKOS_API_KEY in the iOS project.
+WORKOS_CLIENT_ID = client_01KHMVQFABDDK25TMNMA3ZHHMW
+API_HOSTNAME = local-isa-api.sifatulrabbi.com

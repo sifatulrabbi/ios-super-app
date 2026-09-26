@@ -1,0 +1,581 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 110;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A14000000000000000000001 /* WorkOS in Frameworks */ = {isa = PBXBuildFile; productRef = A14000000000000000000003 /* WorkOS */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		DC7C40A43067A33E00FBD935 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DC7C408E3067A33D00FBD935 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DC7C40953067A33D00FBD935;
+			remoteInfo = iossuperapp;
+		};
+		DC7C40AE3067A33E00FBD935 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DC7C408E3067A33D00FBD935 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DC7C40953067A33D00FBD935;
+			remoteInfo = iossuperapp;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		A14000000000000000000004 /* Staging.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Staging.xcconfig; sourceTree = "<group>"; };
+		DC7C40963067A33D00FBD935 /* iossuperapp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iossuperapp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		DC7C40A33067A33E00FBD935 /* iossuperappTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iossuperappTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		DC7C40AD3067A33E00FBD935 /* iossuperappUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iossuperappUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		DC7C40983067A33D00FBD935 /* iossuperapp */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = iossuperapp;
+			sourceTree = "<group>";
+		};
+		DC7C40A63067A33E00FBD935 /* iossuperappTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = iossuperappTests;
+			sourceTree = "<group>";
+		};
+		DC7C40B03067A33E00FBD935 /* iossuperappUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = iossuperappUITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		DC7C40933067A33D00FBD935 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				A14000000000000000000001 /* WorkOS in Frameworks */,
+			);
+		};
+		DC7C40A03067A33E00FBD935 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
+		DC7C40AA3067A33E00FBD935 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		DC7C408D3067A33D00FBD935 = {
+			isa = PBXGroup;
+			children = (
+				A14000000000000000000004 /* Staging.xcconfig */,
+				DC7C40983067A33D00FBD935 /* iossuperapp */,
+				DC7C40A63067A33E00FBD935 /* iossuperappTests */,
+				DC7C40B03067A33E00FBD935 /* iossuperappUITests */,
+				DC7C40973067A33D00FBD935 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		DC7C40973067A33D00FBD935 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				DC7C40963067A33D00FBD935 /* iossuperapp.app */,
+				DC7C40A33067A33E00FBD935 /* iossuperappTests.xctest */,
+				DC7C40AD3067A33E00FBD935 /* iossuperappUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		DC7C40953067A33D00FBD935 /* iossuperapp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DC7C40B53067A33E00FBD935 /* Build configuration list for PBXNativeTarget "iossuperapp" */;
+			buildPhases = (
+				DC7C40923067A33D00FBD935 /* Sources */,
+				DC7C40933067A33D00FBD935 /* Frameworks */,
+				DC7C40943067A33D00FBD935 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				DC7C40983067A33D00FBD935 /* iossuperapp */,
+			);
+			name = iossuperapp;
+			packageProductDependencies = (
+				A14000000000000000000003 /* WorkOS */,
+			);
+			productName = iossuperapp;
+			productReference = DC7C40963067A33D00FBD935 /* iossuperapp.app */;
+			productType = "com.apple.product-type.application";
+		};
+		DC7C40A23067A33E00FBD935 /* iossuperappTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DC7C40B83067A33E00FBD935 /* Build configuration list for PBXNativeTarget "iossuperappTests" */;
+			buildPhases = (
+				DC7C409F3067A33E00FBD935 /* Sources */,
+				DC7C40A03067A33E00FBD935 /* Frameworks */,
+				DC7C40A13067A33E00FBD935 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DC7C40A53067A33E00FBD935 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				DC7C40A63067A33E00FBD935 /* iossuperappTests */,
+			);
+			name = iossuperappTests;
+			productName = iossuperappTests;
+			productReference = DC7C40A33067A33E00FBD935 /* iossuperappTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		DC7C40AC3067A33E00FBD935 /* iossuperappUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DC7C40BB3067A33E00FBD935 /* Build configuration list for PBXNativeTarget "iossuperappUITests" */;
+			buildPhases = (
+				DC7C40A93067A33E00FBD935 /* Sources */,
+				DC7C40AA3067A33E00FBD935 /* Frameworks */,
+				DC7C40AB3067A33E00FBD935 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DC7C40AF3067A33E00FBD935 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				DC7C40B03067A33E00FBD935 /* iossuperappUITests */,
+			);
+			name = iossuperappUITests;
+			productName = iossuperappUITests;
+			productReference = DC7C40AD3067A33E00FBD935 /* iossuperappUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		DC7C408E3067A33D00FBD935 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					DC7C40953067A33D00FBD935 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					DC7C40A23067A33E00FBD935 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = DC7C40953067A33D00FBD935;
+					};
+					DC7C40AC3067A33E00FBD935 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = DC7C40953067A33D00FBD935;
+					};
+				};
+			};
+			buildConfigurationList = DC7C40913067A33D00FBD935 /* Build configuration list for PBXProject "iossuperapp" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = DC7C408D3067A33D00FBD935;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A14000000000000000000002 /* XCRemoteSwiftPackageReference "workos-ios" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = DC7C40973067A33D00FBD935 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				DC7C40953067A33D00FBD935 /* iossuperapp */,
+				DC7C40A23067A33E00FBD935 /* iossuperappTests */,
+				DC7C40AC3067A33E00FBD935 /* iossuperappUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		DC7C40943067A33D00FBD935 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		DC7C40A13067A33E00FBD935 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		DC7C40AB3067A33E00FBD935 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DC7C40923067A33D00FBD935 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		DC7C409F3067A33E00FBD935 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		DC7C40A93067A33E00FBD935 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		DC7C40A53067A33E00FBD935 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DC7C40953067A33D00FBD935 /* iossuperapp */;
+			targetProxy = DC7C40A43067A33E00FBD935 /* PBXContainerItemProxy */;
+		};
+		DC7C40AF3067A33E00FBD935 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DC7C40953067A33D00FBD935 /* iossuperapp */;
+			targetProxy = DC7C40AE3067A33E00FBD935 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		DC7C40B33067A33E00FBD935 /* Debug configuration for PBXProject "iossuperapp" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		DC7C40B43067A33E00FBD935 /* Release configuration for PBXProject "iossuperapp" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		DC7C40B63067A33E00FBD935 /* Debug configuration for PBXNativeTarget "iossuperapp" */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A14000000000000000000004 /* Staging.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "iOS Super App";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sifatulrabbi.iossuperapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		DC7C40B73067A33E00FBD935 /* Release configuration for PBXNativeTarget "iossuperapp" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "iOS Super App";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sifatulrabbi.iossuperapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		DC7C40B93067A33E00FBD935 /* Debug configuration for PBXNativeTarget "iossuperappTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sifatulrabbi.iossuperappTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iossuperapp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/iossuperapp";
+			};
+			name = Debug;
+		};
+		DC7C40BA3067A33E00FBD935 /* Release configuration for PBXNativeTarget "iossuperappTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sifatulrabbi.iossuperappTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/iossuperapp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/iossuperapp";
+			};
+			name = Release;
+		};
+		DC7C40BC3067A33E00FBD935 /* Debug configuration for PBXNativeTarget "iossuperappUITests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sifatulrabbi.iossuperappUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = iossuperapp;
+			};
+			name = Debug;
+		};
+		DC7C40BD3067A33E00FBD935 /* Release configuration for PBXNativeTarget "iossuperappUITests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sifatulrabbi.iossuperappUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = iossuperapp;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		DC7C40913067A33D00FBD935 /* Build configuration list for PBXProject "iossuperapp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DC7C40B33067A33E00FBD935 /* Debug configuration for PBXProject "iossuperapp" */,
+				DC7C40B43067A33E00FBD935 /* Release configuration for PBXProject "iossuperapp" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		DC7C40B53067A33E00FBD935 /* Build configuration list for PBXNativeTarget "iossuperapp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DC7C40B63067A33E00FBD935 /* Debug configuration for PBXNativeTarget "iossuperapp" */,
+				DC7C40B73067A33E00FBD935 /* Release configuration for PBXNativeTarget "iossuperapp" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		DC7C40B83067A33E00FBD935 /* Build configuration list for PBXNativeTarget "iossuperappTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DC7C40B93067A33E00FBD935 /* Debug configuration for PBXNativeTarget "iossuperappTests" */,
+				DC7C40BA3067A33E00FBD935 /* Release configuration for PBXNativeTarget "iossuperappTests" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		DC7C40BB3067A33E00FBD935 /* Build configuration list for PBXNativeTarget "iossuperappUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DC7C40BC3067A33E00FBD935 /* Debug configuration for PBXNativeTarget "iossuperappUITests" */,
+				DC7C40BD3067A33E00FBD935 /* Release configuration for PBXNativeTarget "iossuperappUITests" */,
+			);
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A14000000000000000000002 /* XCRemoteSwiftPackageReference "workos-ios" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/workos/workos-ios";
+			requirement = {
+				kind = exactVersion;
+				version = 0.7.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A14000000000000000000003 /* WorkOS */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A14000000000000000000002 /* XCRemoteSwiftPackageReference "workos-ios" */;
+			productName = WorkOS;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = DC7C408E3067A33D00FBD935 /* Project object */;
+	validationLevel = 1;
+}
