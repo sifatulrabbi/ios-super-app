@@ -73,22 +73,22 @@ actor LocalAccountSetupService: LocalSetupServicing {
             guard ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
             let created = nowMilliseconds()
             try db.execute(sql: "INSERT INTO local_accounts (workspace_id, workos_user_id, setup_state, created_at_ms, last_used_at_ms) VALUES (?, ?, 'pending_pin', ?, ?)", arguments: [workspaceID, accountID, created, created])
-            return AccountRow(workspaceID: workspaceID, accountID: accountID, state: "pending_pin", createdAtMilliseconds: created)
+            return AccountRow(workspaceID: workspaceID, accountID: accountID, state: .pendingPIN, createdAtMilliseconds: created)
         }
         guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
         let credential = try credentialStore.load(workspaceID: account.workspaceID)
         if let credential {
             guard credential.workspaceID == account.workspaceID, credential.isWellFormed else { throw LocalSetupError.invalidCredential }
-            try validateWorkspace(account, allowCreation: false)
-            if account.state == "pending_pin" {
+            try prepareAndValidateWorkspace(account, allowCreation: false)
+            if account.state == .pendingPIN {
                 try registry.write { db in
                     try db.execute(sql: "UPDATE local_accounts SET setup_state = 'ready' WHERE workspace_id = ? AND setup_state = 'pending_pin'", arguments: [account.workspaceID])
                 }
             }
             return .existingPINRequired(workspaceID: account.workspaceID)
         }
-        guard account.state == "pending_pin" else { throw LocalSetupError.missingCredential }
-        try validateWorkspace(account, allowCreation: true)
+        guard account.state == .pendingPIN else { throw LocalSetupError.missingCredential }
+        try prepareAndValidateWorkspace(account, allowCreation: true)
         return .needsPIN(workspaceID: account.workspaceID)
     }
 
@@ -97,10 +97,10 @@ actor LocalAccountSetupService: LocalSetupServicing {
         guard ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
         let registry = try openRegistry(at: rootURL.appendingPathComponent("global.sqlite"))
         guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }),
-              account.workspaceID == workspaceID, account.state == "pending_pin" else {
+              account.workspaceID == workspaceID, account.state == .pendingPIN else {
             throw LocalSetupError.damagedWorkspace
         }
-        try validateWorkspace(account, allowCreation: false)
+        try prepareAndValidateWorkspace(account, allowCreation: false)
         guard try credentialStore.load(workspaceID: workspaceID) == nil else {
             throw LocalSetupError.credentialAlreadyExists
         }
@@ -151,7 +151,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
         return queue
     }
 
-    private func validateWorkspace(_ account: AccountRow, allowCreation: Bool) throws {
+    private func prepareAndValidateWorkspace(_ account: AccountRow, allowCreation: Bool) throws {
         let directory = rootURL.appendingPathComponent("Accounts", isDirectory: true).appendingPathComponent(account.workspaceID, isDirectory: true)
         let databaseURL = directory.appendingPathComponent("shell.sqlite")
         let files = FileManager.default
@@ -205,20 +205,26 @@ actor LocalAccountSetupService: LocalSetupServicing {
     }
 }
 
+private nonisolated enum AccountSetupState: String {
+    case pendingPIN = "pending_pin"
+    case ready
+}
+
 private nonisolated struct AccountRow {
     let workspaceID: String
     let accountID: String
-    let state: String
+    let state: AccountSetupState
     let createdAtMilliseconds: Int64
 
     static func load(_ db: Database, accountID: String) throws -> AccountRow? {
         guard let row = try Row.fetchOne(db, sql: "SELECT workspace_id, workos_user_id, setup_state, created_at_ms FROM local_accounts WHERE workos_user_id = ?", arguments: [accountID]) else { return nil }
         let workspaceID: String? = row["workspace_id"]
         let storedAccountID: String? = row["workos_user_id"]
-        let state: String? = row["setup_state"]
+        let rawState: String? = row["setup_state"]
         let createdAt: Int64? = row["created_at_ms"]
-        guard let workspaceID, let storedAccountID, let state, let createdAt,
-              storedAccountID == accountID, state == "pending_pin" || state == "ready" else {
+        guard let workspaceID, let storedAccountID, let rawState,
+              let state = AccountSetupState(rawValue: rawState), let createdAt,
+              storedAccountID == accountID else {
             throw LocalSetupError.damagedWorkspace
         }
         return AccountRow(workspaceID: workspaceID, accountID: storedAccountID, state: state, createdAtMilliseconds: createdAt)
