@@ -2,21 +2,18 @@ package httpapi
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"mime"
 	"net/http"
-	"regexp"
 	"strings"
+	"time"
 
 	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
+	"github.com/sifatulrabbi/ios-super-app/internal/ids"
 )
-
-var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 
 type API struct {
 	service *bootstrap.Service
@@ -144,10 +141,11 @@ func parseInput(w http.ResponseWriter, r *http.Request) (bootstrap.Input, error)
 		return input, errors.New("extra JSON value")
 	}
 	d := input.Device
-	if !uuidPattern.MatchString(input.InstallationID) || d.Platform != "ios" || d.Model != "iPhone" || !valid(d.OSVersion, 32) || !valid(d.AppVersion, 32) || !valid(d.AppBuild, 32) {
+	installationID, err := ids.Normalize(input.InstallationID)
+	if err != nil || d.Platform != "ios" || d.Model != "iPhone" || !valid(d.OSVersion, 32) || !valid(d.AppVersion, 32) || !valid(d.AppBuild, 32) {
 		return input, errors.New("invalid input")
 	}
-	input.InstallationID = strings.ToLower(input.InstallationID)
+	input.InstallationID = installationID
 	return input, nil
 }
 
@@ -165,13 +163,7 @@ func bearer(value string) (string, bool) {
 }
 
 func requestID() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
+	return ids.New(time.Now().UTC())
 }
 
 func writeError(w http.ResponseWriter, status int, id, code, message string, details []detail) {

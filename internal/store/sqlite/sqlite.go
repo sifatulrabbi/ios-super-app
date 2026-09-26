@@ -2,13 +2,11 @@ package sqlite
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
+	"github.com/sifatulrabbi/ios-super-app/internal/ids"
 	"github.com/sifatulrabbi/ios-super-app/internal/migrate"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -67,10 +65,11 @@ func (d *DB) Bootstrap(ctx context.Context, userID string, input bootstrap.Input
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&account{WorkOSUserID: userID, CreatedAt: stamp}).Error; err != nil {
 			return err
 		}
-		record := installation{DeviceID: newUUID(), WorkOSUserID: userID, InstallationID: input.InstallationID, Platform: input.Device.Platform, Model: input.Device.Model, OSVersion: input.Device.OSVersion, AppVersion: input.Device.AppVersion, AppBuild: input.Device.AppBuild, CreatedAt: stamp, LastSeenAt: stamp}
-		if record.DeviceID == "" {
-			return errors.New("random device ID unavailable")
+		newDeviceID, err := ids.New(now)
+		if err != nil {
+			return err
 		}
+		record := installation{DeviceID: newDeviceID, WorkOSUserID: userID, InstallationID: input.InstallationID, Platform: input.Device.Platform, Model: input.Device.Model, OSVersion: input.Device.OSVersion, AppVersion: input.Device.AppVersion, AppBuild: input.Device.AppBuild, CreatedAt: stamp, LastSeenAt: stamp}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&record).Error; err != nil {
 			return err
 		}
@@ -85,14 +84,4 @@ func (d *DB) Bootstrap(ctx context.Context, userID string, input bootstrap.Input
 		return nil
 	})
 	return deviceID, err
-}
-
-func newUUID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return ""
-	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }

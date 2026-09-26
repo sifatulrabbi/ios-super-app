@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,8 @@ import (
 )
 
 const nowUnix = 1800000000
+
+var canonicalULID = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 
 type testApp struct {
 	handler  http.Handler
@@ -122,7 +125,7 @@ func responseData(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 
 func TestBootstrapCreatesOneAccountScopedInstallationAndRetriesReturnItsID(t *testing.T) {
 	app := newTestApp(t)
-	body := `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	body := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
 	first := app.request(t, app.token(t, nil), body)
 	if first.Code != http.StatusOK {
 		t.Fatalf("first: %d %s", first.Code, first.Body.String())
@@ -167,11 +170,31 @@ func TestBootstrapCreatesOneAccountScopedInstallationAndRetriesReturnItsID(t *te
 	}
 }
 
+func TestBootstrapAcceptsULIDAndReturnsULIDIdentifiers(t *testing.T) {
+	app := newTestApp(t)
+	body := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	rec := app.request(t, app.token(t, nil), body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap: %d %s", rec.Code, rec.Body.String())
+	}
+	deviceID := responseData(t, rec)["data"].(map[string]any)["device_id"].(string)
+	if !canonicalULID.MatchString(deviceID) || !canonicalULID.MatchString(rec.Header().Get("X-Request-ID")) {
+		t.Fatalf("noncanonical IDs: device=%q request=%q", deviceID, rec.Header().Get("X-Request-ID"))
+	}
+	var storedInstallationID string
+	if err := app.db.SQL().QueryRow("SELECT installation_id FROM installations WHERE device_id = ?", deviceID).Scan(&storedInstallationID); err != nil {
+		t.Fatal(err)
+	}
+	if storedInstallationID != "01ARZ3NDEKTSV4RRFFQ69G5FAV" {
+		t.Fatalf("stored installation ID = %q", storedInstallationID)
+	}
+}
+
 func TestBootstrapRetryUpdatesDeviceDetailsWithoutChangingDeviceID(t *testing.T) {
 	app := newTestApp(t)
 	token := app.token(t, nil)
-	firstBody := `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
-	updatedBody := `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.1","app_version":"1.0.1","app_build":"2"}}`
+	firstBody := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	updatedBody := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.1","app_version":"1.0.1","app_build":"2"}}`
 	first := app.request(t, token, firstBody)
 	updated := app.request(t, token, updatedBody)
 	if first.Code != http.StatusOK || updated.Code != http.StatusOK {
@@ -190,24 +213,24 @@ func TestBootstrapRetryUpdatesDeviceDetailsWithoutChangingDeviceID(t *testing.T)
 	}
 }
 
-func TestBootstrapTreatsUUIDCaseAsSameInstallation(t *testing.T) {
+func TestBootstrapTreatsULIDCaseAsSameInstallation(t *testing.T) {
 	app := newTestApp(t)
 	token := app.token(t, nil)
-	lower := `{"installation_id":"abcdefab-cdef-4abc-8abc-abcdefabcdef","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
-	upper := `{"installation_id":"ABCDEFAB-CDEF-4ABC-8ABC-ABCDEFABCDEF","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	lower := `{"installation_id":"01arz3ndektsv4rrffq69g5fav","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	upper := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
 	first := app.request(t, token, lower)
 	retry := app.request(t, token, upper)
 	if first.Code != http.StatusOK || retry.Code != http.StatusOK {
 		t.Fatalf("first %d, retry %d", first.Code, retry.Code)
 	}
 	if responseData(t, first)["data"].(map[string]any)["device_id"] != responseData(t, retry)["data"].(map[string]any)["device_id"] {
-		t.Fatal("UUID case created two devices")
+		t.Fatal("ULID case created two devices")
 	}
 }
 
 func TestBootstrapRejectsUnverifiedTokensWithoutWritingRows(t *testing.T) {
 	app := newTestApp(t)
-	body := `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	body := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
 	wrongKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -257,11 +280,13 @@ func TestBootstrapRejectsMalformedInputAndDoesNotLogIt(t *testing.T) {
 	token := app.token(t, nil)
 	cases := map[string]string{
 		"malformed JSON":      `{"installation_id":`,
-		"bad UUID":            `{"installation_id":"123","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`,
-		"nonrandom UUID":      `{"installation_id":"11111111-1111-1111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`,
-		"unknown field":       `{"installation_id":"11111111-1111-4111-8111-111111111111","password":"private-password"}`,
-		"missing device":      `{"installation_id":"11111111-1111-4111-8111-111111111111"}`,
-		"physical identifier": `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"Sifatul's iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`,
+		"bad ULID":            `{"installation_id":"123","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`,
+		"UUID format":         `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`,
+		"zero ULID":           `{"installation_id":"00000000000000000000000000","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`,
+		"overflow ULID":       `{"installation_id":"8ZZZZZZZZZZZZZZZZZZZZZZZZZ","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`,
+		"unknown field":       `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","password":"private-password"}`,
+		"missing device":      `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}`,
+		"physical identifier": `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"Sifatul's iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -289,7 +314,7 @@ func TestBootstrapRejectsMalformedInputAndDoesNotLogIt(t *testing.T) {
 
 func TestBootstrapRejectsOversizedBodyWithStableError(t *testing.T) {
 	app := newTestApp(t)
-	body := `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}` + strings.Repeat(" ", 17*1024)
+	body := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}` + strings.Repeat(" ", 17*1024)
 	rec := app.request(t, app.token(t, nil), body)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
@@ -334,7 +359,7 @@ func TestReadinessFailsWhenDatabaseBecomesUnavailable(t *testing.T) {
 func TestBootstrappingDoesNotPersistCredentialsOrPIN(t *testing.T) {
 	app := newTestApp(t)
 	token := app.token(t, nil)
-	body := `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	body := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
 	rec := app.request(t, token, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
@@ -375,7 +400,7 @@ func TestUnknownPathIsNotCopiedIntoLogs(t *testing.T) {
 
 func TestForgedTokensDoNotTriggerRepeatedJWKSFetches(t *testing.T) {
 	app := newTestApp(t)
-	body := `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	body := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
 	app.request(t, app.token(t, nil), body)
 	initial := app.jwksHits.Load()
 	wrongKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -397,7 +422,7 @@ func TestForgedTokensDoNotTriggerRepeatedJWKSFetches(t *testing.T) {
 func TestBootstrapFailsClosedWhenJWKSIsUnavailable(t *testing.T) {
 	app := newTestApp(t)
 	app.jwks.Close()
-	body := `{"installation_id":"11111111-1111-4111-8111-111111111111","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+	body := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
 	rec := app.request(t, app.token(t, nil), body)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
