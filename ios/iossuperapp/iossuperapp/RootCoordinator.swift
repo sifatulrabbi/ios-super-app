@@ -36,6 +36,7 @@ struct BootstrapIdentity: Equatable {
         case bootstrapping
         case authenticatedSetup(accountID: String, deviceID: String)
         case recoverableError
+        case signInRequired
     }
 
     private(set) var state: State = .signedOut
@@ -58,7 +59,7 @@ struct BootstrapIdentity: Equatable {
             try await sessions.save(tokens)
             try await bootstrapSession(tokens)
         } catch {
-            state = error is CancellationError ? .signedOut : .recoverableError
+            state = error is CancellationError ? .signedOut : failureState(for: error)
         }
     }
 
@@ -74,7 +75,7 @@ struct BootstrapIdentity: Equatable {
             }
             try await bootstrapSession(tokens)
         } catch {
-            state = .recoverableError
+            state = failureState(for: error)
         }
     }
 
@@ -85,11 +86,23 @@ struct BootstrapIdentity: Equatable {
         do {
             identity = try await bootstrap.bootstrap(accessToken: tokens.accessToken, installationID: installationID)
         } catch BootstrapError.unauthorized {
-            let rotated = try await auth.refresh(tokens.refreshToken)
+            let rotated: AuthTokens
+            do {
+                rotated = try await auth.refresh(tokens.refreshToken)
+            } catch BootstrapError.unauthorized {
+                throw BootstrapError.rejected
+            }
             try await sessions.save(rotated)
             identity = try await bootstrap.bootstrap(accessToken: rotated.accessToken, installationID: installationID)
         }
         state = .authenticatedSetup(accountID: identity.accountID, deviceID: identity.deviceID)
+    }
+
+    private func failureState(for error: Error) -> State {
+        if let bootstrapError = error as? BootstrapError, bootstrapError == .rejected {
+            return .signInRequired
+        }
+        return .recoverableError
     }
 }
 

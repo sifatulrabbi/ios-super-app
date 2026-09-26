@@ -59,19 +59,46 @@ struct RootCoordinatorTests {
         #expect(bootstrap.receivedAccessToken == "new-access")
         #expect(coordinator.state == .authenticatedSetup(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
     }
+
+    @Test func cancelledSignInLeavesSignedOut() async {
+        let auth = StubAuth()
+        auth.cancelNext = true
+        let coordinator = RootCoordinator(auth: auth, sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap())
+
+        await coordinator.signIn()
+
+        #expect(coordinator.state == .signedOut)
+    }
+
+    @Test func rejectedRefreshRequiresNewSignIn() async {
+        let auth = StubAuth()
+        auth.rejectRefresh = true
+        let bootstrap = StubBootstrap()
+        bootstrap.rejectNextAsUnauthorized = true
+        let coordinator = RootCoordinator(auth: auth, sessions: StubSessions(), installations: StubInstallations(), bootstrap: bootstrap)
+
+        await coordinator.signIn()
+
+        #expect(coordinator.state == .signInRequired)
+        #expect(bootstrap.requestCount == 1)
+    }
 }
 
 @MainActor private final class StubAuth: AuthProvider {
     var signInCount = 0
     var refreshCount = 0
+    var cancelNext = false
+    var rejectRefresh = false
 
     func signIn() async throws -> AuthTokens {
         signInCount += 1
+        if cancelNext { throw CancellationError() }
         return AuthTokens(accessToken: "access", refreshToken: "refresh")
     }
 
     func refresh(_ token: String) async throws -> AuthTokens {
         refreshCount += 1
+        if rejectRefresh { throw BootstrapError.unauthorized }
         return AuthTokens(accessToken: "new-access", refreshToken: "new-refresh")
     }
 }

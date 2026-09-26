@@ -29,6 +29,11 @@ struct ContentView: View {
                 Button("Retry") { Task { await coordinator.retryBootstrap() } }
                     .buttonStyle(.borderedProminent)
                 Button("Sign in again") { Task { await coordinator.signIn() } }
+            case .signInRequired:
+                Text("Sign in again").font(.title.bold())
+                Text("Your session could not be verified.")
+                Button("Sign in") { Task { await coordinator.signIn() } }
+                    .buttonStyle(.borderedProminent)
             }
         }
         .multilineTextAlignment(.center)
