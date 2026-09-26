@@ -161,7 +161,7 @@ private struct KeychainError: Error { let status: OSStatus }
     }
 }
 
-enum ULID {
+nonisolated enum ULID {
     private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     static func new() throws -> String {
         let now = UInt64(Date().timeIntervalSince1970 * 1000)

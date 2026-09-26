@@ -30,11 +30,17 @@ struct BootstrapIdentity: Equatable {
 }
 
 @MainActor @Observable final class RootCoordinator {
+    enum PINPhase: Equatable { case create, confirm }
+
     enum State: Equatable {
         case signedOut
         case authenticating
         case bootstrapping
-        case authenticatedSetup(accountID: String, deviceID: String)
+        case pinCreation(workspaceID: String, phase: PINPhase, message: String?)
+        case savingPIN
+        case home(workspaceID: String)
+        case existingPINRequired(workspaceID: String)
+        case localSetupError
         case recoverableError
         case signInRequired
         case serverRejected
@@ -45,23 +51,33 @@ struct BootstrapIdentity: Equatable {
     private let sessions: SessionStore
     private let installations: InstallationStore
     private let bootstrap: BootstrapClient
+    private let setup: any LocalSetupServicing
     private var refreshTask: Task<AuthTokens, Error>?
+    private var operationGeneration = 0
+    private var activeAccountID: String?
+    private var firstPIN: String?
 
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient) {
+    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing) {
         self.auth = auth
         self.sessions = sessions
         self.installations = installations
         self.bootstrap = bootstrap
+        self.setup = setup
     }
 
     func signIn() async {
+        let operation = nextOperation()
+        firstPIN = nil
         state = .authenticating
         do {
             let tokens = try await auth.signIn()
+            guard operation == operationGeneration else { return }
             try await sessions.save(tokens)
-            try await bootstrapSession(tokens)
+            try await bootstrapSession(tokens, operation: operation)
         } catch {
-            state = error is CancellationError ? .signedOut : failureState(for: error)
+            if operation == operationGeneration {
+                state = error is CancellationError ? .signedOut : failureState(for: error)
+            }
         }
     }
 
@@ -70,19 +86,59 @@ struct BootstrapIdentity: Equatable {
     }
 
     func retryBootstrap() async {
+        let operation = nextOperation()
+        firstPIN = nil
         do {
             guard let tokens = try await sessions.load() else {
-                state = .signedOut
+                if operation == operationGeneration { state = .signedOut }
                 return
             }
-            try await bootstrapSession(tokens)
+            try await bootstrapSession(tokens, operation: operation)
         } catch {
-            state = failureState(for: error)
+            if operation == operationGeneration { state = failureState(for: error) }
         }
     }
 
-    private func bootstrapSession(_ tokens: AuthTokens) async throws {
+    func submitPIN(_ pin: String) async {
+        guard case let .pinCreation(workspaceID, phase, _) = state else { return }
+        guard PINInput.isValid(pin) else {
+            state = .pinCreation(workspaceID: workspaceID, phase: phase, message: "Enter exactly six digits.")
+            return
+        }
+        if phase == .create {
+            firstPIN = pin
+            state = .pinCreation(workspaceID: workspaceID, phase: .confirm, message: nil)
+            return
+        }
+        guard firstPIN == pin else {
+            state = .pinCreation(workspaceID: workspaceID, phase: .confirm, message: "PINs did not match. Try again.")
+            return
+        }
+        guard let accountID = activeAccountID else { state = .localSetupError; return }
+        let operation = nextOperation()
+        state = .savingPIN
+        defer { firstPIN = nil }
+        do {
+            try await setup.createPIN(accountID: accountID, workspaceID: workspaceID, pin: pin)
+            if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
+        } catch {
+            guard operation == operationGeneration else { return }
+            if let setupError = error as? LocalSetupError, setupError == .credentialAlreadyExists {
+                state = .existingPINRequired(workspaceID: workspaceID)
+            } else {
+                state = .localSetupError
+            }
+        }
+    }
+
+    private func nextOperation() -> Int {
+        operationGeneration += 1
+        return operationGeneration
+    }
+
+    private func bootstrapSession(_ tokens: AuthTokens, operation: Int) async throws {
         let installationID = try await installations.installationID()
+        guard operation == operationGeneration else { return }
         state = .bootstrapping
         let identity: BootstrapIdentity
         do {
@@ -104,7 +160,20 @@ struct BootstrapIdentity: Equatable {
                 throw BootstrapError.serverRejected
             }
         }
-        state = .authenticatedSetup(accountID: identity.accountID, deviceID: identity.deviceID)
+        guard operation == operationGeneration else { return }
+        activeAccountID = identity.accountID
+        do {
+            let result = try await setup.prepare(accountID: identity.accountID)
+            guard operation == operationGeneration else { return }
+            switch result {
+            case .needsPIN(let workspaceID):
+                state = .pinCreation(workspaceID: workspaceID, phase: .create, message: nil)
+            case .existingPINRequired(let workspaceID):
+                state = .existingPINRequired(workspaceID: workspaceID)
+            }
+        } catch {
+            if operation == operationGeneration { state = .localSetupError }
+        }
     }
 
     private func refreshSession(using refreshToken: String) async throws -> AuthTokens {
