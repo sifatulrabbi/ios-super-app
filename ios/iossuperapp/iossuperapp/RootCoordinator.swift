@@ -29,8 +29,23 @@ struct BootstrapIdentity: Equatable {
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity
 }
 
+/// Runs after the workspace opens behind the PIN gate. Future module startup plugs in here and must not run anywhere else.
+@MainActor protocol ModuleStartHook {
+    func startModules(workspaceID: String) async
+}
+
+@MainActor struct NoModuleStartHook: ModuleStartHook {
+    func startModules(workspaceID: String) async {}
+}
+
 @MainActor @Observable final class RootCoordinator {
     enum PINPhase: Equatable { case create, confirm }
+
+    enum UnlockFeedback: Equatable {
+        case invalidFormat
+        case wrongPIN
+        case lockedOut(retryAfterSeconds: Int)
+    }
 
     enum State: Equatable {
         case signedOut
@@ -38,8 +53,10 @@ struct BootstrapIdentity: Equatable {
         case bootstrapping
         case pinCreation(workspaceID: String, phase: PINPhase, message: String?)
         case savingPIN
+        case locked(workspaceID: String, feedback: UnlockFeedback?)
+        case unlocking(workspaceID: String)
+        case startingWorkspace(workspaceID: String)
         case home(workspaceID: String)
-        case existingPINRequired(workspaceID: String)
         case localSetupError
         case recoverableError
         case signInRequired
@@ -52,17 +69,19 @@ struct BootstrapIdentity: Equatable {
     private let installations: InstallationStore
     private let bootstrap: BootstrapClient
     private let setup: any LocalSetupServicing
+    private let modules: any ModuleStartHook
     private var refreshTask: Task<AuthTokens, Error>?
     private var operationGeneration = 0
     private var activeAccountID: String?
     private var firstPIN: String?
 
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing) {
+    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil) {
         self.auth = auth
         self.sessions = sessions
         self.installations = installations
         self.bootstrap = bootstrap
         self.setup = setup
+        self.modules = modules ?? NoModuleStartHook()
     }
 
     func signIn() async {
@@ -81,8 +100,49 @@ struct BootstrapIdentity: Equatable {
         }
     }
 
+    /// Cold launch: a saved session plus a remembered ready account goes straight to the PIN gate with no network call.
     func restore() async {
+        let operation = nextOperation()
+        firstPIN = nil
+        do {
+            if try await sessions.load() != nil, let remembered = try await setup.rememberedAccount() {
+                guard operation == operationGeneration else { return }
+                activeAccountID = remembered.accountID
+                state = .locked(workspaceID: remembered.workspaceID, feedback: nil)
+                return
+            }
+        } catch {
+            if operation == operationGeneration { state = .localSetupError }
+            return
+        }
+        guard operation == operationGeneration else { return }
         await retryBootstrap()
+    }
+
+    func submitUnlockPIN(_ pin: String) async {
+        guard case let .locked(workspaceID, _) = state else { return }
+        guard PINInput.isValid(pin) else {
+            state = .locked(workspaceID: workspaceID, feedback: .invalidFormat)
+            return
+        }
+        guard let accountID = activeAccountID else { state = .localSetupError; return }
+        let operation = nextOperation()
+        state = .unlocking(workspaceID: workspaceID)
+        do {
+            let result = try await setup.unlock(accountID: accountID, workspaceID: workspaceID, pin: pin)
+            guard operation == operationGeneration else { return }
+            switch result {
+            case .unlocked:
+                await startWorkspace(accountID: accountID, workspaceID: workspaceID, operation: operation)
+            case .wrongPIN:
+                state = .locked(workspaceID: workspaceID, feedback: .wrongPIN)
+            case .lockedOut(let milliseconds):
+                let seconds = Int((milliseconds + 999) / 1_000)
+                state = .locked(workspaceID: workspaceID, feedback: .lockedOut(retryAfterSeconds: seconds))
+            }
+        } catch {
+            if operation == operationGeneration { state = .localSetupError }
+        }
     }
 
     func retryBootstrap() async {
@@ -120,15 +180,31 @@ struct BootstrapIdentity: Equatable {
         defer { firstPIN = nil }
         do {
             try await setup.createPIN(accountID: accountID, workspaceID: workspaceID, pin: pin)
-            if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
         } catch {
             guard operation == operationGeneration else { return }
             if let setupError = error as? LocalSetupError, setupError == .credentialAlreadyExists {
-                state = .existingPINRequired(workspaceID: workspaceID)
+                state = .locked(workspaceID: workspaceID, feedback: nil)
             } else {
                 state = .localSetupError
             }
+            return
         }
+        guard operation == operationGeneration else { return }
+        await startWorkspace(accountID: accountID, workspaceID: workspaceID, operation: operation)
+    }
+
+    /// The only path to Home: open the shell database, then run the module-start hook.
+    private func startWorkspace(accountID: String, workspaceID: String, operation: Int) async {
+        state = .startingWorkspace(workspaceID: workspaceID)
+        do {
+            try await setup.openWorkspace(accountID: accountID, workspaceID: workspaceID)
+        } catch {
+            if operation == operationGeneration { state = .localSetupError }
+            return
+        }
+        guard operation == operationGeneration else { return }
+        await modules.startModules(workspaceID: workspaceID)
+        if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
     }
 
     private func nextOperation() -> Int {
@@ -169,7 +245,7 @@ struct BootstrapIdentity: Equatable {
             case .needsPIN(let workspaceID):
                 state = .pinCreation(workspaceID: workspaceID, phase: .create, message: nil)
             case .existingPINRequired(let workspaceID):
-                state = .existingPINRequired(workspaceID: workspaceID)
+                state = .locked(workspaceID: workspaceID, feedback: nil)
             }
         } catch {
             if operation == operationGeneration { state = .localSetupError }
