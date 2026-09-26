@@ -57,6 +57,18 @@ nonisolated struct PBKDF2PINHasher: PINHashing {
     }
 }
 
+nonisolated enum PINLockoutPolicy {
+    /// A lockout starts only when the failure count reaches a multiple of five: 5 → 30 s, 10 → 5 min, 15 and later → 30 min.
+    static func lockoutMilliseconds(afterFailures failures: Int) -> Int64? {
+        guard failures >= 5, failures % 5 == 0 else { return nil }
+        switch failures {
+        case 5: return 30_000
+        case 10: return 300_000
+        default: return 1_800_000
+        }
+    }
+}
+
 nonisolated enum PINInput {
     static func isValid(_ pin: String) -> Bool {
         let bytes = Array(pin.utf8)
