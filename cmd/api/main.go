@@ -21,10 +21,9 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	path := os.Getenv("DATABASE_PATH")
 	clientID := os.Getenv("WORKOS_CLIENT_ID")
-	issuer := os.Getenv("WORKOS_ISSUER")
-	jwksURL := os.Getenv("WORKOS_JWKS_URL")
-	if path == "" || clientID == "" || issuer == "" || jwksURL == "" {
-		logger.Error("DATABASE_PATH, WORKOS_CLIENT_ID, WORKOS_ISSUER, and WORKOS_JWKS_URL are required")
+	apiKey := os.Getenv("WORKOS_API_KEY")
+	if path == "" || clientID == "" || apiKey == "" {
+		logger.Error("DATABASE_PATH, WORKOS_CLIENT_ID, and WORKOS_API_KEY are required")
 		os.Exit(1)
 	}
 	db, err := sqlite.Open(path)
@@ -37,21 +36,34 @@ func main() {
 		logger.Error("database is not migrated; run cmd/migrate first")
 		os.Exit(1)
 	}
-	verifier, err := workos.NewVerifier(workos.Config{JWKSURL: jwksURL, Issuer: issuer, ClientID: clientID, Clock: time.Now})
+	discoveryClient := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	workosConfig, err := workos.DiscoverConfig(context.Background(), clientID, "https://api.workos.com", discoveryClient, false)
+	if err != nil {
+		logger.Error("WorkOS application discovery unavailable", "error", err)
+		os.Exit(1)
+	}
+	workosConfig.Clock = time.Now
+	workosConfig.OnReject = func(reason string) { logger.Warn("access token rejected", "reason", reason) }
+	verifier, err := workos.NewVerifier(workosConfig)
 	if err != nil {
 		logger.Error("invalid WorkOS configuration")
 		os.Exit(1)
 	}
+	refresher, err := workos.NewRefresher(clientID, apiKey)
+	if err != nil {
+		logger.Error("invalid WorkOS refresh configuration")
+		os.Exit(1)
+	}
 	listenAddr := os.Getenv("LISTEN_ADDR")
 	if listenAddr == "" {
-		listenAddr = "127.0.0.1:8080"
+		listenAddr = "127.0.0.1:8435"
 	}
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		logger.Error("listen failed", "address", listenAddr, "error", err)
 		os.Exit(1)
 	}
-	server := &http.Server{Handler: httpapi.New(bootstrap.New(verifier, db, time.Now), db.Ready, logger), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
+	server := &http.Server{Handler: httpapi.NewWithRefresh(bootstrap.New(verifier, db, time.Now), refresher, db.Ready, logger), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
 	stop, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 	go func() {

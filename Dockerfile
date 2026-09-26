@@ -11,6 +11,6 @@ RUN useradd --system --uid 10001 app && mkdir /data && chown app:app /data
 COPY --from=build /out/api /usr/local/bin/api
 COPY --from=build /out/migrate /usr/local/bin/migrate
 USER app
-ENV DATABASE_PATH=/data/app.sqlite LISTEN_ADDR=0.0.0.0:8080
-EXPOSE 8080
+ENV DATABASE_PATH=/data/app.sqlite LISTEN_ADDR=0.0.0.0:8435
+EXPOSE 8435
 ENTRYPOINT ["/usr/local/bin/api"]

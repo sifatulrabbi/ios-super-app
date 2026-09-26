@@ -7,3 +7,5 @@ AGENTS.local.md
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+xcuserdata/
+DerivedData/

@@ -20,6 +20,7 @@ type Config struct {
 	Issuer                        string
 	ClientID                      string
 	Clock                         func() time.Time
+	OnReject                      func(string)
 	AllowInsecureLoopbackForTests bool
 }
 
@@ -47,6 +48,7 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 
 func (v *Verifier) Verify(ctx context.Context, raw string) (string, error) {
 	if raw == "" || len(raw) > 16*1024 {
+		v.reject("token_missing_or_oversized")
 		return "", bootstrap.ErrUnauthorized
 	}
 	set, err := v.keySet(ctx)
@@ -55,23 +57,43 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (string, error) {
 	}
 	token, err := v.parse(raw, set)
 	if err != nil {
+		v.reject(err.Error())
 		return "", bootstrap.ErrUnauthorized
 	}
 	subject, ok := token.Subject()
 	if !ok || !strings.HasPrefix(subject, "user_") || len(subject) > 128 {
+		v.reject("subject_invalid")
 		return "", bootstrap.ErrUnauthorized
 	}
 	var clientID, sessionID string
-	if token.Get("client_id", &clientID) != nil || clientID != v.cfg.ClientID || token.Get("sid", &sessionID) != nil || !strings.HasPrefix(sessionID, "session_") {
+	if token.Get("client_id", &clientID) != nil || clientID != v.cfg.ClientID {
+		v.reject("client_id_mismatch")
+		return "", bootstrap.ErrUnauthorized
+	}
+	if token.Get("sid", &sessionID) != nil || !strings.HasPrefix(sessionID, "session_") {
+		v.reject("session_id_invalid")
 		return "", bootstrap.ErrUnauthorized
 	}
 	return subject, nil
 }
 
+func (v *Verifier) reject(reason string) {
+	if v.cfg.OnReject != nil {
+		v.cfg.OnReject(reason)
+	}
+}
+
 func (v *Verifier) parse(raw string, set jwk.Set) (jwt.Token, error) {
-	token, err := jwt.Parse([]byte(raw), jwt.WithKeySet(set), jwt.WithIssuer(v.cfg.Issuer), jwt.WithRequiredClaim("exp"), jwt.WithRequiredClaim("iat"), jwt.WithClock(jwt.ClockFunc(v.cfg.Clock)), jwt.WithAcceptableSkew(0))
+	token, err := jwt.Parse([]byte(raw), jwt.WithKeySet(set), jwt.WithValidate(false))
 	if err != nil {
-		return nil, err
+		return nil, errors.New("signature_or_format_invalid")
+	}
+	issuer, ok := token.Issuer()
+	if !ok || issuer != v.cfg.Issuer {
+		return nil, errors.New("issuer_mismatch")
+	}
+	if err := jwt.Validate(token, jwt.WithIssuer(v.cfg.Issuer), jwt.WithRequiredClaim("exp"), jwt.WithRequiredClaim("iat"), jwt.WithClock(jwt.ClockFunc(v.cfg.Clock)), jwt.WithAcceptableSkew(0)); err != nil {
+		return nil, errors.New("time_or_required_claim_invalid")
 	}
 	return token, nil
 }
