@@ -1,0 +1,113 @@
+import CommonCrypto
+import Foundation
+import Security
+
+nonisolated protocol PINHashing: Sendable {
+    func create(pin: String, workspaceID: String, createdAtMilliseconds: Int64) throws -> PINCredential
+    func matches(pin: String, credential: PINCredential) throws -> Bool
+}
+
+nonisolated struct PBKDF2PINHasher: PINHashing {
+    static let minimumRounds: UInt32 = 600_000
+    static let maximumRounds: UInt32 = 5_000_000
+    private let randomBytes: @Sendable (Int) throws -> Data
+
+    init(randomBytes: @escaping @Sendable (Int) throws -> Data = { count in
+        var bytes = [UInt8](repeating: 0, count: count)
+        guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
+            throw LocalSetupError.invalidCredential
+        }
+        return Data(bytes)
+    }) {
+        self.randomBytes = randomBytes
+    }
+
+    func create(pin: String, workspaceID: String, createdAtMilliseconds: Int64) throws -> PINCredential {
+        guard PINInput.isValid(pin), ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidPIN }
+        let salt = try randomBytes(32)
+        guard salt.count == 32 else { throw LocalSetupError.invalidCredential }
+        let calibrated = CCCalibratePBKDF(CCPBKDFAlgorithm(kCCPBKDF2), 6, 32, CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 32, 250)
+        guard calibrated != UInt32.max else { throw LocalSetupError.invalidCredential }
+        let rounds = min(Self.maximumRounds, max(Self.minimumRounds, calibrated))
+        let verifier = try derive(pin: pin, salt: salt, rounds: rounds)
+        return PINCredential(version: 1, workspaceID: workspaceID, salt: salt, rounds: rounds, derivedVerifier: verifier, createdAtMilliseconds: createdAtMilliseconds)
+    }
+
+    func matches(pin: String, credential: PINCredential) throws -> Bool {
+        guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
+        guard credential.isWellFormed else { throw LocalSetupError.invalidCredential }
+        let candidate = try derive(pin: pin, salt: credential.salt, rounds: credential.rounds)
+        var difference: UInt8 = 0
+        for index in candidate.indices { difference |= candidate[index] ^ credential.derivedVerifier[index] }
+        return difference == 0
+    }
+
+    private func derive(pin: String, salt: Data, rounds: UInt32) throws -> Data {
+        var output = [UInt8](repeating: 0, count: 32)
+        let password = Array(pin.utf8CString)
+        let result = password.withUnsafeBufferPointer { passwordBytes in
+            salt.withUnsafeBytes { saltBytes in
+                output.withUnsafeMutableBufferPointer { derived in
+                    CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), passwordBytes.baseAddress, 6, saltBytes.bindMemory(to: UInt8.self).baseAddress, salt.count, CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), rounds, derived.baseAddress, 32)
+                }
+            }
+        }
+        guard result == kCCSuccess else { throw LocalSetupError.invalidCredential }
+        return Data(output)
+    }
+}
+
+nonisolated enum PINInput {
+    static func isValid(_ pin: String) -> Bool {
+        let bytes = Array(pin.utf8)
+        return bytes.count == 6 && bytes.allSatisfy { $0 >= 48 && $0 <= 57 }
+    }
+}
+
+extension PINCredential {
+    nonisolated var isWellFormed: Bool {
+        version == 1 && ULID.isCanonical(workspaceID) && salt.count == 32 &&
+            rounds >= PBKDF2PINHasher.minimumRounds && rounds <= PBKDF2PINHasher.maximumRounds &&
+            derivedVerifier.count == 32 && createdAtMilliseconds >= 0
+    }
+}
+
+nonisolated struct KeychainPINCredentialStore: PINCredentialStoring {
+    private let service = "com.sifatulrabbi.iossuperapp"
+
+    func load(workspaceID: String) throws -> PINCredential? {
+        guard ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "pin.\(workspaceID)",
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else { throw PINKeychainError(status: status) }
+        guard let credential = try? JSONDecoder().decode(PINCredential.self, from: data),
+              credential.workspaceID == workspaceID, credential.isWellFormed else {
+            throw LocalSetupError.invalidCredential
+        }
+        return credential
+    }
+
+    func add(_ credential: PINCredential) throws {
+        guard credential.isWellFormed else { throw LocalSetupError.invalidCredential }
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "pin.\(credential.workspaceID)",
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: try JSONEncoder().encode(credential)
+        ]
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem { throw LocalSetupError.credentialAlreadyExists }
+        guard status == errSecSuccess else { throw PINKeychainError(status: status) }
+    }
+}
+
+private nonisolated struct PINKeychainError: Error { let status: OSStatus }
