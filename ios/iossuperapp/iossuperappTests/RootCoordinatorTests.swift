@@ -4,6 +4,44 @@ import Testing
 
 @MainActor
 struct RootCoordinatorTests {
+    @Test func confirmedPINPersistsWorkspaceAndRestoredCoordinatorStaysLocked() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa15-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        let credentials = RootTestPINCredentials()
+        let setup = LocalAccountSetupService(
+            rootURL: root,
+            credentialStore: credentials,
+            pinHasher: RootTestPINHasher(),
+            makeWorkspaceID: { workspaceID },
+            nowMilliseconds: { 1_800_000_000_000 }
+        )
+        let sessions = StubSessions()
+        let coordinator = RootCoordinator(
+            auth: StubAuth(), sessions: sessions, installations: StubInstallations(),
+            bootstrap: StubBootstrap(), setup: setup
+        )
+
+        await coordinator.signIn()
+        await coordinator.submitPIN("004286")
+        await coordinator.submitPIN("004286")
+
+        #expect(coordinator.state == .home(workspaceID: workspaceID))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("global.sqlite").path))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Accounts/\(workspaceID)/shell.sqlite").path))
+        #expect(try credentials.load(workspaceID: workspaceID)?.workspaceID == workspaceID)
+
+        let restartedSetup = LocalAccountSetupService(rootURL: root, credentialStore: credentials)
+        let restartedCoordinator = RootCoordinator(
+            auth: StubAuth(), sessions: sessions, installations: StubInstallations(),
+            bootstrap: StubBootstrap(), setup: restartedSetup
+        )
+
+        await restartedCoordinator.restore()
+
+        #expect(restartedCoordinator.state == .existingPINRequired(workspaceID: workspaceID))
+    }
+
     @Test func mismatchedPINCannotOpenHomeButConfirmedPINCan() async {
         let setup = StubLocalSetup()
         let coordinator = RootCoordinator(
@@ -224,6 +262,37 @@ struct RootCoordinatorTests {
         await retry.value
         #expect(auth.refreshCount == 1)
         #expect(coordinator.state == .pinCreation(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", phase: .create, message: nil))
+    }
+}
+
+private nonisolated struct RootTestPINHasher: PINHashing {
+    func create(pin: String, workspaceID: String, createdAtMilliseconds: Int64) throws -> PINCredential {
+        guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
+        return PINCredential(
+            version: 1,
+            workspaceID: workspaceID,
+            salt: Data(repeating: 0x41, count: 32),
+            rounds: PBKDF2PINHasher.minimumRounds,
+            derivedVerifier: Data(repeating: 0x42, count: 32),
+            createdAtMilliseconds: createdAtMilliseconds
+        )
+    }
+
+    func matches(pin: String, credential: PINCredential) throws -> Bool {
+        PINInput.isValid(pin) && credential.isWellFormed
+    }
+}
+
+private final class RootTestPINCredentials: PINCredentialStoring, @unchecked Sendable {
+    private var values: [String: PINCredential] = [:]
+
+    func load(workspaceID: String) throws -> PINCredential? {
+        values[workspaceID]
+    }
+
+    func add(_ credential: PINCredential) throws {
+        guard values[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
+        values[credential.workspaceID] = credential
     }
 }
 
