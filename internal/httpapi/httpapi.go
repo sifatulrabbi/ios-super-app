@@ -1,0 +1,175 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
+	"github.com/sifatulrabbi/ios-super-app/internal/ids"
+)
+
+type API struct {
+	service *bootstrap.Service
+	ready   func(context.Context) error
+	logger  *slog.Logger
+}
+
+func New(service *bootstrap.Service, ready func(context.Context) error, logger *slog.Logger) http.Handler {
+	return &API{service: service, ready: ready, logger: logger}
+}
+
+type meta struct {
+	RequestID string `json:"request_id"`
+}
+type response struct {
+	Data  any       `json:"data,omitempty"`
+	Error *apiError `json:"error,omitempty"`
+	Meta  meta      `json:"meta"`
+}
+type apiError struct {
+	Code    string   `json:"code"`
+	Message string   `json:"message"`
+	Details []detail `json:"details,omitempty"`
+}
+type detail struct {
+	Field string `json:"field"`
+	Code  string `json:"code"`
+}
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	id, err := requestID()
+	if err != nil {
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("X-Request-ID", id)
+	w.Header().Set("Content-Type", "application/json")
+	status := http.StatusOK
+	defer func() {
+		a.logger.Info("request", "request_id", id, "method", r.Method, "status", status)
+	}()
+	switch r.URL.Path {
+	case "/healthz", "/readyz":
+		if r.Method != http.MethodGet {
+			status = http.StatusMethodNotAllowed
+			writeError(w, status, id, "method_not_allowed", "Method not allowed", nil)
+			return
+		}
+		if r.URL.Path == "/readyz" && a.ready(r.Context()) != nil {
+			status = http.StatusServiceUnavailable
+			writeError(w, status, id, "service_unavailable", "Service unavailable", nil)
+			return
+		}
+		writeJSON(w, status, response{Data: map[string]string{"status": "ok"}, Meta: meta{id}})
+	case "/v1/device/bootstrap":
+		if r.Method != http.MethodPost {
+			status = http.StatusMethodNotAllowed
+			writeError(w, status, id, "method_not_allowed", "Method not allowed", nil)
+			return
+		}
+		token, ok := bearer(r.Header.Get("Authorization"))
+		if !ok {
+			status = http.StatusUnauthorized
+			writeError(w, status, id, "unauthorized", "Authentication required", nil)
+			return
+		}
+		mediaType, _, parseErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if parseErr != nil || mediaType != "application/json" {
+			status = http.StatusUnsupportedMediaType
+			writeError(w, status, id, "unsupported_media_type", "Content-Type must be application/json", nil)
+			return
+		}
+		input, parseErr := parseInput(w, r)
+		if parseErr != nil {
+			status = http.StatusBadRequest
+			code := "invalid_request"
+			message := "Invalid request"
+			if errors.Is(parseErr, errTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+				code = "payload_too_large"
+				message = "Request body too large"
+			}
+			writeError(w, status, id, code, message, nil)
+			return
+		}
+		result, serviceErr := a.service.Bootstrap(r.Context(), token, input)
+		switch {
+		case errors.Is(serviceErr, bootstrap.ErrUnauthorized):
+			status = http.StatusUnauthorized
+			writeError(w, status, id, "unauthorized", "Authentication required", nil)
+		case errors.Is(serviceErr, bootstrap.ErrVerificationUnavailable):
+			status = http.StatusServiceUnavailable
+			writeError(w, status, id, "service_unavailable", "Authentication temporarily unavailable", nil)
+		case serviceErr != nil:
+			status = http.StatusInternalServerError
+			writeError(w, status, id, "internal_error", "Internal server error", nil)
+		default:
+			writeJSON(w, status, response{Data: result, Meta: meta{id}})
+		}
+	default:
+		status = http.StatusNotFound
+		writeError(w, status, id, "not_found", "Not found", nil)
+	}
+}
+
+var errTooLarge = errors.New("body too large")
+
+func parseInput(w http.ResponseWriter, r *http.Request) (bootstrap.Input, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var input bootstrap.Input
+	if err := decoder.Decode(&input); err != nil {
+		var sizeErr *http.MaxBytesError
+		if errors.As(err, &sizeErr) {
+			return input, errTooLarge
+		}
+		return input, err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		var sizeErr *http.MaxBytesError
+		if errors.As(err, &sizeErr) {
+			return input, errTooLarge
+		}
+		return input, errors.New("extra JSON value")
+	}
+	d := input.Device
+	installationID, err := ids.Normalize(input.InstallationID)
+	if err != nil || d.Platform != "ios" || d.Model != "iPhone" || !valid(d.OSVersion, 32) || !valid(d.AppVersion, 32) || !valid(d.AppBuild, 32) {
+		return input, errors.New("invalid input")
+	}
+	input.InstallationID = installationID
+	return input, nil
+}
+
+func valid(value string, max int) bool {
+	return value != "" && len(value) <= max && strings.TrimSpace(value) == value
+}
+
+func bearer(value string) (string, bool) {
+	fields := strings.Fields(value)
+	returnToken := ""
+	if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") {
+		returnToken = fields[1]
+	}
+	return returnToken, returnToken != ""
+}
+
+func requestID() (string, error) {
+	return ids.New(time.Now().UTC())
+}
+
+func writeError(w http.ResponseWriter, status int, id, code, message string, details []detail) {
+	writeJSON(w, status, response{Error: &apiError{Code: code, Message: message, Details: details}, Meta: meta{id}})
+}
+func writeJSON(w http.ResponseWriter, status int, body response) {
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}

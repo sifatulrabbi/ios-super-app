@@ -1,1 +1,23 @@
 # iOS Super App
+
+V1 is a native iPhone shell with a small Go backend. The canonical product contract is [docs/V1_SPEC.md](docs/V1_SPEC.md).
+
+## ISA-13 Go API
+
+The first backend slice validates a WorkOS AuthKit session access token and registers an account-scoped app installation. It does not handle WorkOS sign-in, local workspaces, app PINs, or recovery. The server stores no bearer token, password, PIN, or module data. The `device_id` it returns is a server record identifier, not proof of a particular physical iPhone or an authorization credential.
+
+Set `DATABASE_PATH`, `WORKOS_CLIENT_ID`, `WORKOS_ISSUER`, and `WORKOS_JWKS_URL` in the process environment. The JWKS URL must be the WorkOS session-token JWKS for the configured client, as described in [WorkOS session-token documentation](https://workos.com/docs/reference/authkit/session-tokens). The issuer must match the actual WorkOS staging token exactly, including any custom AuthKit domain. No WorkOS API key is needed for this local JWT verification slice. Do not commit real configuration or credentials.
+
+```sh
+DATABASE_PATH=/tmp/ios-super-app.sqlite go run ./cmd/migrate
+DATABASE_PATH=/tmp/ios-super-app.sqlite WORKOS_CLIENT_ID=client_your_staging_id WORKOS_ISSUER=https://api.workos.com WORKOS_JWKS_URL=https://api.workos.com/sso/jwks/client_your_staging_id LISTEN_ADDR=127.0.0.1:8080 go run ./cmd/api
+go test ./...
+go vet ./...
+go build ./...
+```
+
+Run migration explicitly before starting the API; startup never changes the schema. `/healthz` reports process health and `/readyz` verifies database readiness. Check whether port 8080 is free before using the example address; use another `LISTEN_ADDR` if occupied. The Dockerfile builds both commands with CGO for GORM's official SQLite driver; the API image must run `migrate` separately against the same persistent `/data` volume before its normal entrypoint.
+
+`POST /v1/device/bootstrap` accepts `Authorization: Bearer <access token>` and JSON like `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`. The app must generate and persist a cryptographically random, canonical 26-character ULID before its first request; a retry for the same WorkOS user and installation returns the original server device ID. Client ULIDs are case-insensitive and normalized to uppercase. The server-generated `device_id` and `request_id` are also ULIDs. All IDs remain SQLite `TEXT`, with no schema migration required for the format change. Device details are untrusted metadata, kept deliberately limited to avoid hardware fingerprinting. The API always uses `{"data":...,"meta":{"request_id":"..."}}` on success and `{"error":{"code":"...","message":"..."},"meta":{"request_id":"..."}}` on failure. The HTTP status is authoritative, and `X-Request-ID` matches `meta.request_id`.
+
+The backend accepts only a WorkOS-signed user session token with configured issuer and client ID, valid timestamps, and a session ID. The WorkOS session-token example does not include `aud`, so this slice does not require it; staging token shape remains an integration check before release. JWKS keys are cached for five minutes, so a newly rotated signing key can be rejected until refresh. A real staging sign-in and iPhone demonstration belong to later child issues.
