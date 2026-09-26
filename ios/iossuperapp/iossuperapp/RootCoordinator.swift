@@ -89,10 +89,14 @@ struct BootstrapIdentity: Equatable {
             identity = try await bootstrap.bootstrap(accessToken: tokens.accessToken, installationID: installationID)
         } catch BootstrapError.unauthorized {
             let rotated: AuthTokens
-            do {
-                rotated = try await refreshSession(using: tokens.refreshToken)
-            } catch BootstrapError.unauthorized {
-                throw BootstrapError.rejected
+            if let current = try await sessions.load(), current != tokens {
+                rotated = current
+            } else {
+                do {
+                    rotated = try await refreshSession(using: tokens.refreshToken)
+                } catch BootstrapError.unauthorized {
+                    throw BootstrapError.rejected
+                }
             }
             do {
                 identity = try await bootstrap.bootstrap(accessToken: rotated.accessToken, installationID: installationID)

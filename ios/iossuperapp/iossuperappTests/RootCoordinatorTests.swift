@@ -127,9 +127,35 @@ struct RootCoordinatorTests {
         try? await Task.sleep(for: .milliseconds(10))
 
         #expect(auth.refreshCount == 1)
+        auth.suspendRefresh = false
         auth.releaseRefreshes()
         await signIn.value
         await retry.value
+        #expect(coordinator.state == .authenticatedSetup(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+    }
+
+    @Test func delayedBootstrapRejectionReusesTheRotatedSession() async {
+        let auth = StubAuth()
+        auth.suspendRefresh = true
+        auth.rejectRefreshOnCall = 2
+        let bootstrap = StubBootstrap()
+        bootstrap.unauthorizedResponses = 2
+        bootstrap.suspendedRequestNumber = 2
+        let coordinator = RootCoordinator(auth: auth, sessions: StubSessions(), installations: StubInstallations(), bootstrap: bootstrap)
+
+        let signIn = Task { await coordinator.signIn() }
+        await auth.waitForRefreshCount(1)
+        let retry = Task { await coordinator.retryBootstrap() }
+        await bootstrap.waitForSuspendedRequest()
+
+        auth.suspendRefresh = false
+        auth.releaseRefreshes()
+        await signIn.value
+        #expect(coordinator.state == .authenticatedSetup(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+
+        bootstrap.releaseSuspendedRequest()
+        await retry.value
+        #expect(auth.refreshCount == 1)
         #expect(coordinator.state == .authenticatedSetup(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
     }
 }
@@ -141,6 +167,7 @@ struct RootCoordinatorTests {
     var rejectRefresh = false
     var unavailableRefreshResponses = 0
     var suspendRefresh = false
+    var rejectRefreshOnCall: Int?
     private var refreshGates: [CheckedContinuation<Void, Never>] = []
     private var refreshWaitTarget = 0
     private var refreshWaiter: CheckedContinuation<Void, Never>?
@@ -160,7 +187,7 @@ struct RootCoordinatorTests {
         if suspendRefresh {
             await withCheckedContinuation { refreshGates.append($0) }
         }
-        if rejectRefresh { throw BootstrapError.unauthorized }
+        if rejectRefresh || refreshCount == rejectRefreshOnCall { throw BootstrapError.unauthorized }
         if unavailableRefreshResponses > 0 {
             unavailableRefreshResponses -= 1
             throw BootstrapError.unavailable
@@ -202,8 +229,11 @@ struct RootCoordinatorTests {
     var failNext = false
     var rejectNextAsUnauthorized = false
     var unauthorizedResponses = 0
+    var suspendedRequestNumber: Int?
     private var requestWaitTarget = 0
     private var requestWaiter: CheckedContinuation<Void, Never>?
+    private var suspendedRequestWaiter: CheckedContinuation<Void, Never>?
+    private var suspendedRequestGate: CheckedContinuation<Void, Never>?
 
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
         requestCount += 1
@@ -213,16 +243,19 @@ struct RootCoordinatorTests {
         }
         receivedAccessToken = accessToken
         receivedInstallationID = installationID
+        let shouldRejectAsUnauthorized = rejectNextAsUnauthorized || unauthorizedResponses > 0
+        rejectNextAsUnauthorized = false
+        if unauthorizedResponses > 0 { unauthorizedResponses -= 1 }
+        if requestCount == suspendedRequestNumber {
+            suspendedRequestWaiter?.resume()
+            suspendedRequestWaiter = nil
+            await withCheckedContinuation { suspendedRequestGate = $0 }
+        }
         if failNext {
             failNext = false
             throw URLError(.notConnectedToInternet)
         }
-        if rejectNextAsUnauthorized {
-            rejectNextAsUnauthorized = false
-            throw BootstrapError.unauthorized
-        }
-        if unauthorizedResponses > 0 {
-            unauthorizedResponses -= 1
+        if shouldRejectAsUnauthorized {
             throw BootstrapError.unauthorized
         }
         return BootstrapIdentity(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
@@ -232,5 +265,16 @@ struct RootCoordinatorTests {
         if requestCount >= target { return }
         requestWaitTarget = target
         await withCheckedContinuation { requestWaiter = $0 }
+    }
+
+
+    func waitForSuspendedRequest() async {
+        if suspendedRequestGate != nil { return }
+        await withCheckedContinuation { suspendedRequestWaiter = $0 }
+    }
+
+    func releaseSuspendedRequest() {
+        suspendedRequestGate?.resume()
+        suspendedRequestGate = nil
     }
 }
