@@ -13,16 +13,26 @@ import (
 
 	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
 	"github.com/sifatulrabbi/ios-super-app/internal/ids"
+	"github.com/sifatulrabbi/ios-super-app/internal/workos"
 )
 
 type API struct {
-	service *bootstrap.Service
-	ready   func(context.Context) error
-	logger  *slog.Logger
+	service   *bootstrap.Service
+	refresher interface {
+		Refresh(context.Context, string) (workos.Tokens, error)
+	}
+	ready  func(context.Context) error
+	logger *slog.Logger
 }
 
 func New(service *bootstrap.Service, ready func(context.Context) error, logger *slog.Logger) http.Handler {
 	return &API{service: service, ready: ready, logger: logger}
+}
+
+func NewWithRefresh(service *bootstrap.Service, refresher interface {
+	Refresh(context.Context, string) (workos.Tokens, error)
+}, ready func(context.Context) error, logger *slog.Logger) http.Handler {
+	return &API{service: service, refresher: refresher, ready: ready, logger: logger}
 }
 
 type meta struct {
@@ -56,6 +66,51 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.logger.Info("request", "request_id", id, "method", r.Method, "status", status)
 	}()
 	switch r.URL.Path {
+	case "/v1/auth/refresh":
+		if r.Method != http.MethodPost {
+			status = http.StatusMethodNotAllowed
+			writeError(w, status, id, "method_not_allowed", "Method not allowed", nil)
+			return
+		}
+		mediaType, _, parseErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if parseErr != nil || mediaType != "application/json" {
+			status = http.StatusUnsupportedMediaType
+			writeError(w, status, id, "unsupported_media_type", "Content-Type must be application/json", nil)
+			return
+		}
+		if a.refresher == nil {
+			status = http.StatusServiceUnavailable
+			writeError(w, status, id, "service_unavailable", "Authentication temporarily unavailable", nil)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
+		var input struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
+			status = http.StatusBadRequest
+			writeError(w, status, id, "invalid_request", "Invalid request", nil)
+			return
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF || input.RefreshToken == "" {
+			status = http.StatusBadRequest
+			writeError(w, status, id, "invalid_request", "Invalid request", nil)
+			return
+		}
+		tokens, err := a.refresher.Refresh(r.Context(), input.RefreshToken)
+		switch {
+		case errors.Is(err, workos.ErrRefreshRejected):
+			status = http.StatusUnauthorized
+			writeError(w, status, id, "unauthorized", "Authentication required", nil)
+		case err != nil:
+			status = http.StatusServiceUnavailable
+			writeError(w, status, id, "service_unavailable", "Authentication temporarily unavailable", nil)
+		default:
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, status, response{Data: tokens, Meta: meta{id}})
+		}
 	case "/healthz", "/readyz":
 		if r.Method != http.MethodGet {
 			status = http.StatusMethodNotAllowed

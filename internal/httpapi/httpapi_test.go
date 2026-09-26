@@ -41,6 +41,44 @@ type testApp struct {
 	jwksHits *atomic.Int64
 }
 
+type stubRefresher struct{ token string }
+
+func (s *stubRefresher) Refresh(_ context.Context, token string) (workos.Tokens, error) {
+	s.token = token
+	if token == "expired" {
+		return workos.Tokens{}, workos.ErrRefreshRejected
+	}
+	return workos.Tokens{AccessToken: "rotated-access", RefreshToken: "rotated-refresh"}, nil
+}
+
+func TestRefreshEndpointUsesEnvelopeAndNeverLogsCredentials(t *testing.T) {
+	app := newTestApp(t)
+	stub := &stubRefresher{}
+	app.handler = httpapi.NewWithRefresh(nil, stub, app.db.Ready, slog.New(slog.NewJSONHandler(app.logs, nil)))
+	request := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader(`{"refresh_token":"sensitive-refresh"}`))
+	request.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	app.handler.ServeHTTP(rec, request)
+	if rec.Code != http.StatusOK || stub.token != "sensitive-refresh" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected response: %d", rec.Code)
+	}
+	data := responseData(t, rec)["data"].(map[string]any)
+	if data["access_token"] != "rotated-access" || data["refresh_token"] != "rotated-refresh" {
+		t.Fatalf("wrong tokens")
+	}
+	if strings.Contains(app.logs.String(), "sensitive-refresh") {
+		t.Fatal("refresh token leaked to logs")
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader(`{"refresh_token":"expired"}`))
+	request.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	app.handler.ServeHTTP(rec, request)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected rejected token, got %d", rec.Code)
+	}
+}
+
 func newTestApp(t *testing.T) *testApp {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

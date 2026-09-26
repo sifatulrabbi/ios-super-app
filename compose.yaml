@@ -1,0 +1,27 @@
+services:
+  api:
+    build: .
+    image: ios-super-app-api:local
+    environment:
+      WORKOS_CLIENT_ID: ${WORKOS_CLIENT_ID:?Set WORKOS_CLIENT_ID in .env}
+      WORKOS_API_KEY: ${WORKOS_API_KEY:?Set WORKOS_API_KEY in .env}
+      WORKOS_ISSUER: ${WORKOS_ISSUER:?Set WORKOS_ISSUER in .env}
+      WORKOS_JWKS_URL: ${WORKOS_JWKS_URL:?Set WORKOS_JWKS_URL in .env}
+    ports:
+      - "127.0.0.1:8435:8435"
+    volumes:
+      - api_data:/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  migrate:
+    image: ios-super-app-api:local
+    entrypoint: ["/usr/local/bin/migrate"]
+    volumes:
+      - api_data:/data
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  api_data:
