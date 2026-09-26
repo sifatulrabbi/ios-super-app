@@ -82,6 +82,19 @@ struct RootCoordinatorTests {
         #expect(coordinator.state == .signInRequired)
         #expect(bootstrap.requestCount == 1)
     }
+
+    @Test func freshWorkOSTokenRejectedByServerIsNotShownAsNetworkFailure() async {
+        let auth = StubAuth()
+        let bootstrap = StubBootstrap()
+        bootstrap.unauthorizedResponses = 2
+        let coordinator = RootCoordinator(auth: auth, sessions: StubSessions(), installations: StubInstallations(), bootstrap: bootstrap)
+
+        await coordinator.signIn()
+
+        #expect(auth.refreshCount == 1)
+        #expect(bootstrap.requestCount == 2)
+        #expect(coordinator.state == .serverRejected)
+    }
 }
 
 @MainActor private final class StubAuth: AuthProvider {
@@ -123,6 +136,7 @@ struct RootCoordinatorTests {
     var requestCount = 0
     var failNext = false
     var rejectNextAsUnauthorized = false
+    var unauthorizedResponses = 0
 
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
         requestCount += 1
@@ -134,6 +148,10 @@ struct RootCoordinatorTests {
         }
         if rejectNextAsUnauthorized {
             rejectNextAsUnauthorized = false
+            throw BootstrapError.unauthorized
+        }
+        if unauthorizedResponses > 0 {
+            unauthorizedResponses -= 1
             throw BootstrapError.unauthorized
         }
         return BootstrapIdentity(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")

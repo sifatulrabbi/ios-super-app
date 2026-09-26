@@ -37,6 +37,7 @@ struct BootstrapIdentity: Equatable {
         case authenticatedSetup(accountID: String, deviceID: String)
         case recoverableError
         case signInRequired
+        case serverRejected
     }
 
     private(set) var state: State = .signedOut
@@ -93,7 +94,11 @@ struct BootstrapIdentity: Equatable {
                 throw BootstrapError.rejected
             }
             try await sessions.save(rotated)
-            identity = try await bootstrap.bootstrap(accessToken: rotated.accessToken, installationID: installationID)
+            do {
+                identity = try await bootstrap.bootstrap(accessToken: rotated.accessToken, installationID: installationID)
+            } catch BootstrapError.unauthorized {
+                throw BootstrapError.serverRejected
+            }
         }
         state = .authenticatedSetup(accountID: identity.accountID, deviceID: identity.deviceID)
     }
@@ -102,8 +107,11 @@ struct BootstrapIdentity: Equatable {
         if let bootstrapError = error as? BootstrapError, bootstrapError == .rejected {
             return .signInRequired
         }
+        if let bootstrapError = error as? BootstrapError, bootstrapError == .serverRejected {
+            return .serverRejected
+        }
         return .recoverableError
     }
 }
 
-enum BootstrapError: Error { case unauthorized, rejected, unavailable }
+enum BootstrapError: Error { case unauthorized, rejected, unavailable, serverRejected }

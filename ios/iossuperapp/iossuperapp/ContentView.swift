@@ -34,6 +34,11 @@ struct ContentView: View {
                 Text("Your session could not be verified.")
                 Button("Sign in") { Task { await coordinator.signIn() } }
                     .buttonStyle(.borderedProminent)
+            case .serverRejected:
+                Text("Server could not verify this session").font(.title.bold())
+                Text("Sign-in worked, but this iPhone could not be registered. Please try again later.")
+                Button("Retry registration") { Task { await coordinator.retryBootstrap() } }
+                    .buttonStyle(.borderedProminent)
             }
         }
         .multilineTextAlignment(.center)

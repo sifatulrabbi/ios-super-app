@@ -114,20 +114,28 @@ private enum SecureItem {
 private struct KeychainError: Error { let status: OSStatus }
 
 @MainActor struct KeychainSessionStore: SessionStore {
+    let account: String
+
+    init(account: String = "session") { self.account = account }
+
     func save(_ tokens: AuthTokens) async throws {
-        try SecureItem.save(JSONEncoder().encode(tokens), account: "session")
+        try SecureItem.save(JSONEncoder().encode(tokens), account: account)
     }
     func load() async throws -> AuthTokens? {
-        guard let data = try SecureItem.load("session") else { return nil }
+        guard let data = try SecureItem.load(account) else { return nil }
         return try JSONDecoder().decode(AuthTokens.self, from: data)
     }
 }
 
 @MainActor struct KeychainInstallationStore: InstallationStore {
+    let account: String
+
+    init(account: String = "installation") { self.account = account }
+
     func installationID() async throws -> String {
-        if let data = try SecureItem.load("installation"), let value = String(data: data, encoding: .utf8) { return value }
+        if let data = try SecureItem.load(account), let value = String(data: data, encoding: .utf8) { return value }
         let value = try ULID.new()
-        try SecureItem.save(Data(value.utf8), account: "installation")
+        try SecureItem.save(Data(value.utf8), account: account)
         return value
     }
 }
