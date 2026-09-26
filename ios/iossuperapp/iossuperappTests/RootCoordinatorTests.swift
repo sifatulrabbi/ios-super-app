@@ -112,6 +112,26 @@ struct RootCoordinatorTests {
         #expect(bootstrap.requestCount == 3)
         #expect(coordinator.state == .authenticatedSetup(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
     }
+
+    @Test func overlappingBootstrapRetriesShareOneRefreshRotation() async {
+        let auth = StubAuth()
+        auth.suspendRefresh = true
+        let bootstrap = StubBootstrap()
+        bootstrap.unauthorizedResponses = 2
+        let coordinator = RootCoordinator(auth: auth, sessions: StubSessions(), installations: StubInstallations(), bootstrap: bootstrap)
+
+        let signIn = Task { await coordinator.signIn() }
+        await auth.waitForRefreshCount(1)
+        let retry = Task { await coordinator.retryBootstrap() }
+        await bootstrap.waitForRequestCount(2)
+        try? await Task.sleep(for: .milliseconds(10))
+
+        #expect(auth.refreshCount == 1)
+        auth.releaseRefreshes()
+        await signIn.value
+        await retry.value
+        #expect(coordinator.state == .authenticatedSetup(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+    }
 }
 
 @MainActor private final class StubAuth: AuthProvider {
@@ -120,6 +140,10 @@ struct RootCoordinatorTests {
     var cancelNext = false
     var rejectRefresh = false
     var unavailableRefreshResponses = 0
+    var suspendRefresh = false
+    private var refreshGates: [CheckedContinuation<Void, Never>] = []
+    private var refreshWaitTarget = 0
+    private var refreshWaiter: CheckedContinuation<Void, Never>?
 
     func signIn() async throws -> AuthTokens {
         signInCount += 1
@@ -129,12 +153,31 @@ struct RootCoordinatorTests {
 
     func refresh(_ token: String) async throws -> AuthTokens {
         refreshCount += 1
+        if refreshCount >= refreshWaitTarget {
+            refreshWaiter?.resume()
+            refreshWaiter = nil
+        }
+        if suspendRefresh {
+            await withCheckedContinuation { refreshGates.append($0) }
+        }
         if rejectRefresh { throw BootstrapError.unauthorized }
         if unavailableRefreshResponses > 0 {
             unavailableRefreshResponses -= 1
             throw BootstrapError.unavailable
         }
         return AuthTokens(accessToken: "new-access", refreshToken: "new-refresh")
+    }
+
+    func waitForRefreshCount(_ target: Int) async {
+        if refreshCount >= target { return }
+        refreshWaitTarget = target
+        await withCheckedContinuation { refreshWaiter = $0 }
+    }
+
+    func releaseRefreshes() {
+        let gates = refreshGates
+        refreshGates.removeAll()
+        for gate in gates { gate.resume() }
     }
 }
 
@@ -159,9 +202,15 @@ struct RootCoordinatorTests {
     var failNext = false
     var rejectNextAsUnauthorized = false
     var unauthorizedResponses = 0
+    private var requestWaitTarget = 0
+    private var requestWaiter: CheckedContinuation<Void, Never>?
 
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
         requestCount += 1
+        if requestCount >= requestWaitTarget {
+            requestWaiter?.resume()
+            requestWaiter = nil
+        }
         receivedAccessToken = accessToken
         receivedInstallationID = installationID
         if failNext {
@@ -177,5 +226,11 @@ struct RootCoordinatorTests {
             throw BootstrapError.unauthorized
         }
         return BootstrapIdentity(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    }
+
+    func waitForRequestCount(_ target: Int) async {
+        if requestCount >= target { return }
+        requestWaitTarget = target
+        await withCheckedContinuation { requestWaiter = $0 }
     }
 }

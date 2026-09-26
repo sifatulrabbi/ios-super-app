@@ -45,6 +45,7 @@ struct BootstrapIdentity: Equatable {
     private let sessions: SessionStore
     private let installations: InstallationStore
     private let bootstrap: BootstrapClient
+    private var refreshTask: Task<AuthTokens, Error>?
 
     init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient) {
         self.auth = auth
@@ -89,11 +90,10 @@ struct BootstrapIdentity: Equatable {
         } catch BootstrapError.unauthorized {
             let rotated: AuthTokens
             do {
-                rotated = try await auth.refresh(tokens.refreshToken)
+                rotated = try await refreshSession(using: tokens.refreshToken)
             } catch BootstrapError.unauthorized {
                 throw BootstrapError.rejected
             }
-            try await sessions.save(rotated)
             do {
                 identity = try await bootstrap.bootstrap(accessToken: rotated.accessToken, installationID: installationID)
             } catch BootstrapError.unauthorized {
@@ -101,6 +101,18 @@ struct BootstrapIdentity: Equatable {
             }
         }
         state = .authenticatedSetup(accountID: identity.accountID, deviceID: identity.deviceID)
+    }
+
+    private func refreshSession(using refreshToken: String) async throws -> AuthTokens {
+        if let refreshTask { return try await refreshTask.value }
+        let task = Task { @MainActor [auth, sessions] in
+            let rotated = try await auth.refresh(refreshToken)
+            try await sessions.save(rotated)
+            return rotated
+        }
+        refreshTask = task
+        defer { refreshTask = nil }
+        return try await task.value
     }
 
     private func failureState(for error: Error) -> State {
