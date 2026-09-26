@@ -1,6 +1,15 @@
 {
-  "originHash" : "a17b5afa8c21c811fb98cf0020678e1d434d132b9ff5ee5a183ed6133bcca3d8",
+  "originHash" : "6e118db1c96a46c3e1c136d3524e7a7d62d45e297d98fa72ad15c3835c0857f2",
   "pins" : [
+    {
+      "identity" : "grdb.swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/groue/GRDB.swift",
+      "state" : {
+        "revision" : "b83108d10f42680d78f23fe4d4d80fc88dab3212",
+        "version" : "7.11.1"
+      }
+    },
     {
       "identity" : "workos-ios",
       "kind" : "remoteSourceControl",
