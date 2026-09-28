@@ -69,6 +69,25 @@ nonisolated enum PINLockoutPolicy {
     }
 }
 
+/// Time since boot, which the user cannot change, plus an ID for the current boot.
+nonisolated struct BootClock: Sendable {
+    let bootID: @Sendable () -> String?
+    let uptimeMilliseconds: @Sendable () -> Int64
+
+    static let system = BootClock(
+        bootID: {
+            var size = 0
+            guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 else { return nil }
+            var buffer = [CChar](repeating: 0, count: size)
+            guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return nil }
+            let value = String(cString: buffer)
+            return value.isEmpty ? nil : value
+        },
+        // CLOCK_MONOTONIC_RAW keeps counting while the device sleeps, so a lockout still runs out overnight.
+        uptimeMilliseconds: { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000) }
+    )
+}
+
 nonisolated enum PINInput {
     static func isValid(_ pin: String) -> Bool {
         let bytes = Array(pin.utf8)

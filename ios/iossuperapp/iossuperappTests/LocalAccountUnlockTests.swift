@@ -18,7 +18,7 @@ struct LocalAccountUnlockTests {
         let root = Self.makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let clock = UnlockTestClock(Self.start)
-        let service = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials(), pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read)
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials(), pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
         guard case let .needsPIN(first) = try await service.prepare(accountID: "user_one"),
               case let .needsPIN(second) = try await service.prepare(accountID: "user_two"),
               case .needsPIN = try await service.prepare(accountID: "user_pending") else {
@@ -101,7 +101,7 @@ struct LocalAccountUnlockTests {
         for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
         clock.advance(5_000)
 
-        let restarted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read)
+        let restarted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
         #expect(try await restarted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 25_000))
         clock.advance(25_000)
         for _ in 1...4 {
@@ -127,7 +127,7 @@ struct LocalAccountUnlockTests {
         defer { try? FileManager.default.removeItem(at: root) }
         for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
 
-        clock.advance(-3_600_000)
+        clock.changeWallClock(by: -3_600_000)
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
         clock.advance(29_999)
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 1))
@@ -135,18 +135,63 @@ struct LocalAccountUnlockTests {
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
     }
 
+    @Test func movingTheClockForwardDoesNotShortenALockout() async throws {
+        let (service, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+
+        clock.changeWallClock(by: 31 * 60_000)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
+        clock.advance(30_000)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
+    }
+
+    @Test func afterARebootTheLockoutContinuesAndIsThenTrackedByTheNewBoot() async throws {
+        let (service, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+        clock.advance(10_000)
+
+        clock.reboot()
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 20_000))
+        clock.changeWallClock(by: 3_600_000)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 20_000))
+        clock.advance(20_000)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
+    }
+
+    @Test func afterARebootABackwardClockRestartsTheLockout() async throws {
+        let (service, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+        clock.advance(10_000)
+
+        clock.reboot()
+        clock.changeWallClock(by: -3_600_000)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
+    }
+
+    @Test func systemBootClockReportsABootIDAndTimeSinceBoot() throws {
+        let clock = BootClock.system
+        let first = clock.uptimeMilliseconds()
+        #expect(clock.bootID()?.isEmpty == false)
+        #expect(clock.bootID() == clock.bootID())
+        #expect(first > 0)
+        #expect(clock.uptimeMilliseconds() >= first)
+    }
+
     @Test func attemptIsRecordedBeforeVerificationSoAnInterruptedCheckStillCounts() async throws {
         let (_, root, clock, credentials) = try await Self.readyService()
         defer { try? FileManager.default.removeItem(at: root) }
         // A hasher that fails mid-check stands in for the process dying during PIN verification.
-        let interrupted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: InterruptedHasher(), nowMilliseconds: clock.read)
+        let interrupted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: InterruptedHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
         for _ in 1...5 {
             await #expect(throws: LocalSetupError.invalidCredential) {
                 try await interrupted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
             }
         }
 
-        let restarted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read)
+        let restarted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
         #expect(try await restarted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
     }
 
@@ -163,7 +208,7 @@ struct LocalAccountUnlockTests {
     @Test func missingVerifierFailsClosedWithoutDeletingTheWorkspace() async throws {
         let (_, root, clock, _) = try await Self.readyService()
         defer { try? FileManager.default.removeItem(at: root) }
-        let emptyKeychain = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials(), pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read)
+        let emptyKeychain = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials(), pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
 
         await #expect(throws: LocalSetupError.missingCredential) {
             try await emptyKeychain.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
@@ -192,22 +237,43 @@ struct LocalAccountUnlockTests {
         let root = makeRoot()
         let clock = UnlockTestClock(start)
         let credentials = UnlockTestCredentials()
-        let service = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { workspaceID }, nowMilliseconds: clock.read)
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { workspaceID }, nowMilliseconds: clock.read, bootClock: clock.boot)
         _ = try await service.prepare(accountID: "user_server")
         try await service.createPIN(accountID: "user_server", workspaceID: workspaceID, pin: "004286")
         return (service, root, clock, credentials)
     }
 }
 
+/// Wall clock plus time since boot. `advance` is real time passing; `changeWallClock` is the user editing the clock.
 final class UnlockTestClock: @unchecked Sendable {
     private let lock = NSLock()
     private var now: Int64
+    private var uptime: Int64 = 60_000
+    private var bootNumber = 1
 
     init(_ now: Int64) { self.now = now }
 
     var read: @Sendable () -> Int64 { { [self] in lock.withLock { now } } }
 
-    func advance(_ milliseconds: Int64) { lock.withLock { now += milliseconds } }
+    var boot: BootClock {
+        BootClock(bootID: { [self] in lock.withLock { "boot-\(bootNumber)" } }, uptimeMilliseconds: { [self] in lock.withLock { uptime } })
+    }
+
+    func advance(_ milliseconds: Int64) {
+        lock.withLock {
+            now += milliseconds
+            uptime += milliseconds
+        }
+    }
+
+    func changeWallClock(by milliseconds: Int64) { lock.withLock { now += milliseconds } }
+
+    func reboot() {
+        lock.withLock {
+            bootNumber += 1
+            uptime = 5_000
+        }
+    }
 }
 
 /// Stores the PIN digits in the verifier so tests avoid 600k PBKDF2 rounds per attempt.
