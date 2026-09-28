@@ -10,7 +10,7 @@ import Foundation
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return RootCoordinator(
             auth: FixtureAuth(),
-            sessions: FixtureSessions(file: base.appendingPathComponent("session.json")),
+            sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
             installations: FixtureInstallation(),
             bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline")),
             setup: LocalAccountSetupService(
@@ -28,10 +28,17 @@ import Foundation
 
 @MainActor private struct FixtureSessions: SessionStore {
     let file: URL
+    let accountFile: URL
     func save(_ tokens: AuthTokens) async throws { try JSONEncoder().encode(tokens).write(to: file) }
     func load() async throws -> AuthTokens? {
         guard let data = try? Data(contentsOf: file) else { return nil }
         return try JSONDecoder().decode(AuthTokens.self, from: data)
+    }
+    func saveAccountID(_ accountID: String?) async throws {
+        if let accountID { try Data(accountID.utf8).write(to: accountFile) } else { try? FileManager.default.removeItem(at: accountFile) }
+    }
+    func loadAccountID() async throws -> String? {
+        (try? Data(contentsOf: accountFile)).flatMap { String(data: $0, encoding: .utf8) }
     }
 }
 

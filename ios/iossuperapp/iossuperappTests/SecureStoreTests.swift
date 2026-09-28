@@ -12,6 +12,21 @@ import Testing
         #expect(tokens == nil)
     }
 
+    @Test func sessionAccountBindingSurvivesReloadAndCanBeCleared() async throws {
+        let account = "test-session-\(try ULID.new())"
+        defer { deleteTestItem("\(account).account-id") }
+        let store = KeychainSessionStore(account: account)
+        #expect(try await store.loadAccountID() == nil)
+
+        try await store.saveAccountID("user_one")
+        try await store.saveAccountID("user_two")
+        #expect(try await KeychainSessionStore(account: account).loadAccountID() == "user_two")
+
+        try await store.saveAccountID(nil)
+        try await store.saveAccountID(nil)
+        #expect(try await store.loadAccountID() == nil)
+    }
+
     @Test func installationIDIsStableAndCanonical() async throws {
         let account = "test-installation-\(try ULID.new())"
         defer { deleteTestItem(account) }

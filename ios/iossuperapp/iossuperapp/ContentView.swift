@@ -63,7 +63,7 @@ struct ContentView: View {
                     .multilineTextAlignment(.center)
                     .accessibilityIdentifier("unlockPINEntry")
                 if let feedback {
-                    Text(Self.message(for: feedback))
+                    Text(feedback.message)
                         .foregroundStyle(.red)
                         .accessibilityIdentifier("unlockFeedback")
                 }
@@ -109,13 +109,17 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .task { await coordinator.restore() }
     }
+}
 
-    private static func message(for feedback: RootCoordinator.UnlockFeedback) -> String {
-        switch feedback {
-        case .invalidFormat: "Enter exactly six digits."
-        case .wrongPIN: "Incorrect PIN. Try again."
+extension RootCoordinator.UnlockFeedback {
+    var message: String {
+        switch self {
+        case .invalidFormat: return "Enter exactly six digits."
+        case .wrongPIN: return "Incorrect PIN. Try again."
         case .lockedOut(let seconds):
-            seconds < 60 ? "Too many attempts. Try again in \(seconds) seconds." : "Too many attempts. Try again in \((seconds + 59) / 60) minutes."
+            if seconds < 60 { return "Too many attempts. Try again in \(seconds) \(seconds == 1 ? "second" : "seconds")." }
+            let minutes = (seconds + 59) / 60
+            return "Too many attempts. Try again in \(minutes) \(minutes == 1 ? "minute" : "minutes")."
         }
     }
 }

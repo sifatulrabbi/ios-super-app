@@ -8,6 +8,7 @@ final class IOSSuperAppUITests: XCTestCase {
     @MainActor
     func testAppLaunches() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-reset"]
         app.launch()
         XCTAssertEqual(app.state, .runningForeground)
     }

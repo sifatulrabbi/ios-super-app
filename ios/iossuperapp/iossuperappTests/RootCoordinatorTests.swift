@@ -276,6 +276,7 @@ extension RootCoordinatorTests {
         await setup.setRemembered(Self.remembered)
         let sessions = StubSessions()
         sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
         return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules ?? ModuleStartSpy(setup: setup))
     }
 
@@ -392,6 +393,72 @@ extension RootCoordinatorTests {
         #expect(await setup.openCount == 0)
     }
 
+    @Test func sessionConfirmedForAnotherAccountDoesNotOpenTheRememberedPINGate() async {
+        for binding in ["someone_else", nil] as [String?] {
+            let setup = StubLocalSetup()
+            await setup.setRemembered(Self.remembered)
+            let sessions = StubSessions()
+            sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+            sessions.accountID = binding
+            let bootstrap = StubBootstrap()
+            let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap, setup: setup)
+
+            await coordinator.restore()
+
+            #expect(bootstrap.requestCount == 1, "binding \(binding ?? "nil")")
+            #expect(coordinator.state == .pinCreation(workspaceID: Self.workspaceID, phase: .create, message: nil))
+            #expect(sessions.accountID == "user_server")
+        }
+    }
+
+    @Test func newSignInDropsTheOldBindingUntilTheServerConfirmsTheAccount() async {
+        let sessions = StubSessions()
+        sessions.accountID = "previous_user"
+        let bootstrap = StubBootstrap()
+        bootstrap.failNext = true
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap, setup: StubLocalSetup())
+
+        await coordinator.signIn()
+        #expect(coordinator.state == .recoverableError)
+        #expect(sessions.accountID == nil)
+
+        await coordinator.retryBootstrap()
+        #expect(sessions.accountID == "user_server")
+    }
+
+    @Test func pinThatAlreadyExistsGoesBackThroughSetupInsteadOfAStaleGate() async {
+        let setup = StubLocalSetup()
+        let bootstrap = StubBootstrap()
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: bootstrap, setup: setup)
+        await coordinator.signIn()
+        await coordinator.submitPIN("004286")
+        await setup.setCreateError(LocalSetupError.credentialAlreadyExists)
+        await setup.setStatus(.existingPINRequired(workspaceID: Self.workspaceID))
+
+        await coordinator.submitPIN("004286")
+
+        #expect(bootstrap.requestCount == 2)
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(await setup.openCount == 0)
+    }
+
+    @Test func lockoutMessagesUseCorrectUnitsAndGrammar() {
+        let cases: [(Int, String)] = [
+            (1, "Too many attempts. Try again in 1 second."),
+            (30, "Too many attempts. Try again in 30 seconds."),
+            (59, "Too many attempts. Try again in 59 seconds."),
+            (60, "Too many attempts. Try again in 1 minute."),
+            (61, "Too many attempts. Try again in 2 minutes."),
+            (300, "Too many attempts. Try again in 5 minutes."),
+            (1_800, "Too many attempts. Try again in 30 minutes.")
+        ]
+        for (seconds, message) in cases {
+            #expect(RootCoordinator.UnlockFeedback.lockedOut(retryAfterSeconds: seconds).message == message)
+        }
+        #expect(RootCoordinator.UnlockFeedback.wrongPIN.message == "Incorrect PIN. Try again.")
+        #expect(RootCoordinator.UnlockFeedback.invalidFormat.message == "Enter exactly six digits.")
+    }
+
     /// Root journey across simulated process restarts with the real setup service and a temporary workspace.
     @Test func persistedJourneyFromFirstPINThroughRestartsAndLockout() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)
@@ -400,7 +467,7 @@ extension RootCoordinatorTests {
         let credentials = UnlockTestCredentials()
         let sessions = StubSessions()
         func launch(_ bootstrap: StubBootstrap? = nil) -> (RootCoordinator, ModuleStartSpy) {
-            let setup = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID }, nowMilliseconds: clock.read)
+            let setup = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID }, nowMilliseconds: clock.read, bootClock: clock.boot)
             let modules = ModuleStartSpy(setup: nil)
             return (RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules), modules)
         }
@@ -507,6 +574,9 @@ private actor StubLocalSetup: LocalSetupServicing {
     }
     func prepare(accountID: String) async throws -> LocalSetupStatus { status }
 
+    private var createError: Error?
+    func setCreateError(_ error: Error?) { createError = error }
+
     var remembered: RememberedAccount?
     var unlockRequests: [UnlockRequest] = []
     var openCount = 0
@@ -552,6 +622,7 @@ private actor StubLocalSetup: LocalSetupServicing {
     }
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws {
         createCount += 1
+        if let createError { throw createError }
         if suspendCreate {
             await withCheckedContinuation { continuation in
                 createGate = continuation
@@ -612,12 +683,17 @@ private actor StubLocalSetup: LocalSetupServicing {
 
 @MainActor private final class StubSessions: SessionStore {
     var saved: AuthTokens?
+    var accountID: String?
 
     func save(_ tokens: AuthTokens) async throws {
         saved = tokens
     }
 
     func load() async throws -> AuthTokens? { saved }
+
+    func saveAccountID(_ accountID: String?) async throws { self.accountID = accountID }
+
+    func loadAccountID() async throws -> String? { accountID }
 }
 
 @MainActor private final class StubInstallations: InstallationStore {

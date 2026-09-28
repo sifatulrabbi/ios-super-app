@@ -19,6 +19,9 @@ struct BootstrapIdentity: Equatable {
 @MainActor protocol SessionStore {
     func save(_ tokens: AuthTokens) async throws
     func load() async throws -> AuthTokens?
+    /// The WorkOS user the Go API last confirmed for the saved session; nil until the server confirms one.
+    func saveAccountID(_ accountID: String?) async throws
+    func loadAccountID() async throws -> String?
 }
 
 @MainActor protocol InstallationStore {
@@ -92,6 +95,7 @@ struct BootstrapIdentity: Equatable {
             let tokens = try await auth.signIn()
             guard operation == operationGeneration else { return }
             try await sessions.save(tokens)
+            try await sessions.saveAccountID(nil)
             try await bootstrapSession(tokens, operation: operation)
         } catch {
             if operation == operationGeneration {
@@ -105,7 +109,9 @@ struct BootstrapIdentity: Equatable {
         let operation = nextOperation()
         firstPIN = nil
         do {
-            if try await sessions.load() != nil, let remembered = try await setup.rememberedAccount() {
+            // The session must have been confirmed for this exact account, or another user's session could reach its gate.
+            if try await sessions.load() != nil, let remembered = try await setup.rememberedAccount(),
+               try await sessions.loadAccountID() == remembered.accountID {
                 guard operation == operationGeneration else { return }
                 activeAccountID = remembered.accountID
                 state = .locked(workspaceID: remembered.workspaceID, feedback: nil)
@@ -183,7 +189,8 @@ struct BootstrapIdentity: Equatable {
         } catch {
             guard operation == operationGeneration else { return }
             if let setupError = error as? LocalSetupError, setupError == .credentialAlreadyExists {
-                state = .locked(workspaceID: workspaceID, feedback: nil)
+                // Let prepare() settle the account row before showing the gate, so unlock sees a ready account.
+                await retryBootstrap()
             } else {
                 state = .localSetupError
             }
@@ -237,6 +244,7 @@ struct BootstrapIdentity: Equatable {
             }
         }
         guard operation == operationGeneration else { return }
+        try await sessions.saveAccountID(identity.accountID)
         activeAccountID = identity.accountID
         do {
             let result = try await setup.prepare(accountID: identity.accountID)
