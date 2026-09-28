@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import iossuperapp
 
@@ -169,6 +170,23 @@ struct LocalAccountUnlockTests {
         clock.reboot()
         clock.changeWallClock(by: -3_600_000)
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
+    }
+
+    @Test func retryRowsWithoutTimeSinceBootFallBackToTheWallClock() async throws {
+        // Pre-v3 rows have neither column; a damaged row may have only the boot ID. Neither may end a lockout early.
+        for bootID in [nil, "boot-1"] as [String?] {
+            let (service, root, clock, _) = try await Self.readyService()
+            defer { try? FileManager.default.removeItem(at: root) }
+            clock.advance(3_600_000)
+            let bootValue = bootID.map { "'\($0)'" } ?? "NULL"
+            let lockedAt = clock.read() - 10_000
+            var connection: OpaquePointer?
+            #expect(sqlite3_open(root.appendingPathComponent("global.sqlite").path, &connection) == SQLITE_OK)
+            #expect(sqlite3_exec(connection, "INSERT INTO pin_retry_state (workspace_id, failed_attempts, locked_at_ms, lockout_ms, locked_boot_id, locked_at_uptime_ms) VALUES ('\(Self.workspaceID)', 5, \(lockedAt), 30000, \(bootValue), NULL)", nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(connection)
+
+            #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 20_000), "boot \(bootID ?? "nil")")
+        }
     }
 
     @Test func systemBootClockReportsABootIDAndTimeSinceBoot() throws {

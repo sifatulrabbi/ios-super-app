@@ -328,9 +328,11 @@ private nonisolated struct RetryState {
         }
         var state = RetryState(failedAttempts: row["failed_attempts"])
         if let lockedAt: Int64 = row["locked_at_ms"], let duration: Int64 = row["lockout_ms"] {
-            // Rows written before registry-v3 have no boot ID, so they fall back to the wall clock.
+            // Boot ID and time since boot only count as a pair. Rows written before registry-v3 (or damaged rows)
+            // missing either one fall back to the wall clock instead of measuring from zero.
             let uptime: Int64? = row["locked_at_uptime_ms"]
-            state.lockout = PINLockout(startedAt: ClockReading(wallMilliseconds: lockedAt, bootID: row["locked_boot_id"], uptimeMilliseconds: uptime ?? 0), durationMilliseconds: duration)
+            let bootID: String? = uptime == nil ? nil : row["locked_boot_id"]
+            state.lockout = PINLockout(startedAt: ClockReading(wallMilliseconds: lockedAt, bootID: bootID, uptimeMilliseconds: uptime ?? 0), durationMilliseconds: duration)
         }
         return state
     }
