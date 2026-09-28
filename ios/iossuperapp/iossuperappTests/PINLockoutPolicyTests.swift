@@ -63,6 +63,15 @@ struct PINLockoutTimingTests {
         #expect(saved.remainingMilliseconds(at: later) == 0)
     }
 
+    @Test func savedPINValidationRejectsAnotherWorkspaceOrAMalformedCredential() throws {
+        let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        let good = PINCredential(version: 1, workspaceID: workspaceID, salt: Data(repeating: 1, count: 32), rounds: PBKDF2PINHasher.minimumRounds, derivedVerifier: Data(repeating: 2, count: 32), createdAtMilliseconds: 0)
+        #expect(try good.validated(for: workspaceID) == good)
+        #expect(throws: LocalSetupError.invalidCredential) { try good.validated(for: "01BX5ZZKBKACTAV9WEVGEMMVRZ") }
+        let malformed = PINCredential(version: 1, workspaceID: workspaceID, salt: Data(), rounds: 1, derivedVerifier: Data(), createdAtMilliseconds: 0)
+        #expect(throws: LocalSetupError.invalidCredential) { try malformed.validated(for: workspaceID) }
+    }
+
     @Test func reanchoringKeepsTheRemainingTimeAndMovesToTheNewBoot() {
         let now = ClockReading(wallMilliseconds: 1_010_000, bootID: "boot-2", uptimeMilliseconds: 1_000)
         let moved = lockout.reanchored(at: now)

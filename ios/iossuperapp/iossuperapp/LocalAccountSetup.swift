@@ -150,7 +150,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
     private func readyAccountWithSavedPIN(_ account: AccountRow, registry: DatabaseQueue) throws -> AccountRow? {
         guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
         guard let credential = try credentialStore.load(workspaceID: account.workspaceID) else { return nil }
-        guard credential.workspaceID == account.workspaceID, credential.isWellFormed else { throw LocalSetupError.invalidCredential }
+        _ = try credential.validated(for: account.workspaceID)
         guard FileManager.default.fileExists(atPath: shellDatabaseURL(account.workspaceID).path) else { throw LocalSetupError.damagedWorkspace }
         if account.state == .pendingPIN {
             try registry.write { db in
@@ -164,13 +164,13 @@ actor LocalAccountSetupService: LocalSetupServicing {
         guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
         let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
         guard let credential = try credentialStore.load(workspaceID: workspaceID) else { throw LocalSetupError.missingCredential }
-        guard credential.workspaceID == workspaceID, credential.isWellFormed else { throw LocalSetupError.invalidCredential }
+        _ = try credential.validated(for: workspaceID)
 
         // Record the attempt, and any lockout it triggers, before hashing so that ending the process mid-check cannot skip counting.
         let gate: UnlockGate = try registry.write { db in
             let now = currentReading()
             var retry = try RetryState.load(db, workspaceID: workspaceID)
-            if let remaining = try Self.checkActiveLockout(&retry, db: db, workspaceID: workspaceID, now: now) {
+            if let remaining = try retry.reanchorActiveLockout(db, workspaceID: workspaceID, now: now) {
                 return .refused(retryAfterMilliseconds: remaining)
             }
             retry.failedAttempts += 1
@@ -199,23 +199,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
         return try registry.write { db in
             var retry = try RetryState.load(db, workspaceID: workspaceID)
-            return try Self.checkActiveLockout(&retry, db: db, workspaceID: workspaceID, now: currentReading())
+            return try retry.reanchorActiveLockout(db, workspaceID: workspaceID, now: currentReading())
         }
-    }
-
-    /// The one lockout check shared by unlock() and lockoutRemaining(): returns the time left and saves the lockout
-    /// re-anchored to this boot, or clears an expired lockout from `retry` and returns nil. Saving on every check matters:
-    /// without it, a lockout carried over a reboot with a backward clock reads "no time passed" forever.
-    private static func checkActiveLockout(_ retry: inout RetryState, db: Database, workspaceID: String, now: ClockReading) throws -> Int64? {
-        guard let lockout = retry.lockout else { return nil }
-        let remaining = lockout.remainingMilliseconds(at: now)
-        guard remaining > 0 else {
-            retry.lockout = nil
-            return nil
-        }
-        retry.lockout = lockout.reanchored(at: now)
-        try retry.save(db, workspaceID: workspaceID)
-        return remaining
     }
 
     private func currentReading() -> ClockReading {
@@ -369,6 +354,21 @@ private nonisolated struct RetryState {
             state.lockout = PINLockout(startedAt: ClockReading(wallMilliseconds: lockedAt, bootID: bootID, uptimeMilliseconds: uptime ?? 0), durationMilliseconds: duration)
         }
         return state
+    }
+
+    /// The one lockout check shared by unlock() and lockoutRemaining(). Writes: it saves the running lockout re-anchored
+    /// to this boot and returns the time left, or clears an expired lockout here (unsaved) and returns nil. Saving on every
+    /// check matters: without it, a lockout carried over a reboot with a backward clock reads "no time passed" forever.
+    mutating func reanchorActiveLockout(_ db: Database, workspaceID: String, now: ClockReading) throws -> Int64? {
+        guard let active = lockout else { return nil }
+        let remaining = active.remainingMilliseconds(at: now)
+        guard remaining > 0 else {
+            lockout = nil
+            return nil
+        }
+        lockout = active.reanchored(at: now)
+        try save(db, workspaceID: workspaceID)
+        return remaining
     }
 
     func save(_ db: Database, workspaceID: String) throws {

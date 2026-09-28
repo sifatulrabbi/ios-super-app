@@ -134,6 +134,12 @@ nonisolated enum PINInput {
 }
 
 extension PINCredential {
+    /// The one check for a saved PIN: it must belong to this workspace and be well formed.
+    nonisolated func validated(for workspaceID: String) throws -> PINCredential {
+        guard self.workspaceID == workspaceID, isWellFormed else { throw LocalSetupError.invalidCredential }
+        return self
+    }
+
     nonisolated var isWellFormed: Bool {
         version == 1 && ULID.isCanonical(workspaceID) && salt.count == 32 &&
             rounds >= PBKDF2PINHasher.minimumRounds && rounds <= PBKDF2PINHasher.maximumRounds &&
@@ -157,11 +163,10 @@ nonisolated struct KeychainPINCredentialStore: PINCredentialStoring {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else { throw PINKeychainError(status: status) }
-        guard let credential = try? JSONDecoder().decode(PINCredential.self, from: data),
-              credential.workspaceID == workspaceID, credential.isWellFormed else {
+        guard let credential = try? JSONDecoder().decode(PINCredential.self, from: data) else {
             throw LocalSetupError.invalidCredential
         }
-        return credential
+        return try credential.validated(for: workspaceID)
     }
 
     func add(_ credential: PINCredential) throws {
