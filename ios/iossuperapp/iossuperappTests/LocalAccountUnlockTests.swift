@@ -215,6 +215,47 @@ struct LocalAccountUnlockTests {
         #expect(try await service.rememberedAccount(accountID: "user_server") == nil)
     }
 
+    @Test func recoveryFailsLikePrepareForABadSavedPINOrAMissingWorkspace() async throws {
+        let foreign = PINCredential(version: 1, workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ", salt: Data(repeating: 1, count: 32), rounds: PBKDF2PINHasher.minimumRounds, derivedVerifier: Data(repeating: 2, count: 32), createdAtMilliseconds: 0)
+        let malformed = PINCredential(version: 1, workspaceID: Self.workspaceID, salt: Data(repeating: 1, count: 32), rounds: 1, derivedVerifier: Data(repeating: 2, count: 32), createdAtMilliseconds: 0)
+        let cases: [(PINCredential, Bool, LocalSetupError)] = [(foreign, false, .invalidCredential), (malformed, false, .invalidCredential), (malformed.withValidRounds, true, .damagedWorkspace)]
+        for (credential, removeShell, expected) in cases {
+            let root = Self.makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let credentials = UnlockTestCredentials()
+            let service = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID })
+            _ = try await service.prepare(accountID: "user_server")
+            credentials.force(credential, forWorkspace: Self.workspaceID)
+            if removeShell { try FileManager.default.removeItem(at: Self.shellURL(root)) }
+
+            await #expect(throws: expected) { try await service.rememberedAccount(accountID: "user_server") }
+            await #expect(throws: expected) { try await service.prepare(accountID: "user_server") }
+            // lockoutRemaining only accepts ready accounts, so this proves the row was not marked ready.
+            await #expect(throws: LocalSetupError.damagedWorkspace) {
+                try await service.lockoutRemaining(accountID: "user_server", workspaceID: Self.workspaceID)
+            }
+        }
+    }
+
+    @Test func recoveryRejectsAMalformedStoredWorkspaceIDBeforeWritingAnything() async throws {
+        let root = Self.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let credentials = UnlockTestCredentials()
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID })
+        _ = try await service.prepare(accountID: "user_server")
+        var connection: OpaquePointer?
+        #expect(sqlite3_open(root.appendingPathComponent("global.sqlite").path, &connection) == SQLITE_OK)
+        #expect(sqlite3_exec(connection, "UPDATE local_accounts SET workspace_id = '../other'", nil, nil, nil) == SQLITE_OK)
+
+        await #expect(throws: LocalSetupError.invalidWorkspaceID) { try await service.rememberedAccount(accountID: "user_server") }
+        var statement: OpaquePointer?
+        #expect(sqlite3_prepare_v2(connection, "SELECT setup_state FROM local_accounts", -1, &statement, nil) == SQLITE_OK)
+        #expect(sqlite3_step(statement) == SQLITE_ROW)
+        #expect(String(cString: sqlite3_column_text(statement, 0)) == "pending_pin")
+        sqlite3_finalize(statement)
+        sqlite3_close(connection)
+    }
+
     @Test func lockoutRemainingIsReadWithoutCountingAnAttempt() async throws {
         let (service, root, clock, _) = try await Self.readyService()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -335,6 +376,12 @@ final class UnlockTestClock: @unchecked Sendable {
     }
 }
 
+extension PINCredential {
+    var withValidRounds: PINCredential {
+        PINCredential(version: version, workspaceID: workspaceID, salt: salt, rounds: PBKDF2PINHasher.minimumRounds, derivedVerifier: derivedVerifier, createdAtMilliseconds: createdAtMilliseconds)
+    }
+}
+
 /// Stores the PIN digits in the verifier so tests avoid 600k PBKDF2 rounds per attempt.
 nonisolated struct UnlockTestHasher: PINHashing {
     func create(pin: String, workspaceID: String, createdAtMilliseconds: Int64) throws -> PINCredential {
@@ -369,6 +416,9 @@ final class UnlockTestCredentials: PINCredentialStoring, @unchecked Sendable {
     var throwAfterAdd = false
 
     func load(workspaceID: String) throws -> PINCredential? { lock.withLock { values[workspaceID] } }
+
+    /// Puts any credential under any key, to simulate a damaged Keychain item.
+    func force(_ credential: PINCredential, forWorkspace workspaceID: String) { lock.withLock { values[workspaceID] = credential } }
 
     func add(_ credential: PINCredential) throws {
         try lock.withLock {

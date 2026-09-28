@@ -45,7 +45,8 @@ nonisolated enum PINUnlockResult: Equatable, Sendable {
 nonisolated protocol LocalSetupServicing: Sendable {
     func prepare(accountID: String) async throws -> LocalSetupStatus
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws
-    /// The ready local account for this WorkOS user. Reads only the global registry; never opens an account's shell database.
+    /// The ready local account for this WorkOS user. Reads the global registry and the Keychain PIN verifier, and may mark
+    /// an interrupted setup ready in the registry; never opens an account's shell database.
     func rememberedAccount(accountID: String) async throws -> RememberedAccount?
     /// Time left on an active lockout, read without counting an attempt; nil when the gate is open.
     func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64?
@@ -99,18 +100,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
             try db.execute(sql: "INSERT INTO local_accounts (workspace_id, workos_user_id, setup_state, created_at_ms, last_used_at_ms) VALUES (?, ?, 'pending_pin', ?, ?)", arguments: [workspaceID, accountID, created, created])
             return AccountRow(workspaceID: workspaceID, accountID: accountID, state: .pendingPIN, createdAtMilliseconds: created)
         }
-        guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
-        let credential = try credentialStore.load(workspaceID: account.workspaceID)
-        if let credential {
-            guard credential.workspaceID == account.workspaceID, credential.isWellFormed else { throw LocalSetupError.invalidCredential }
-            // The workspace stays closed until the PIN gate; only confirm it was not lost.
-            guard FileManager.default.fileExists(atPath: shellDatabaseURL(account.workspaceID).path) else { throw LocalSetupError.damagedWorkspace }
-            if account.state == .pendingPIN {
-                try registry.write { db in
-                    try db.execute(sql: "UPDATE local_accounts SET setup_state = 'ready' WHERE workspace_id = ? AND setup_state = 'pending_pin'", arguments: [account.workspaceID])
-                }
-            }
-            return .existingPINRequired(workspaceID: account.workspaceID)
+        if let settled = try settleSavedPIN(account, registry: registry) {
+            return .existingPINRequired(workspaceID: settled.workspaceID)
         }
         guard account.state == .pendingPIN else { throw LocalSetupError.missingCredential }
         try prepareAndValidateWorkspace(account, allowCreation: true)
@@ -144,20 +135,28 @@ actor LocalAccountSetupService: LocalSetupServicing {
     func rememberedAccount(accountID: String) throws -> RememberedAccount? {
         guard FileManager.default.fileExists(atPath: registryURL.path) else { return nil }
         let registry = try openRegistry(at: registryURL)
-        guard var account = try registry.read({ try AccountRow.load($0, accountID: accountID) }) else { return nil }
+        guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }) else { return nil }
+        // An interrupted setup (PIN saved, row still pending) is finished here exactly as prepare() would, so an offline
+        // relaunch still reaches the gate. A ready row whose verifier is missing is still returned; unlock() reports it.
+        if let settled = try settleSavedPIN(account, registry: registry) {
+            return RememberedAccount(accountID: settled.accountID, workspaceID: settled.workspaceID)
+        }
+        return account.state == .ready ? RememberedAccount(accountID: account.accountID, workspaceID: account.workspaceID) : nil
+    }
+
+    /// Shared by prepare() and rememberedAccount(): for an account with a saved PIN, check the ID, the PIN, and that the
+    /// workspace file exists (without opening it), then mark a pending row ready. Returns nil when no PIN is saved.
+    private func settleSavedPIN(_ account: AccountRow, registry: DatabaseQueue) throws -> AccountRow? {
+        guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
+        guard let credential = try credentialStore.load(workspaceID: account.workspaceID) else { return nil }
+        guard credential.workspaceID == account.workspaceID, credential.isWellFormed else { throw LocalSetupError.invalidCredential }
+        guard FileManager.default.fileExists(atPath: shellDatabaseURL(account.workspaceID).path) else { throw LocalSetupError.damagedWorkspace }
         if account.state == .pendingPIN {
-            // Setup stopped after the PIN reached the Keychain but before the row was marked ready. Finish that locally,
-            // with the same checks prepare() uses, so an offline relaunch still reaches the gate.
-            guard let credential = try credentialStore.load(workspaceID: account.workspaceID),
-                  credential.workspaceID == account.workspaceID, credential.isWellFormed,
-                  FileManager.default.fileExists(atPath: shellDatabaseURL(account.workspaceID).path) else { return nil }
             try registry.write { db in
                 try db.execute(sql: "UPDATE local_accounts SET setup_state = 'ready' WHERE workspace_id = ? AND setup_state = 'pending_pin'", arguments: [account.workspaceID])
             }
-            account = AccountRow(workspaceID: account.workspaceID, accountID: account.accountID, state: .ready, createdAtMilliseconds: account.createdAtMilliseconds)
         }
-        guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
-        return RememberedAccount(accountID: account.accountID, workspaceID: account.workspaceID)
+        return AccountRow(workspaceID: account.workspaceID, accountID: account.accountID, state: .ready, createdAtMilliseconds: account.createdAtMilliseconds)
     }
 
     func unlock(accountID: String, workspaceID: String, pin: String) throws -> PINUnlockResult {
