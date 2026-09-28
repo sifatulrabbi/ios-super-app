@@ -584,6 +584,41 @@ extension RootCoordinatorTests {
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 5)))
     }
 
+    @Test func lockoutScreenReopensAfterARebootWithABackwardClock() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = UnlockTestClock(1_800_000_000_000)
+        let credentials = UnlockTestCredentials()
+        let sessions = StubSessions()
+        func launch() -> RootCoordinator {
+            let setup = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID }, nowMilliseconds: clock.read, bootClock: clock.boot)
+            return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup)
+        }
+        let first = launch()
+        await first.signIn()
+        await first.submitPIN("004286")
+        await first.submitPIN("004286")
+        let locking = launch()
+        await locking.restore()
+        for _ in 1...5 { await locking.submitUnlockPIN("999999") }
+
+        clock.reboot()
+        clock.changeWallClock(by: -3_600_000)
+        let afterReboot = launch()
+        await afterReboot.restore()
+        #expect(afterReboot.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 30)))
+        var sleeps = 0
+        await afterReboot.waitOutLockout { seconds in
+            sleeps += 1
+            // Guard against the old endless loop so the test fails instead of hanging.
+            if sleeps > 3 { throw CancellationError() }
+            clock.advance(Int64(seconds) * 1_000)
+        }
+
+        #expect(sleeps == 1)
+        #expect(afterReboot.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
     /// Root journey across simulated process restarts with the real setup service and a temporary workspace.
     @Test func persistedJourneyFromFirstPINThroughRestartsAndLockout() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)

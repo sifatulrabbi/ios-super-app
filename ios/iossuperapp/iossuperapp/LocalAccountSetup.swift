@@ -48,7 +48,8 @@ nonisolated protocol LocalSetupServicing: Sendable {
     /// The ready local account for this WorkOS user. Reads the global registry and the Keychain PIN verifier, and may mark
     /// an interrupted setup ready in the registry; never opens an account's shell database.
     func rememberedAccount(accountID: String) async throws -> RememberedAccount?
-    /// Time left on an active lockout, read without counting an attempt; nil when the gate is open.
+    /// Time left on an active lockout, without counting an attempt; nil when the gate is open. Saves the lockout against
+    /// the current boot, as a refused unlock does, so a lockout carried over a reboot counts down from this check.
     func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64?
     /// Checks the PIN against the Keychain verifier and the persisted retry state; never opens the shell database.
     func unlock(accountID: String, workspaceID: String, pin: String) async throws -> PINUnlockResult
@@ -202,9 +203,18 @@ actor LocalAccountSetupService: LocalSetupServicing {
 
     func lockoutRemaining(accountID: String, workspaceID: String) throws -> Int64? {
         let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
-        let lockout = try registry.read { try RetryState.load($0, workspaceID: workspaceID).lockout }
-        guard let remaining = lockout?.remainingMilliseconds(at: currentReading()), remaining > 0 else { return nil }
-        return remaining
+        return try registry.write { db in
+            var retry = try RetryState.load(db, workspaceID: workspaceID)
+            let now = currentReading()
+            guard let lockout = retry.lockout else { return nil }
+            let remaining = lockout.remainingMilliseconds(at: now)
+            guard remaining > 0 else { return nil }
+            // Without this, a lockout from before a reboot with a backward clock would read "no time passed" on every
+            // check, and the disabled gate would never reopen.
+            retry.lockout = lockout.reanchored(at: now)
+            try retry.save(db, workspaceID: workspaceID)
+            return remaining
+        }
     }
 
     private func currentReading() -> ClockReading {
