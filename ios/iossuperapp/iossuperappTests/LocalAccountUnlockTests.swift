@@ -265,6 +265,19 @@ struct LocalAccountUnlockTests {
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
     }
 
+    @Test func checkingWithTheClockSetBackThenRestoringItAndRebootingKeepsTheLockout() async throws {
+        let (service, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+
+        clock.changeWallClock(by: -86_400_000)
+        #expect(try await service.lockoutRemaining(accountID: "user_server", workspaceID: Self.workspaceID) == 30_000)
+        clock.changeWallClock(by: 86_400_000)
+        clock.reboot()
+        #expect(try await service.lockoutRemaining(accountID: "user_server", workspaceID: Self.workspaceID) == 30_000)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
+    }
+
     @Test func recoveryRejectsAMalformedStoredWorkspaceIDBeforeWritingAnything() async throws {
         let root = Self.makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

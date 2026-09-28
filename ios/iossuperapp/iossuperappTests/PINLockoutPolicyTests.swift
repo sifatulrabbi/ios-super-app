@@ -43,6 +43,16 @@ struct PINLockoutTimingTests {
         #expect(lockout.remainingMilliseconds(at: ClockReading(wallMilliseconds: 1_010_000, bootID: "boot-1", uptimeMilliseconds: 40_000)) == 20_000)
     }
 
+    @Test func reanchoringNeverMovesTheSavedWallClockStartEarlier() {
+        // Clock set back a day within the same boot, then checked: the saved wall-clock start must stay put,
+        // or restoring the clock and rebooting would read a day as elapsed.
+        let backward = ClockReading(wallMilliseconds: 1_010_000 - 86_400_000, bootID: "boot-1", uptimeMilliseconds: 60_000)
+        let saved = lockout.reanchored(at: backward)
+        #expect(saved.startedAt.wallMilliseconds == 1_000_000)
+        #expect(saved.remainingMilliseconds(at: backward) == 20_000)
+        #expect(saved.remainingMilliseconds(at: ClockReading(wallMilliseconds: 1_020_000, bootID: "boot-2", uptimeMilliseconds: 1_000)) == 10_000)
+    }
+
     @Test func reanchoringKeepsTheRemainingTimeAndMovesToTheNewBoot() {
         let now = ClockReading(wallMilliseconds: 1_010_000, bootID: "boot-2", uptimeMilliseconds: 1_000)
         let moved = lockout.reanchored(at: now)

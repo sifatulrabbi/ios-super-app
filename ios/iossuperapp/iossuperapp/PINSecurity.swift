@@ -94,10 +94,11 @@ nonisolated struct PINLockout: Equatable, Sendable {
     }
 
     /// The same lockout expressed against `now`'s boot, so later checks in this boot use time since boot.
+    /// The saved wall-clock start never moves earlier: a clock set back and later restored must not count as time passed.
     func reanchored(at now: ClockReading) -> PINLockout {
         let elapsed = elapsedMilliseconds(at: now)
         return PINLockout(
-            startedAt: ClockReading(wallMilliseconds: now.wallMilliseconds - elapsed, bootID: now.bootID, uptimeMilliseconds: now.uptimeMilliseconds - elapsed),
+            startedAt: ClockReading(wallMilliseconds: max(startedAt.wallMilliseconds, now.wallMilliseconds - elapsed), bootID: now.bootID, uptimeMilliseconds: now.uptimeMilliseconds - elapsed),
             durationMilliseconds: durationMilliseconds
         )
     }
