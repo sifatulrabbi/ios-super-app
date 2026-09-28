@@ -19,6 +19,9 @@ struct BootstrapIdentity: Equatable {
 @MainActor protocol SessionStore {
     func save(_ tokens: AuthTokens) async throws
     func load() async throws -> AuthTokens?
+    /// The WorkOS user the Go API last confirmed for the saved session; nil until the server confirms one.
+    func saveAccountID(_ accountID: String?) async throws
+    func loadAccountID() async throws -> String?
 }
 
 @MainActor protocol InstallationStore {
@@ -29,8 +32,23 @@ struct BootstrapIdentity: Equatable {
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity
 }
 
+/// Runs after the workspace opens behind the PIN gate. Future module startup plugs in here and must not run anywhere else.
+@MainActor protocol ModuleStartHook {
+    func startModules(workspaceID: String) async
+}
+
+@MainActor struct NoModuleStartHook: ModuleStartHook {
+    func startModules(workspaceID: String) async {}
+}
+
 @MainActor @Observable final class RootCoordinator {
     enum PINPhase: Equatable { case create, confirm }
+
+    enum UnlockFeedback: Equatable {
+        case invalidFormat
+        case wrongPIN
+        case lockedOut(retryAfterSeconds: Int)
+    }
 
     enum State: Equatable {
         case signedOut
@@ -38,8 +56,10 @@ struct BootstrapIdentity: Equatable {
         case bootstrapping
         case pinCreation(workspaceID: String, phase: PINPhase, message: String?)
         case savingPIN
+        case locked(workspaceID: String, feedback: UnlockFeedback?)
+        case unlocking(workspaceID: String)
+        case startingWorkspace(workspaceID: String)
         case home(workspaceID: String)
-        case existingPINRequired(workspaceID: String)
         case localSetupError
         case recoverableError
         case signInRequired
@@ -52,17 +72,19 @@ struct BootstrapIdentity: Equatable {
     private let installations: InstallationStore
     private let bootstrap: BootstrapClient
     private let setup: any LocalSetupServicing
+    private let modules: any ModuleStartHook
     private var refreshTask: Task<AuthTokens, Error>?
     private var operationGeneration = 0
     private var activeAccountID: String?
     private var firstPIN: String?
 
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing) {
+    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil) {
         self.auth = auth
         self.sessions = sessions
         self.installations = installations
         self.bootstrap = bootstrap
         self.setup = setup
+        self.modules = modules ?? NoModuleStartHook()
     }
 
     func signIn() async {
@@ -72,6 +94,8 @@ struct BootstrapIdentity: Equatable {
         do {
             let tokens = try await auth.signIn()
             guard operation == operationGeneration else { return }
+            // Clear the old binding first: the two Keychain writes are separate, and a crash between them must not pair new tokens with the old account.
+            try await sessions.saveAccountID(nil)
             try await sessions.save(tokens)
             try await bootstrapSession(tokens, operation: operation)
         } catch {
@@ -81,8 +105,67 @@ struct BootstrapIdentity: Equatable {
         }
     }
 
+    /// Cold launch: a saved session plus a remembered ready account goes straight to the PIN gate with no network call.
     func restore() async {
+        let operation = nextOperation()
+        firstPIN = nil
+        do {
+            // Only the account the server confirmed for this session may open its gate, so another user's session cannot reach it.
+            if try await sessions.load() != nil, let accountID = try await sessions.loadAccountID(),
+               let remembered = try await setup.rememberedAccount(accountID: accountID) {
+                guard operation == operationGeneration else { return }
+                activeAccountID = remembered.accountID
+                await showGate(accountID: remembered.accountID, workspaceID: remembered.workspaceID, operation: operation)
+                return
+            }
+        } catch {
+            if operation == operationGeneration { state = .localSetupError }
+            return
+        }
+        guard operation == operationGeneration else { return }
         await retryBootstrap()
+    }
+
+    /// Re-reads the persisted lockout so the gate reopens once it has run out.
+    func refreshLockout() async {
+        guard case let .locked(workspaceID, .lockedOut) = state, let accountID = activeAccountID else { return }
+        await showGate(accountID: accountID, workspaceID: workspaceID, operation: operationGeneration)
+    }
+
+    /// Sleeps through a lockout and re-checks until the gate reopens. A re-check may report the same time left, so this
+    /// loops on the state instead of relying on the state changing. Re-checks at least once a minute so a long lockout's
+    /// message counts down. Stops if the sleep throws (the view went away).
+    func waitOutLockout(sleep: (Int) async throws -> Void) async {
+        while case let .locked(_, .lockedOut(seconds)) = state {
+            do { try await sleep(min(seconds, 60)) } catch { return }
+            await refreshLockout()
+        }
+    }
+
+    func submitUnlockPIN(_ pin: String) async {
+        guard case let .locked(workspaceID, feedback) = state else { return }
+        if case .lockedOut = feedback { return }
+        guard PINInput.isValid(pin) else {
+            state = .locked(workspaceID: workspaceID, feedback: .invalidFormat)
+            return
+        }
+        guard let accountID = activeAccountID else { state = .localSetupError; return }
+        let operation = nextOperation()
+        state = .unlocking(workspaceID: workspaceID)
+        do {
+            let result = try await setup.unlock(accountID: accountID, workspaceID: workspaceID, pin: pin)
+            guard operation == operationGeneration else { return }
+            switch result {
+            case .unlocked:
+                await startWorkspace(accountID: accountID, workspaceID: workspaceID, operation: operation)
+            case .wrongPIN:
+                state = .locked(workspaceID: workspaceID, feedback: .wrongPIN)
+            case .lockedOut(let milliseconds):
+                state = .locked(workspaceID: workspaceID, feedback: .lockedOut(retryAfterSeconds: Self.seconds(milliseconds)))
+            }
+        } catch {
+            if operation == operationGeneration { state = .localSetupError }
+        }
     }
 
     func retryBootstrap() async {
@@ -120,15 +203,44 @@ struct BootstrapIdentity: Equatable {
         defer { firstPIN = nil }
         do {
             try await setup.createPIN(accountID: accountID, workspaceID: workspaceID, pin: pin)
-            if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
         } catch {
             guard operation == operationGeneration else { return }
             if let setupError = error as? LocalSetupError, setupError == .credentialAlreadyExists {
-                state = .existingPINRequired(workspaceID: workspaceID)
+                // Let prepare() mark the account ready before showing the gate. The account is already confirmed, so no network call is needed.
+                await prepareLocalAccount(accountID, operation: operation)
             } else {
                 state = .localSetupError
             }
+            return
         }
+        guard operation == operationGeneration else { return }
+        await startWorkspace(accountID: accountID, workspaceID: workspaceID, operation: operation)
+    }
+
+    /// The only path to Home: open the shell database, then run the module-start hook.
+    private func startWorkspace(accountID: String, workspaceID: String, operation: Int) async {
+        state = .startingWorkspace(workspaceID: workspaceID)
+        do {
+            try await setup.openWorkspace(accountID: accountID, workspaceID: workspaceID)
+        } catch {
+            if operation == operationGeneration { state = .localSetupError }
+            return
+        }
+        guard operation == operationGeneration else { return }
+        await modules.startModules(workspaceID: workspaceID)
+        if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
+    }
+
+    /// Shows the PIN gate, already closed if a persisted lockout is still running.
+    private func showGate(accountID: String, workspaceID: String, operation: Int) async {
+        // The lockout read only shapes the message; unlock() re-checks it, so a failed read can safely show an open gate.
+        let remaining = try? await setup.lockoutRemaining(accountID: accountID, workspaceID: workspaceID)
+        guard operation == operationGeneration else { return }
+        state = .locked(workspaceID: workspaceID, feedback: remaining.flatMap { $0 }.map { .lockedOut(retryAfterSeconds: Self.seconds($0)) })
+    }
+
+    private static func seconds(_ milliseconds: Int64) -> Int {
+        Int((milliseconds + 999) / 1_000)
     }
 
     private func nextOperation() -> Int {
@@ -161,15 +273,20 @@ struct BootstrapIdentity: Equatable {
             }
         }
         guard operation == operationGeneration else { return }
+        try await sessions.saveAccountID(identity.accountID)
         activeAccountID = identity.accountID
+        await prepareLocalAccount(identity.accountID, operation: operation)
+    }
+
+    private func prepareLocalAccount(_ accountID: String, operation: Int) async {
         do {
-            let result = try await setup.prepare(accountID: identity.accountID)
+            let result = try await setup.prepare(accountID: accountID)
             guard operation == operationGeneration else { return }
             switch result {
             case .needsPIN(let workspaceID):
                 state = .pinCreation(workspaceID: workspaceID, phase: .create, message: nil)
             case .existingPINRequired(let workspaceID):
-                state = .existingPINRequired(workspaceID: workspaceID)
+                await showGate(accountID: accountID, workspaceID: workspaceID, operation: operation)
             }
         } catch {
             if operation == operationGeneration { state = .localSetupError }

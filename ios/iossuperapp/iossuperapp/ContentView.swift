@@ -54,16 +54,39 @@ struct ContentView: View {
                 .accessibilityIdentifier("pinSubmit")
             case .savingPIN:
                 ProgressView("Creating your workspace…")
+            case .locked(_, let feedback):
+                Text("Enter your app PIN").font(.title.bold())
+                SecureField("Six-digit PIN", text: $pinInput)
+                    .keyboardType(.numberPad)
+                    .textContentType(.password)
+                    .frame(maxWidth: 240)
+                    .multilineTextAlignment(.center)
+                    .disabled(feedback?.isLockedOut == true)
+                    .accessibilityIdentifier("unlockPINEntry")
+                if let feedback {
+                    Text(feedback.message)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("unlockFeedback")
+                }
+                Button("Unlock") {
+                    let submitted = pinInput
+                    pinInput = ""
+                    Task { await coordinator.submitUnlockPIN(submitted) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(feedback?.isLockedOut == true)
+                .accessibilityIdentifier("unlockSubmit")
+            case .unlocking:
+                ProgressView("Checking PIN…")
+            case .startingWorkspace:
+                ProgressView("Opening your workspace…")
             case .home:
                 Text("Home").font(.largeTitle.bold())
                 Text("Workspace ready")
-            case .existingPINRequired:
-                Text("Existing PIN required").font(.title.bold())
-                Text("This workspace is safe. PIN unlock arrives in the next step; setup will not replace your PIN.")
             case .localSetupError:
                 Text("Could not finish local setup").font(.title.bold())
                 Text("Your workspace and PIN were not reset. Please try again.")
-                Button("Retry") { Task { await coordinator.retryBootstrap() } }
+                Button("Retry") { Task { await coordinator.restore() } }
                     .buttonStyle(.borderedProminent)
             case .recoverableError:
                 Text("Could not finish setup").font(.title.bold())
@@ -87,5 +110,26 @@ struct ContentView: View {
         .padding(28)
         .preferredColorScheme(.dark)
         .task { await coordinator.restore() }
+        .task(id: coordinator.state) {
+            await coordinator.waitOutLockout { try await Task.sleep(for: .seconds($0)) }
+        }
+    }
+}
+
+extension RootCoordinator.UnlockFeedback {
+    var isLockedOut: Bool {
+        if case .lockedOut = self { return true }
+        return false
+    }
+
+    var message: String {
+        switch self {
+        case .invalidFormat: return "Enter exactly six digits."
+        case .wrongPIN: return "Incorrect PIN. Try again."
+        case .lockedOut(let seconds):
+            if seconds < 60 { return "Too many attempts. Try again in \(seconds) \(seconds == 1 ? "second" : "seconds")." }
+            let minutes = (seconds + 59) / 60
+            return "Too many attempts. Try again in \(minutes) \(minutes == 1 ? "minute" : "minutes")."
+        }
     }
 }

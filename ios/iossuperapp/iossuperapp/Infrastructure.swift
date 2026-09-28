@@ -130,6 +130,12 @@ private enum SecureItem {
         let added = SecItemAdd(item as CFDictionary, nil)
         guard added == errSecSuccess else { throw KeychainError(status: added) }
     }
+
+    static func delete(_ account: String) throws {
+        let selector: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+        let status = SecItemDelete(selector as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
+    }
 }
 
 private struct KeychainError: Error { let status: OSStatus }
@@ -145,6 +151,18 @@ private struct KeychainError: Error { let status: OSStatus }
     func load() async throws -> AuthTokens? {
         guard let data = try SecureItem.load(account) else { return nil }
         return try JSONDecoder().decode(AuthTokens.self, from: data)
+    }
+    private var accountIDItem: String { "\(account).account-id" }
+
+    func saveAccountID(_ accountID: String?) async throws {
+        if let accountID {
+            try SecureItem.save(Data(accountID.utf8), account: accountIDItem)
+        } else {
+            try SecureItem.delete(accountIDItem)
+        }
+    }
+    func loadAccountID() async throws -> String? {
+        try SecureItem.load(accountIDItem).flatMap { String(data: $0, encoding: .utf8) }
     }
 }
 

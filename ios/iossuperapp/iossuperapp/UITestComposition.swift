@@ -1,15 +1,22 @@
 #if DEBUG
 import Foundation
 
+/// UI-test wiring with fake WorkOS and Go API adapters. State lives in a fixed folder so it survives a real process restart.
+/// Launch arguments: `-ui-test-reset` wipes that folder first; `-ui-test-offline` makes every bootstrap call fail like lost connectivity.
 @MainActor enum UITestComposition {
-    static func makeCoordinator() -> RootCoordinator {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa15-ui-\(UUID().uuidString)", isDirectory: true)
+    static func makeCoordinator(arguments: [String] = ProcessInfo.processInfo.arguments) -> RootCoordinator {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
+        if arguments.contains("-ui-test-reset") { try? FileManager.default.removeItem(at: base) }
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return RootCoordinator(
             auth: FixtureAuth(),
-            sessions: FixtureSessions(),
+            sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
             installations: FixtureInstallation(),
-            bootstrap: FixtureBootstrap(),
-            setup: LocalAccountSetupService(rootURL: root, credentialStore: FixturePINCredentials())
+            bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline")),
+            setup: LocalAccountSetupService(
+                rootURL: base.appendingPathComponent("LocalStore", isDirectory: true),
+                credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json"))
+            )
         )
     }
 }
@@ -19,10 +26,20 @@ import Foundation
     func refresh(_ token: String) async throws -> AuthTokens { try await signIn() }
 }
 
-@MainActor private final class FixtureSessions: SessionStore {
-    private var tokens: AuthTokens?
-    func save(_ tokens: AuthTokens) async throws { self.tokens = tokens }
-    func load() async throws -> AuthTokens? { tokens }
+@MainActor private struct FixtureSessions: SessionStore {
+    let file: URL
+    let accountFile: URL
+    func save(_ tokens: AuthTokens) async throws { try JSONEncoder().encode(tokens).write(to: file) }
+    func load() async throws -> AuthTokens? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return try JSONDecoder().decode(AuthTokens.self, from: data)
+    }
+    func saveAccountID(_ accountID: String?) async throws {
+        if let accountID { try Data(accountID.utf8).write(to: accountFile) } else { try? FileManager.default.removeItem(at: accountFile) }
+    }
+    func loadAccountID() async throws -> String? {
+        (try? Data(contentsOf: accountFile)).flatMap { String(data: $0, encoding: .utf8) }
+    }
 }
 
 @MainActor private struct FixtureInstallation: InstallationStore {
@@ -30,26 +47,35 @@ import Foundation
 }
 
 @MainActor private struct FixtureBootstrap: BootstrapClient {
+    let offline: Bool
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
-        BootstrapIdentity(accountID: "ui-test-user", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        if offline { throw URLError(.notConnectedToInternet) }
+        return BootstrapIdentity(accountID: "ui-test-user", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
     }
 }
 
 private nonisolated final class FixturePINCredentials: PINCredentialStoring, @unchecked Sendable {
     private let lock = NSLock()
-    private var stored: [String: PINCredential] = [:]
+    private let file: URL
+
+    init(file: URL) { self.file = file }
 
     func load(workspaceID: String) throws -> PINCredential? {
-        lock.lock()
-        defer { lock.unlock() }
-        return stored[workspaceID]
+        lock.withLock { stored()[workspaceID] }
     }
 
     func add(_ credential: PINCredential) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        guard stored[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
-        stored[credential.workspaceID] = credential
+        try lock.withLock {
+            var values = stored()
+            guard values[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
+            values[credential.workspaceID] = credential
+            try JSONEncoder().encode(values).write(to: file)
+        }
+    }
+
+    private func stored() -> [String: PINCredential] {
+        guard let data = try? Data(contentsOf: file) else { return [:] }
+        return (try? JSONDecoder().decode([String: PINCredential].self, from: data)) ?? [:]
     }
 }
 #endif

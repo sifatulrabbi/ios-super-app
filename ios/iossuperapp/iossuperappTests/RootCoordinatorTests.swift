@@ -32,14 +32,15 @@ struct RootCoordinatorTests {
         #expect(try credentials.load(workspaceID: workspaceID)?.workspaceID == workspaceID)
 
         let restartedSetup = LocalAccountSetupService(rootURL: root, credentialStore: credentials)
+        let restartedBootstrap = StubBootstrap()
         let restartedCoordinator = RootCoordinator(
             auth: StubAuth(), sessions: sessions, installations: StubInstallations(),
-            bootstrap: StubBootstrap(), setup: restartedSetup
+            bootstrap: restartedBootstrap, setup: restartedSetup
         )
-
         await restartedCoordinator.restore()
 
-        #expect(restartedCoordinator.state == .existingPINRequired(workspaceID: workspaceID))
+        #expect(restartedCoordinator.state == .locked(workspaceID: workspaceID, feedback: nil))
+        #expect(restartedBootstrap.requestCount == 0)
     }
 
     @Test func mismatchedPINCannotOpenHomeButConfirmedPINCan() async {
@@ -59,21 +60,21 @@ struct RootCoordinatorTests {
         await coordinator.submitPIN("004286")
         #expect(coordinator.state == .home(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
         #expect(await setup.createCount == 1)
+        #expect(await setup.openCount == 1)
     }
 
-    @Test func existingCredentialNeverOpensHomeOnRestore() async {
+    @Test func reLoginToAnAccountWithAPINShowsThePINGateNotHome() async {
         let setup = StubLocalSetup()
         await setup.setStatus(.existingPINRequired(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
-        let sessions = StubSessions()
-        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
         let coordinator = RootCoordinator(
-            auth: StubAuth(), sessions: sessions, installations: StubInstallations(),
+            auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(),
             bootstrap: StubBootstrap(), setup: setup
         )
 
-        await coordinator.restore()
+        await coordinator.signIn()
 
-        #expect(coordinator.state == .existingPINRequired(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+        #expect(coordinator.state == .locked(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", feedback: nil))
+        #expect(await setup.openCount == 0)
     }
 
     @Test func doubleSubmitAndStalePINCompletionCannotBypassNewerFlow() async {
@@ -265,6 +266,444 @@ struct RootCoordinatorTests {
     }
 }
 
+// MARK: - Cold launch PIN gate (ISA-16)
+
+extension RootCoordinatorTests {
+    private static let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    private static let remembered = RememberedAccount(accountID: "user_server", workspaceID: workspaceID)
+
+    private func rememberedCoordinator(setup: StubLocalSetup, bootstrap: StubBootstrap? = nil, modules: ModuleStartSpy? = nil) async -> RootCoordinator {
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules ?? ModuleStartSpy(setup: setup))
+    }
+
+    @Test func coldLaunchWithRememberedAccountShowsPINGateWithoutTheNetwork() async {
+        let setup = StubLocalSetup()
+        let bootstrap = StubBootstrap()
+        bootstrap.failNext = true
+        let modules = ModuleStartSpy(setup: setup)
+        let coordinator = await rememberedCoordinator(setup: setup, bootstrap: bootstrap, modules: modules)
+
+        await coordinator.restore()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(bootstrap.requestCount == 0)
+        #expect(await setup.openCount == 0)
+        #expect(modules.startedWorkspaces.isEmpty)
+    }
+
+    @Test func correctPINOpensTheWorkspaceThenStartsModulesThenShowsHome() async {
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: setup)
+        let coordinator = await rememberedCoordinator(setup: setup, modules: modules)
+        await coordinator.restore()
+
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(await setup.unlockRequests == [UnlockRequest(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")])
+        #expect(await setup.openCount == 1)
+        #expect(modules.startedWorkspaces == [Self.workspaceID])
+        #expect(modules.openCountAtStart == [1])
+    }
+
+    @Test func wrongPINStaysLockedAndNeverOpensTheWorkspace() async {
+        let setup = StubLocalSetup()
+        await setup.queueUnlockResults([.wrongPIN, .lockedOut(retryAfterMilliseconds: 29_001)])
+        let modules = ModuleStartSpy(setup: setup)
+        let coordinator = await rememberedCoordinator(setup: setup, modules: modules)
+        await coordinator.restore()
+
+        await coordinator.submitUnlockPIN("999999")
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .wrongPIN))
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 30)))
+        #expect(await setup.openCount == 0)
+        #expect(modules.startedWorkspaces.isEmpty)
+    }
+
+    @Test func malformedUnlockPINIsRejectedWithoutCountingAnAttempt() async {
+        let setup = StubLocalSetup()
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        for pin in ["12345", "1234567", "12345a", "１２３４５６"] {
+            await coordinator.submitUnlockPIN(pin)
+            #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .invalidFormat))
+        }
+        #expect(await setup.unlockRequests.isEmpty)
+    }
+
+    @Test func rememberedAccountWithoutASavedSessionMustSignInFirst() async {
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup)
+
+        await coordinator.restore()
+
+        #expect(coordinator.state == .signedOut)
+    }
+
+    @Test func workspaceStartFailureNeverShowsHomeAndRetryReturnsToThePINGate() async {
+        let setup = StubLocalSetup()
+        await setup.setFailOpen(true)
+        let modules = ModuleStartSpy(setup: setup)
+        let coordinator = await rememberedCoordinator(setup: setup, modules: modules)
+        await coordinator.restore()
+
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.state == .localSetupError)
+        #expect(modules.startedWorkspaces.isEmpty)
+
+        await coordinator.restore()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func unlockStorageFailureStaysOffHome() async {
+        let setup = StubLocalSetup()
+        await setup.setFailUnlock(true)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(coordinator.state == .localSetupError)
+        #expect(await setup.openCount == 0)
+    }
+
+    @Test func staleUnlockCompletionCannotOpenANewerFlow() async {
+        let setup = StubLocalSetup()
+        await setup.setSuspendUnlock(true)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        let first = Task { await coordinator.submitUnlockPIN("004286") }
+        await setup.waitForUnlockStart()
+        #expect(coordinator.state == .unlocking(workspaceID: Self.workspaceID))
+        await coordinator.submitUnlockPIN("004286")
+        #expect(await setup.unlockRequests.count == 1)
+
+        await coordinator.restore()
+        await setup.releaseUnlock()
+        await first.value
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(await setup.openCount == 0)
+    }
+
+    @Test func sessionConfirmedForAnotherAccountDoesNotOpenTheRememberedPINGate() async {
+        for binding in ["someone_else", nil] as [String?] {
+            let setup = StubLocalSetup()
+            await setup.setRemembered(Self.remembered)
+            let sessions = StubSessions()
+            sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+            sessions.accountID = binding
+            let bootstrap = StubBootstrap()
+            let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap, setup: setup)
+
+            await coordinator.restore()
+
+            #expect(bootstrap.requestCount == 1, "binding \(binding ?? "nil")")
+            #expect(coordinator.state == .pinCreation(workspaceID: Self.workspaceID, phase: .create, message: nil))
+            #expect(sessions.accountID == "user_server")
+        }
+    }
+
+    @Test func newSignInDropsTheOldBindingUntilTheServerConfirmsTheAccount() async {
+        let sessions = StubSessions()
+        sessions.accountID = "previous_user"
+        let bootstrap = StubBootstrap()
+        bootstrap.failNext = true
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap, setup: StubLocalSetup())
+
+        await coordinator.signIn()
+        #expect(coordinator.state == .recoverableError)
+        #expect(sessions.accountID == nil)
+
+        await coordinator.retryBootstrap()
+        #expect(sessions.accountID == "user_server")
+    }
+
+    @Test func oldBindingIsClearedBeforeTheNewSessionIsWritten() async {
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "previous-access", refreshToken: "previous-refresh")
+        sessions.accountID = "previous_user"
+        sessions.failNextSave = true
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: StubLocalSetup())
+
+        await coordinator.signIn()
+
+        #expect(sessions.accountID == nil)
+    }
+
+    @Test func offlineUnlockWorksForAnAccountThatIsNotTheMostRecentlyUsed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = UnlockTestClock(1_800_000_000_000)
+        let credentials = UnlockTestCredentials()
+        let sessions = StubSessions()
+        let bootstrap = StubBootstrap()
+        func launch() -> RootCoordinator {
+            let setup = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
+            return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap, setup: setup)
+        }
+        func createAccount(_ accountID: String, pin: String) async -> String? {
+            bootstrap.accountID = accountID
+            let coordinator = launch()
+            await coordinator.signIn()
+            await coordinator.submitPIN(pin)
+            await coordinator.submitPIN(pin)
+            clock.advance(1_000)
+            guard case let .home(workspaceID) = coordinator.state else { return nil }
+            return workspaceID
+        }
+        let olderWorkspace = await createAccount("user_older", pin: "111111")
+        _ = await createAccount("user_newer", pin: "222222")
+
+        bootstrap.accountID = "user_older"
+        let reLogin = launch()
+        await reLogin.signIn()
+        #expect(reLogin.state == .locked(workspaceID: olderWorkspace ?? "", feedback: nil))
+
+        bootstrap.failNext = true
+        let offline = launch()
+        await offline.restore()
+        #expect(offline.state == .locked(workspaceID: olderWorkspace ?? "", feedback: nil))
+        await offline.submitUnlockPIN("111111")
+        #expect(offline.state == .home(workspaceID: olderWorkspace ?? ""))
+    }
+
+    @Test func pinThatAlreadyExistsGoesBackThroughSetupInsteadOfAStaleGate() async {
+        let setup = StubLocalSetup()
+        let bootstrap = StubBootstrap()
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: bootstrap, setup: setup)
+        await coordinator.signIn()
+        await coordinator.submitPIN("004286")
+        await setup.setCreateError(LocalSetupError.credentialAlreadyExists)
+        await setup.setStatus(.existingPINRequired(workspaceID: Self.workspaceID))
+        bootstrap.failNext = true
+
+        await coordinator.submitPIN("004286")
+
+        #expect(bootstrap.requestCount == 1)
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(await setup.openCount == 0)
+    }
+
+    @Test func lockoutMessagesUseCorrectUnitsAndGrammar() {
+        let cases: [(Int, String)] = [
+            (1, "Too many attempts. Try again in 1 second."),
+            (30, "Too many attempts. Try again in 30 seconds."),
+            (59, "Too many attempts. Try again in 59 seconds."),
+            (60, "Too many attempts. Try again in 1 minute."),
+            (61, "Too many attempts. Try again in 2 minutes."),
+            (300, "Too many attempts. Try again in 5 minutes."),
+            (1_800, "Too many attempts. Try again in 30 minutes.")
+        ]
+        for (seconds, message) in cases {
+            #expect(RootCoordinator.UnlockFeedback.lockedOut(retryAfterSeconds: seconds).message == message)
+        }
+        #expect(RootCoordinator.UnlockFeedback.wrongPIN.message == "Incorrect PIN. Try again.")
+        #expect(RootCoordinator.UnlockFeedback.invalidFormat.message == "Enter exactly six digits.")
+    }
+
+    @Test func coldLaunchDuringALockoutShowsItBeforeAnyPINIsTyped() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(1_200_001)
+        let coordinator = await rememberedCoordinator(setup: setup)
+
+        await coordinator.restore()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 1_201)))
+        #expect(await setup.unlockRequests.isEmpty)
+    }
+
+    @Test func expiredLockoutClearsTheMessageOnlyWhenTheServiceAgrees() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(5_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        await coordinator.refreshLockout()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 5)))
+
+        await setup.setLockoutRemaining(nil)
+        await coordinator.refreshLockout()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func lockedOutGateIgnoresSubmissionsUntilTheLockoutIsCleared() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(5_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(await setup.unlockRequests.isEmpty)
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 5)))
+    }
+
+    @Test func failedLockoutReadStillShowsTheGateBecauseUnlockRechecks() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutReadFails(true)
+        let coordinator = await rememberedCoordinator(setup: setup)
+
+        await coordinator.restore()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func waitingOutALockoutKeepsCheckingUntilTheGateReopens() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(5_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        var sleeps: [Int] = []
+
+        // The second check reports the same time left, which must not stop the wait.
+        await coordinator.waitOutLockout { seconds in
+            sleeps.append(seconds)
+            if sleeps.count == 2 { await setup.setLockoutRemaining(nil) }
+        }
+
+        #expect(sleeps == [5, 5])
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func waitingOutALongLockoutRechecksAtLeastEveryMinuteSoTheMessageCountsDown() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(150_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        var sleeps: [Int] = []
+
+        await coordinator.waitOutLockout { seconds in
+            sleeps.append(seconds)
+            let left: [Int64?] = [90_000, 30_000, nil]
+            await setup.setLockoutRemaining(left[sleeps.count - 1])
+        }
+
+        #expect(sleeps == [60, 60, 30])
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func waitingOutALockoutStopsWhenTheSleepIsCancelled() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(5_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        await coordinator.waitOutLockout { _ in throw CancellationError() }
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 5)))
+    }
+
+    @Test func lockoutScreenReopensAfterARebootWithABackwardClock() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = UnlockTestClock(1_800_000_000_000)
+        let credentials = UnlockTestCredentials()
+        let sessions = StubSessions()
+        func launch() -> RootCoordinator {
+            let setup = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID }, nowMilliseconds: clock.read, bootClock: clock.boot)
+            return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup)
+        }
+        let first = launch()
+        await first.signIn()
+        await first.submitPIN("004286")
+        await first.submitPIN("004286")
+        let locking = launch()
+        await locking.restore()
+        for _ in 1...5 { await locking.submitUnlockPIN("999999") }
+
+        clock.reboot()
+        clock.changeWallClock(by: -3_600_000)
+        let afterReboot = launch()
+        await afterReboot.restore()
+        #expect(afterReboot.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 30)))
+        var sleeps = 0
+        await afterReboot.waitOutLockout { seconds in
+            sleeps += 1
+            // Guard against the old endless loop so the test fails instead of hanging.
+            if sleeps > 3 { throw CancellationError() }
+            clock.advance(Int64(seconds) * 1_000)
+        }
+
+        #expect(sleeps == 1)
+        #expect(afterReboot.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    /// Root journey across simulated process restarts with the real setup service and a temporary workspace.
+    @Test func persistedJourneyFromFirstPINThroughRestartsAndLockout() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = UnlockTestClock(1_800_000_000_000)
+        let credentials = UnlockTestCredentials()
+        let sessions = StubSessions()
+        func launch(_ bootstrap: StubBootstrap? = nil) -> (RootCoordinator, ModuleStartSpy) {
+            let setup = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID }, nowMilliseconds: clock.read, bootClock: clock.boot)
+            let modules = ModuleStartSpy(setup: nil)
+            return (RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules), modules)
+        }
+
+        let (first, firstModules) = launch()
+        await first.signIn()
+        await first.submitPIN("004286")
+        await first.submitPIN("004286")
+        #expect(first.state == .home(workspaceID: Self.workspaceID))
+        #expect(firstModules.startedWorkspaces == [Self.workspaceID])
+
+        let offline = StubBootstrap()
+        offline.failNext = true
+        let (second, secondModules) = launch(offline)
+        await second.restore()
+        #expect(second.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        for _ in 1...4 { await second.submitUnlockPIN("999999") }
+        #expect(second.state == .locked(workspaceID: Self.workspaceID, feedback: .wrongPIN))
+        await second.submitUnlockPIN("999999")
+        #expect(second.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 30)))
+        #expect(secondModules.startedWorkspaces.isEmpty)
+        #expect(offline.requestCount == 0)
+
+        clock.advance(10_000)
+        let (third, thirdModules) = launch()
+        await third.restore()
+        #expect(third.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 20)))
+        await third.submitUnlockPIN("004286")
+        #expect(third.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 20)))
+
+        clock.advance(20_000)
+        await third.refreshLockout()
+        #expect(third.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        await third.submitUnlockPIN("004286")
+        #expect(third.state == .home(workspaceID: Self.workspaceID))
+        #expect(thirdModules.startedWorkspaces == [Self.workspaceID])
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite").path))
+    }
+}
+
+struct UnlockRequest: Equatable {
+    let accountID: String
+    let workspaceID: String
+    let pin: String
+}
+
+@MainActor private final class ModuleStartSpy: ModuleStartHook {
+    private let setup: StubLocalSetup?
+    var startedWorkspaces: [String] = []
+    var openCountAtStart: [Int] = []
+
+    init(setup: StubLocalSetup?) { self.setup = setup }
+
+    func startModules(workspaceID: String) async {
+        startedWorkspaces.append(workspaceID)
+        if let setup { openCountAtStart.append(await setup.openCount) }
+    }
+}
+
 private nonisolated struct RootTestPINHasher: PINHashing {
     func create(pin: String, workspaceID: String, createdAtMilliseconds: Int64) throws -> PINCredential {
         guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
@@ -314,8 +753,67 @@ private actor StubLocalSetup: LocalSetupServicing {
         createGate = nil
     }
     func prepare(accountID: String) async throws -> LocalSetupStatus { status }
+
+    private var createError: Error?
+    func setCreateError(_ error: Error?) { createError = error }
+
+    private var lockoutRemainingMilliseconds: Int64?
+    private var lockoutReadFails = false
+    func setLockoutRemaining(_ value: Int64?) { lockoutRemainingMilliseconds = value }
+    func setLockoutReadFails(_ value: Bool) { lockoutReadFails = value }
+    func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64? {
+        if lockoutReadFails { throw LocalSetupError.damagedWorkspace }
+        return lockoutRemainingMilliseconds
+    }
+
+    var remembered: RememberedAccount?
+    var unlockRequests: [UnlockRequest] = []
+    var openCount = 0
+    private var unlockResults: [PINUnlockResult] = []
+    private var failOpen = false
+    private var failUnlock = false
+    private var suspendUnlock = false
+    private var unlockGate: CheckedContinuation<Void, Never>?
+    private var unlockStartedWaiter: CheckedContinuation<Void, Never>?
+
+    func setRemembered(_ account: RememberedAccount?) { remembered = account }
+    func queueUnlockResults(_ results: [PINUnlockResult]) { unlockResults = results }
+    func setFailOpen(_ value: Bool) { failOpen = value }
+    func setFailUnlock(_ value: Bool) { failUnlock = value }
+    func setSuspendUnlock(_ value: Bool) { suspendUnlock = value }
+    func waitForUnlockStart() async {
+        if unlockGate != nil { return }
+        await withCheckedContinuation { unlockStartedWaiter = $0 }
+    }
+    func releaseUnlock() {
+        unlockGate?.resume()
+        unlockGate = nil
+    }
+
+    func rememberedAccount(accountID: String) async throws -> RememberedAccount? {
+        remembered?.accountID == accountID ? remembered : nil
+    }
+
+    func unlock(accountID: String, workspaceID: String, pin: String) async throws -> PINUnlockResult {
+        unlockRequests.append(UnlockRequest(accountID: accountID, workspaceID: workspaceID, pin: pin))
+        if suspendUnlock {
+            await withCheckedContinuation { continuation in
+                unlockGate = continuation
+                unlockStartedWaiter?.resume()
+                unlockStartedWaiter = nil
+            }
+        }
+        if failUnlock { throw LocalSetupError.missingCredential }
+        return unlockResults.isEmpty ? .unlocked : unlockResults.removeFirst()
+    }
+
+    func openWorkspace(accountID: String, workspaceID: String) async throws {
+        if failOpen { throw LocalSetupError.damagedWorkspace }
+        openCount += 1
+    }
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws {
         createCount += 1
+        if let createError { throw createError }
         if suspendCreate {
             await withCheckedContinuation { continuation in
                 createGate = continuation
@@ -376,12 +874,22 @@ private actor StubLocalSetup: LocalSetupServicing {
 
 @MainActor private final class StubSessions: SessionStore {
     var saved: AuthTokens?
+    var accountID: String?
+    var failNextSave = false
 
     func save(_ tokens: AuthTokens) async throws {
+        if failNextSave {
+            failNextSave = false
+            throw URLError(.cannotWriteToFile)
+        }
         saved = tokens
     }
 
     func load() async throws -> AuthTokens? { saved }
+
+    func saveAccountID(_ accountID: String?) async throws { self.accountID = accountID }
+
+    func loadAccountID() async throws -> String? { accountID }
 }
 
 @MainActor private final class StubInstallations: InstallationStore {
@@ -400,6 +908,8 @@ private actor StubLocalSetup: LocalSetupServicing {
     private var requestWaiter: CheckedContinuation<Void, Never>?
     private var suspendedRequestWaiter: CheckedContinuation<Void, Never>?
     private var suspendedRequestGate: CheckedContinuation<Void, Never>?
+
+    var accountID = "user_server"
 
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
         requestCount += 1
@@ -424,7 +934,7 @@ private actor StubLocalSetup: LocalSetupServicing {
         if shouldRejectAsUnauthorized {
             throw BootstrapError.unauthorized
         }
-        return BootstrapIdentity(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        return BootstrapIdentity(accountID: accountID, deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
     }
 
     func waitForRequestCount(_ target: Int) async {

@@ -31,9 +31,30 @@ nonisolated protocol PINCredentialStoring: Sendable {
     func add(_ credential: PINCredential) throws
 }
 
+nonisolated struct RememberedAccount: Equatable, Sendable {
+    let accountID: String
+    let workspaceID: String
+}
+
+nonisolated enum PINUnlockResult: Equatable, Sendable {
+    case unlocked
+    case wrongPIN
+    case lockedOut(retryAfterMilliseconds: Int64)
+}
+
 nonisolated protocol LocalSetupServicing: Sendable {
     func prepare(accountID: String) async throws -> LocalSetupStatus
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws
+    /// The ready local account for this WorkOS user. Reads the global registry and the Keychain PIN verifier, and may mark
+    /// an interrupted setup ready in the registry; never opens an account's shell database.
+    func rememberedAccount(accountID: String) async throws -> RememberedAccount?
+    /// Time left on an active lockout, without counting an attempt; nil when the gate is open. Saves the lockout against
+    /// the current boot, as a refused unlock does, so a lockout carried over a reboot counts down from this check.
+    func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64?
+    /// Checks the PIN against the Keychain verifier and the persisted retry state; never opens the shell database.
+    func unlock(accountID: String, workspaceID: String, pin: String) async throws -> PINUnlockResult
+    /// Opens and validates the account's shell database. Callers run this only after the PIN gate.
+    func openWorkspace(accountID: String, workspaceID: String) async throws
 }
 
 actor LocalAccountSetupService: LocalSetupServicing {
@@ -42,25 +63,30 @@ actor LocalAccountSetupService: LocalSetupServicing {
     private let pinHasher: any PINHashing
     private let makeWorkspaceID: @Sendable () throws -> String
     private let nowMilliseconds: @Sendable () -> Int64
+    private let bootClock: BootClock
 
     init(
         rootURL: URL,
         credentialStore: any PINCredentialStoring,
         pinHasher: any PINHashing = PBKDF2PINHasher(),
         makeWorkspaceID: @escaping @Sendable () throws -> String = { try ULID.new() },
-        nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
+        nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
+        bootClock: BootClock = .system
     ) {
         self.rootURL = rootURL
         self.credentialStore = credentialStore
         self.pinHasher = pinHasher
         self.makeWorkspaceID = makeWorkspaceID
         self.nowMilliseconds = nowMilliseconds
+        self.bootClock = bootClock
     }
+
+    private var registryURL: URL { rootURL.appendingPathComponent("global.sqlite") }
 
     func prepare(accountID: String) throws -> LocalSetupStatus {
         guard !accountID.isEmpty else { throw LocalSetupError.invalidIdentity }
         try prepareRoot()
-        let globalURL = rootURL.appendingPathComponent("global.sqlite")
+        let globalURL = registryURL
         if !FileManager.default.fileExists(atPath: globalURL.path),
            let entries = try? FileManager.default.contentsOfDirectory(atPath: rootURL.appendingPathComponent("Accounts").path),
            !entries.isEmpty {
@@ -75,17 +101,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
             try db.execute(sql: "INSERT INTO local_accounts (workspace_id, workos_user_id, setup_state, created_at_ms, last_used_at_ms) VALUES (?, ?, 'pending_pin', ?, ?)", arguments: [workspaceID, accountID, created, created])
             return AccountRow(workspaceID: workspaceID, accountID: accountID, state: .pendingPIN, createdAtMilliseconds: created)
         }
-        guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
-        let credential = try credentialStore.load(workspaceID: account.workspaceID)
-        if let credential {
-            guard credential.workspaceID == account.workspaceID, credential.isWellFormed else { throw LocalSetupError.invalidCredential }
-            try prepareAndValidateWorkspace(account, allowCreation: false)
-            if account.state == .pendingPIN {
-                try registry.write { db in
-                    try db.execute(sql: "UPDATE local_accounts SET setup_state = 'ready' WHERE workspace_id = ? AND setup_state = 'pending_pin'", arguments: [account.workspaceID])
-                }
-            }
-            return .existingPINRequired(workspaceID: account.workspaceID)
+        if let ready = try readyAccountWithSavedPIN(account, registry: registry) {
+            return .existingPINRequired(workspaceID: ready.workspaceID)
         }
         guard account.state == .pendingPIN else { throw LocalSetupError.missingCredential }
         try prepareAndValidateWorkspace(account, allowCreation: true)
@@ -95,7 +112,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
     func createPIN(accountID: String, workspaceID: String, pin: String) throws {
         guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
         guard ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
-        let registry = try openRegistry(at: rootURL.appendingPathComponent("global.sqlite"))
+        let registry = try openRegistry(at: registryURL)
         guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }),
               account.workspaceID == workspaceID, account.state == .pendingPIN else {
             throw LocalSetupError.damagedWorkspace
@@ -114,6 +131,101 @@ actor LocalAccountSetupService: LocalSetupServicing {
             try db.execute(sql: "UPDATE local_accounts SET setup_state = 'ready', last_used_at_ms = ? WHERE workspace_id = ? AND workos_user_id = ? AND setup_state = 'pending_pin'", arguments: [nowMilliseconds(), workspaceID, accountID])
             guard db.changesCount == 1 else { throw LocalSetupError.damagedWorkspace }
         }
+    }
+
+    func rememberedAccount(accountID: String) throws -> RememberedAccount? {
+        guard FileManager.default.fileExists(atPath: registryURL.path) else { return nil }
+        let registry = try openRegistry(at: registryURL)
+        guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }) else { return nil }
+        // An interrupted setup (PIN saved, row still pending) is finished here exactly as prepare() would, so an offline
+        // relaunch still reaches the gate. A ready row whose verifier is missing is still returned; unlock() reports it.
+        if let ready = try readyAccountWithSavedPIN(account, registry: registry) {
+            return RememberedAccount(accountID: ready.accountID, workspaceID: ready.workspaceID)
+        }
+        return account.state == .ready ? RememberedAccount(accountID: account.accountID, workspaceID: account.workspaceID) : nil
+    }
+
+    /// Shared by prepare() and rememberedAccount(): for an account with a saved PIN, check the ID, the PIN, and that the
+    /// workspace file exists (without opening it), then mark a pending row ready. Returns nil when no PIN is saved.
+    private func readyAccountWithSavedPIN(_ account: AccountRow, registry: DatabaseQueue) throws -> AccountRow? {
+        guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
+        guard let credential = try credentialStore.load(workspaceID: account.workspaceID) else { return nil }
+        _ = try credential.validated(for: account.workspaceID)
+        guard FileManager.default.fileExists(atPath: shellDatabaseURL(account.workspaceID).path) else { throw LocalSetupError.damagedWorkspace }
+        if account.state == .pendingPIN {
+            try registry.write { db in
+                try db.execute(sql: "UPDATE local_accounts SET setup_state = 'ready' WHERE workspace_id = ? AND setup_state = 'pending_pin'", arguments: [account.workspaceID])
+            }
+        }
+        return AccountRow(workspaceID: account.workspaceID, accountID: account.accountID, state: .ready, createdAtMilliseconds: account.createdAtMilliseconds)
+    }
+
+    func unlock(accountID: String, workspaceID: String, pin: String) throws -> PINUnlockResult {
+        guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
+        let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
+        guard let credential = try credentialStore.load(workspaceID: workspaceID) else { throw LocalSetupError.missingCredential }
+        _ = try credential.validated(for: workspaceID)
+
+        // Record the attempt, and any lockout it triggers, before hashing so that ending the process mid-check cannot skip counting.
+        let gate: UnlockGate = try registry.write { db in
+            let now = currentReading()
+            var retry = try RetryState.load(db, workspaceID: workspaceID)
+            if let remaining = try retry.reanchorActiveLockout(db, workspaceID: workspaceID, now: now) {
+                return .refused(retryAfterMilliseconds: remaining)
+            }
+            retry.failedAttempts += 1
+            let duration = PINLockoutPolicy.lockoutMilliseconds(afterFailures: retry.failedAttempts)
+            retry.lockout = duration.map { PINLockout(startedAt: now, durationMilliseconds: $0) }
+            try retry.save(db, workspaceID: workspaceID)
+            return .recorded(lockoutMilliseconds: duration)
+        }
+
+        switch gate {
+        case .refused(let remaining):
+            return .lockedOut(retryAfterMilliseconds: remaining)
+        case .recorded(let lockout):
+            guard try pinHasher.matches(pin: pin, credential: credential) else {
+                return lockout.map { .lockedOut(retryAfterMilliseconds: $0) } ?? .wrongPIN
+            }
+            try registry.write { db in
+                try db.execute(sql: "DELETE FROM pin_retry_state WHERE workspace_id = ?", arguments: [workspaceID])
+                try db.execute(sql: "UPDATE local_accounts SET last_used_at_ms = ? WHERE workspace_id = ?", arguments: [nowMilliseconds(), workspaceID])
+            }
+            return .unlocked
+        }
+    }
+
+    func lockoutRemaining(accountID: String, workspaceID: String) throws -> Int64? {
+        let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
+        return try registry.write { db in
+            var retry = try RetryState.load(db, workspaceID: workspaceID)
+            return try retry.reanchorActiveLockout(db, workspaceID: workspaceID, now: currentReading())
+        }
+    }
+
+    private func currentReading() -> ClockReading {
+        ClockReading(wallMilliseconds: nowMilliseconds(), bootID: bootClock.bootID(), uptimeMilliseconds: bootClock.uptimeMilliseconds())
+    }
+
+    func openWorkspace(accountID: String, workspaceID: String) throws {
+        let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
+        guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }) else { throw LocalSetupError.damagedWorkspace }
+        try prepareAndValidateWorkspace(account, allowCreation: false)
+    }
+
+    private func openReadyAccountRegistry(accountID: String, workspaceID: String) throws -> DatabaseQueue {
+        guard ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
+        guard FileManager.default.fileExists(atPath: registryURL.path) else { throw LocalSetupError.damagedWorkspace }
+        let registry = try openRegistry(at: registryURL)
+        guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }),
+              account.workspaceID == workspaceID, account.state == .ready else {
+            throw LocalSetupError.damagedWorkspace
+        }
+        return registry
+    }
+
+    private func shellDatabaseURL(_ workspaceID: String) -> URL {
+        rootURL.appendingPathComponent("Accounts", isDirectory: true).appendingPathComponent(workspaceID, isDirectory: true).appendingPathComponent("shell.sqlite")
     }
 
     private func prepareRoot() throws {
@@ -146,14 +258,29 @@ actor LocalAccountSetupService: LocalSetupServicing {
                 )
                 """)
         }
+        migrator.registerMigration("registry-v2-pin-retry") { db in
+            try db.execute(sql: """
+                CREATE TABLE pin_retry_state (
+                    workspace_id TEXT NOT NULL PRIMARY KEY REFERENCES local_accounts(workspace_id) ON DELETE CASCADE,
+                    failed_attempts INTEGER NOT NULL CHECK (failed_attempts >= 0),
+                    locked_at_ms INTEGER,
+                    lockout_ms INTEGER CHECK (lockout_ms IS NULL OR lockout_ms > 0),
+                    CHECK ((locked_at_ms IS NULL) = (lockout_ms IS NULL))
+                )
+                """)
+        }
+        migrator.registerMigration("registry-v3-pin-retry-boot-clock") { db in
+            try db.execute(sql: "ALTER TABLE pin_retry_state ADD COLUMN locked_boot_id TEXT")
+            try db.execute(sql: "ALTER TABLE pin_retry_state ADD COLUMN locked_at_uptime_ms INTEGER")
+        }
         try migrator.migrate(queue)
         try protectExistingFiles(in: rootURL)
         return queue
     }
 
     private func prepareAndValidateWorkspace(_ account: AccountRow, allowCreation: Bool) throws {
-        let directory = rootURL.appendingPathComponent("Accounts", isDirectory: true).appendingPathComponent(account.workspaceID, isDirectory: true)
-        let databaseURL = directory.appendingPathComponent("shell.sqlite")
+        let databaseURL = shellDatabaseURL(account.workspaceID)
+        let directory = databaseURL.deletingLastPathComponent()
         let files = FileManager.default
         let exists = files.fileExists(atPath: databaseURL.path)
         if !allowCreation && !exists { throw LocalSetupError.damagedWorkspace }
@@ -202,6 +329,53 @@ actor LocalAccountSetupService: LocalSetupServicing {
         for file in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
             try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: file.path)
         }
+    }
+}
+
+private nonisolated enum UnlockGate {
+    case refused(retryAfterMilliseconds: Int64)
+    case recorded(lockoutMilliseconds: Int64?)
+}
+
+private nonisolated struct RetryState {
+    var failedAttempts: Int
+    var lockout: PINLockout?
+
+    static func load(_ db: Database, workspaceID: String) throws -> RetryState {
+        guard let row = try Row.fetchOne(db, sql: "SELECT failed_attempts, locked_at_ms, lockout_ms, locked_boot_id, locked_at_uptime_ms FROM pin_retry_state WHERE workspace_id = ?", arguments: [workspaceID]) else {
+            return RetryState(failedAttempts: 0)
+        }
+        var state = RetryState(failedAttempts: row["failed_attempts"])
+        if let lockedAt: Int64 = row["locked_at_ms"], let duration: Int64 = row["lockout_ms"] {
+            // Boot ID and time since boot only count as a pair. Rows written before registry-v3 (or damaged rows)
+            // missing either one fall back to the wall clock instead of measuring from zero.
+            let uptime: Int64? = row["locked_at_uptime_ms"]
+            let bootID: String? = uptime == nil ? nil : row["locked_boot_id"]
+            state.lockout = PINLockout(startedAt: ClockReading(wallMilliseconds: lockedAt, bootID: bootID, uptimeMilliseconds: uptime ?? 0), durationMilliseconds: duration)
+        }
+        return state
+    }
+
+    /// The one lockout check shared by unlock() and lockoutRemaining(). Writes: it saves the running lockout re-anchored
+    /// to this boot and returns the time left, or clears an expired lockout here (unsaved) and returns nil. Saving on every
+    /// check matters: without it, a lockout carried over a reboot with a backward clock reads "no time passed" forever.
+    mutating func reanchorActiveLockout(_ db: Database, workspaceID: String, now: ClockReading) throws -> Int64? {
+        guard let active = lockout else { return nil }
+        let remaining = active.remainingMilliseconds(at: now)
+        guard remaining > 0 else {
+            lockout = nil
+            return nil
+        }
+        lockout = active.reanchored(at: now)
+        try save(db, workspaceID: workspaceID)
+        return remaining
+    }
+
+    func save(_ db: Database, workspaceID: String) throws {
+        try db.execute(sql: """
+            INSERT INTO pin_retry_state (workspace_id, failed_attempts, locked_at_ms, lockout_ms, locked_boot_id, locked_at_uptime_ms) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (workspace_id) DO UPDATE SET failed_attempts = excluded.failed_attempts, locked_at_ms = excluded.locked_at_ms, lockout_ms = excluded.lockout_ms, locked_boot_id = excluded.locked_boot_id, locked_at_uptime_ms = excluded.locked_at_uptime_ms
+            """, arguments: [workspaceID, failedAttempts, lockout?.startedAt.wallMilliseconds, lockout?.durationMilliseconds, lockout?.startedAt.bootID, lockout?.startedAt.uptimeMilliseconds])
     }
 }
 
