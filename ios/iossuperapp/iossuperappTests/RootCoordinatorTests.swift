@@ -546,6 +546,44 @@ extension RootCoordinatorTests {
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 5)))
     }
 
+    @Test func failedLockoutReadStillShowsTheGateBecauseUnlockRechecks() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutReadFails(true)
+        let coordinator = await rememberedCoordinator(setup: setup)
+
+        await coordinator.restore()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func waitingOutALockoutKeepsCheckingUntilTheGateReopens() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(5_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        var sleeps: [Int] = []
+
+        // The second check reports the same time left, which must not stop the wait.
+        await coordinator.waitOutLockout { seconds in
+            sleeps.append(seconds)
+            if sleeps.count == 2 { await setup.setLockoutRemaining(nil) }
+        }
+
+        #expect(sleeps == [5, 5])
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func waitingOutALockoutStopsWhenTheSleepIsCancelled() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(5_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        await coordinator.waitOutLockout { _ in throw CancellationError() }
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 5)))
+    }
+
     /// Root journey across simulated process restarts with the real setup service and a temporary workspace.
     @Test func persistedJourneyFromFirstPINThroughRestartsAndLockout() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)
@@ -668,8 +706,13 @@ private actor StubLocalSetup: LocalSetupServicing {
     func setCreateError(_ error: Error?) { createError = error }
 
     private var lockoutRemainingMilliseconds: Int64?
+    private var lockoutReadFails = false
     func setLockoutRemaining(_ value: Int64?) { lockoutRemainingMilliseconds = value }
-    func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64? { lockoutRemainingMilliseconds }
+    func setLockoutReadFails(_ value: Bool) { lockoutReadFails = value }
+    func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64? {
+        if lockoutReadFails { throw LocalSetupError.damagedWorkspace }
+        return lockoutRemainingMilliseconds
+    }
 
     var remembered: RememberedAccount?
     var unlockRequests: [UnlockRequest] = []

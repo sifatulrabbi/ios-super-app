@@ -111,11 +111,7 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .task { await coordinator.restore() }
         .task(id: coordinator.state) {
-            // Wait out a lockout on screen, then ask the coordinator to re-check the persisted state.
-            guard case let .locked(_, .lockedOut(seconds)) = coordinator.state else { return }
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            await coordinator.refreshLockout()
+            await coordinator.waitOutLockout { try await Task.sleep(for: .seconds($0)) }
         }
     }
 }

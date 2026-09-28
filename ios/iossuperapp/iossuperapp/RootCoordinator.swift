@@ -132,6 +132,15 @@ struct BootstrapIdentity: Equatable {
         await showGate(accountID: accountID, workspaceID: workspaceID, operation: operationGeneration)
     }
 
+    /// Sleeps through a lockout and re-checks until the gate reopens. A re-check may report the same time left, so this
+    /// loops on the state instead of relying on the state changing. Stops if the sleep throws (the view went away).
+    func waitOutLockout(sleep: (Int) async throws -> Void) async {
+        while case let .locked(_, .lockedOut(seconds)) = state {
+            do { try await sleep(seconds) } catch { return }
+            await refreshLockout()
+        }
+    }
+
     func submitUnlockPIN(_ pin: String) async {
         guard case let .locked(workspaceID, feedback) = state else { return }
         if case .lockedOut = feedback { return }
