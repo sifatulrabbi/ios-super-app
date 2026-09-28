@@ -237,6 +237,21 @@ struct LocalAccountUnlockTests {
         }
     }
 
+    @Test func readyAccountWithABadSavedPINOrMissingWorkspaceFailsAtLaunchLikePrepare() async throws {
+        let foreign = PINCredential(version: 1, workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ", salt: Data(repeating: 1, count: 32), rounds: PBKDF2PINHasher.minimumRounds, derivedVerifier: Data(repeating: 2, count: 32), createdAtMilliseconds: 0)
+        let malformed = PINCredential(version: 1, workspaceID: Self.workspaceID, salt: Data(repeating: 1, count: 32), rounds: 1, derivedVerifier: Data(repeating: 2, count: 32), createdAtMilliseconds: 0)
+        let cases: [(PINCredential?, Bool, LocalSetupError)] = [(foreign, false, .invalidCredential), (malformed, false, .invalidCredential), (nil, true, .damagedWorkspace)]
+        for (credential, removeShell, expected) in cases {
+            let (service, root, _, credentials) = try await Self.readyService()
+            defer { try? FileManager.default.removeItem(at: root) }
+            if let credential { credentials.force(credential, forWorkspace: Self.workspaceID) }
+            if removeShell { try FileManager.default.removeItem(at: Self.shellURL(root)) }
+
+            await #expect(throws: expected) { try await service.rememberedAccount(accountID: "user_server") }
+            await #expect(throws: expected) { try await service.prepare(accountID: "user_server") }
+        }
+    }
+
     @Test func lockoutCheckAfterARebootWithABackwardClockRestartsAndThenEnds() async throws {
         let (service, root, clock, _) = try await Self.readyService()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -323,6 +338,8 @@ struct LocalAccountUnlockTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let emptyKeychain = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials(), pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
 
+        // The gate still shows at launch; unlock() is where the missing verifier is reported.
+        #expect(try await emptyKeychain.rememberedAccount(accountID: "user_server") == RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID))
         await #expect(throws: LocalSetupError.missingCredential) {
             try await emptyKeychain.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
         }

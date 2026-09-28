@@ -101,8 +101,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
             try db.execute(sql: "INSERT INTO local_accounts (workspace_id, workos_user_id, setup_state, created_at_ms, last_used_at_ms) VALUES (?, ?, 'pending_pin', ?, ?)", arguments: [workspaceID, accountID, created, created])
             return AccountRow(workspaceID: workspaceID, accountID: accountID, state: .pendingPIN, createdAtMilliseconds: created)
         }
-        if let settled = try settleSavedPIN(account, registry: registry) {
-            return .existingPINRequired(workspaceID: settled.workspaceID)
+        if let ready = try readyAccountWithSavedPIN(account, registry: registry) {
+            return .existingPINRequired(workspaceID: ready.workspaceID)
         }
         guard account.state == .pendingPIN else { throw LocalSetupError.missingCredential }
         try prepareAndValidateWorkspace(account, allowCreation: true)
@@ -139,15 +139,15 @@ actor LocalAccountSetupService: LocalSetupServicing {
         guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }) else { return nil }
         // An interrupted setup (PIN saved, row still pending) is finished here exactly as prepare() would, so an offline
         // relaunch still reaches the gate. A ready row whose verifier is missing is still returned; unlock() reports it.
-        if let settled = try settleSavedPIN(account, registry: registry) {
-            return RememberedAccount(accountID: settled.accountID, workspaceID: settled.workspaceID)
+        if let ready = try readyAccountWithSavedPIN(account, registry: registry) {
+            return RememberedAccount(accountID: ready.accountID, workspaceID: ready.workspaceID)
         }
         return account.state == .ready ? RememberedAccount(accountID: account.accountID, workspaceID: account.workspaceID) : nil
     }
 
     /// Shared by prepare() and rememberedAccount(): for an account with a saved PIN, check the ID, the PIN, and that the
     /// workspace file exists (without opening it), then mark a pending row ready. Returns nil when no PIN is saved.
-    private func settleSavedPIN(_ account: AccountRow, registry: DatabaseQueue) throws -> AccountRow? {
+    private func readyAccountWithSavedPIN(_ account: AccountRow, registry: DatabaseQueue) throws -> AccountRow? {
         guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
         guard let credential = try credentialStore.load(workspaceID: account.workspaceID) else { return nil }
         guard credential.workspaceID == account.workspaceID, credential.isWellFormed else { throw LocalSetupError.invalidCredential }
