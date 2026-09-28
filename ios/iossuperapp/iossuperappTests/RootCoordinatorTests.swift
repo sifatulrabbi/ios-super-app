@@ -483,10 +483,11 @@ extension RootCoordinatorTests {
         await coordinator.submitPIN("004286")
         await setup.setCreateError(LocalSetupError.credentialAlreadyExists)
         await setup.setStatus(.existingPINRequired(workspaceID: Self.workspaceID))
+        bootstrap.failNext = true
 
         await coordinator.submitPIN("004286")
 
-        #expect(bootstrap.requestCount == 2)
+        #expect(bootstrap.requestCount == 1)
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
         #expect(await setup.openCount == 0)
     }

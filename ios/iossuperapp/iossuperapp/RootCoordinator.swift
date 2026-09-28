@@ -190,8 +190,8 @@ struct BootstrapIdentity: Equatable {
         } catch {
             guard operation == operationGeneration else { return }
             if let setupError = error as? LocalSetupError, setupError == .credentialAlreadyExists {
-                // Let prepare() settle the account row before showing the gate, so unlock sees a ready account.
-                await retryBootstrap()
+                // Let prepare() mark the account ready before showing the gate. The account is already confirmed, so no network call is needed.
+                await prepareLocalAccount(accountID, operation: operation)
             } else {
                 state = .localSetupError
             }
@@ -247,8 +247,12 @@ struct BootstrapIdentity: Equatable {
         guard operation == operationGeneration else { return }
         try await sessions.saveAccountID(identity.accountID)
         activeAccountID = identity.accountID
+        await prepareLocalAccount(identity.accountID, operation: operation)
+    }
+
+    private func prepareLocalAccount(_ accountID: String, operation: Int) async {
         do {
-            let result = try await setup.prepare(accountID: identity.accountID)
+            let result = try await setup.prepare(accountID: accountID)
             guard operation == operationGeneration else { return }
             switch result {
             case .needsPIN(let workspaceID):
