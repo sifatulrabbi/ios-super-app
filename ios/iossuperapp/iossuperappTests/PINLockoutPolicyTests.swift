@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import iossuperapp
 
@@ -51,6 +52,15 @@ struct PINLockoutTimingTests {
         #expect(saved.startedAt.wallMilliseconds == 1_000_000)
         #expect(saved.remainingMilliseconds(at: backward) == 20_000)
         #expect(saved.remainingMilliseconds(at: ClockReading(wallMilliseconds: 1_020_000, bootID: "boot-2", uptimeMilliseconds: 1_000)) == 10_000)
+    }
+
+    @Test func withoutABootIDABackwardClockRestartsTheLockoutFromNowAndItThenRunsOut() {
+        let unknownBoot = PINLockout(startedAt: ClockReading(wallMilliseconds: 1_000_000, bootID: nil, uptimeMilliseconds: 50_000), durationMilliseconds: 30_000)
+        let backward = ClockReading(wallMilliseconds: 1_000_000 - 86_400_000, bootID: nil, uptimeMilliseconds: 60_000)
+        let saved = unknownBoot.reanchored(at: backward)
+        #expect(saved.remainingMilliseconds(at: backward) == 30_000)
+        let later = ClockReading(wallMilliseconds: backward.wallMilliseconds + 30_000, bootID: nil, uptimeMilliseconds: 90_000)
+        #expect(saved.remainingMilliseconds(at: later) == 0)
     }
 
     @Test func reanchoringKeepsTheRemainingTimeAndMovesToTheNewBoot() {
