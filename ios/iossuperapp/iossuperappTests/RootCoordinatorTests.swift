@@ -426,6 +426,55 @@ extension RootCoordinatorTests {
         #expect(sessions.accountID == "user_server")
     }
 
+    @Test func oldBindingIsClearedBeforeTheNewSessionIsWritten() async {
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "previous-access", refreshToken: "previous-refresh")
+        sessions.accountID = "previous_user"
+        sessions.failNextSave = true
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: StubLocalSetup())
+
+        await coordinator.signIn()
+
+        #expect(sessions.accountID == nil)
+    }
+
+    @Test func offlineUnlockWorksForAnAccountThatIsNotTheMostRecentlyUsed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = UnlockTestClock(1_800_000_000_000)
+        let credentials = UnlockTestCredentials()
+        let sessions = StubSessions()
+        let bootstrap = StubBootstrap()
+        func launch() -> RootCoordinator {
+            let setup = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
+            return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap, setup: setup)
+        }
+        func createAccount(_ accountID: String, pin: String) async -> String? {
+            bootstrap.accountID = accountID
+            let coordinator = launch()
+            await coordinator.signIn()
+            await coordinator.submitPIN(pin)
+            await coordinator.submitPIN(pin)
+            clock.advance(1_000)
+            guard case let .home(workspaceID) = coordinator.state else { return nil }
+            return workspaceID
+        }
+        let olderWorkspace = await createAccount("user_older", pin: "111111")
+        _ = await createAccount("user_newer", pin: "222222")
+
+        bootstrap.accountID = "user_older"
+        let reLogin = launch()
+        await reLogin.signIn()
+        #expect(reLogin.state == .locked(workspaceID: olderWorkspace ?? "", feedback: nil))
+
+        bootstrap.failNext = true
+        let offline = launch()
+        await offline.restore()
+        #expect(offline.state == .locked(workspaceID: olderWorkspace ?? "", feedback: nil))
+        await offline.submitUnlockPIN("111111")
+        #expect(offline.state == .home(workspaceID: olderWorkspace ?? ""))
+    }
+
     @Test func pinThatAlreadyExistsGoesBackThroughSetupInsteadOfAStaleGate() async {
         let setup = StubLocalSetup()
         let bootstrap = StubBootstrap()
@@ -601,7 +650,9 @@ private actor StubLocalSetup: LocalSetupServicing {
         unlockGate = nil
     }
 
-    func rememberedAccount() async throws -> RememberedAccount? { remembered }
+    func rememberedAccount(accountID: String) async throws -> RememberedAccount? {
+        remembered?.accountID == accountID ? remembered : nil
+    }
 
     func unlock(accountID: String, workspaceID: String, pin: String) async throws -> PINUnlockResult {
         unlockRequests.append(UnlockRequest(accountID: accountID, workspaceID: workspaceID, pin: pin))
@@ -684,8 +735,13 @@ private actor StubLocalSetup: LocalSetupServicing {
 @MainActor private final class StubSessions: SessionStore {
     var saved: AuthTokens?
     var accountID: String?
+    var failNextSave = false
 
     func save(_ tokens: AuthTokens) async throws {
+        if failNextSave {
+            failNextSave = false
+            throw URLError(.cannotWriteToFile)
+        }
         saved = tokens
     }
 
@@ -713,6 +769,8 @@ private actor StubLocalSetup: LocalSetupServicing {
     private var suspendedRequestWaiter: CheckedContinuation<Void, Never>?
     private var suspendedRequestGate: CheckedContinuation<Void, Never>?
 
+    var accountID = "user_server"
+
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
         requestCount += 1
         if requestCount >= requestWaitTarget {
@@ -736,7 +794,7 @@ private actor StubLocalSetup: LocalSetupServicing {
         if shouldRejectAsUnauthorized {
             throw BootstrapError.unauthorized
         }
-        return BootstrapIdentity(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        return BootstrapIdentity(accountID: accountID, deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
     }
 
     func waitForRequestCount(_ target: Int) async {

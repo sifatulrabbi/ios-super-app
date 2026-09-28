@@ -45,8 +45,8 @@ nonisolated enum PINUnlockResult: Equatable, Sendable {
 nonisolated protocol LocalSetupServicing: Sendable {
     func prepare(accountID: String) async throws -> LocalSetupStatus
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws
-    /// Reads only the global registry; never opens an account's shell database.
-    func rememberedAccount() async throws -> RememberedAccount?
+    /// The ready local account for this WorkOS user. Reads only the global registry; never opens an account's shell database.
+    func rememberedAccount(accountID: String) async throws -> RememberedAccount?
     /// Checks the PIN against the Keychain verifier and the persisted retry state; never opens the shell database.
     func unlock(accountID: String, workspaceID: String, pin: String) async throws -> PINUnlockResult
     /// Opens and validates the account's shell database. Callers run this only after the PIN gate.
@@ -139,14 +139,10 @@ actor LocalAccountSetupService: LocalSetupServicing {
         }
     }
 
-    func rememberedAccount() throws -> RememberedAccount? {
+    func rememberedAccount(accountID: String) throws -> RememberedAccount? {
         guard FileManager.default.fileExists(atPath: registryURL.path) else { return nil }
         let registry = try openRegistry(at: registryURL)
-        let account: AccountRow? = try registry.read { db in
-            guard let accountID = try String.fetchOne(db, sql: "SELECT workos_user_id FROM local_accounts WHERE setup_state = 'ready' ORDER BY last_used_at_ms DESC, created_at_ms DESC LIMIT 1") else { return nil }
-            return try AccountRow.load(db, accountID: accountID)
-        }
-        guard let account else { return nil }
+        guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }), account.state == .ready else { return nil }
         guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
         return RememberedAccount(accountID: account.accountID, workspaceID: account.workspaceID)
     }

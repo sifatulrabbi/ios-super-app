@@ -94,8 +94,9 @@ struct BootstrapIdentity: Equatable {
         do {
             let tokens = try await auth.signIn()
             guard operation == operationGeneration else { return }
-            try await sessions.save(tokens)
+            // Clear the old binding first: the two Keychain writes are separate, and a crash between them must not pair new tokens with the old account.
             try await sessions.saveAccountID(nil)
+            try await sessions.save(tokens)
             try await bootstrapSession(tokens, operation: operation)
         } catch {
             if operation == operationGeneration {
@@ -109,9 +110,9 @@ struct BootstrapIdentity: Equatable {
         let operation = nextOperation()
         firstPIN = nil
         do {
-            // The session must have been confirmed for this exact account, or another user's session could reach its gate.
-            if try await sessions.load() != nil, let remembered = try await setup.rememberedAccount(),
-               try await sessions.loadAccountID() == remembered.accountID {
+            // Only the account the server confirmed for this session may open its gate, so another user's session cannot reach it.
+            if try await sessions.load() != nil, let accountID = try await sessions.loadAccountID(),
+               let remembered = try await setup.rememberedAccount(accountID: accountID) {
                 guard operation == operationGeneration else { return }
                 activeAccountID = remembered.accountID
                 state = .locked(workspaceID: remembered.workspaceID, feedback: nil)

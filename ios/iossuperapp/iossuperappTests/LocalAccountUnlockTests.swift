@@ -10,11 +10,11 @@ struct LocalAccountUnlockTests {
         let root = Self.makeRoot()
         let service = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials())
 
-        #expect(try await service.rememberedAccount() == nil)
+        #expect(try await service.rememberedAccount(accountID: "user_server") == nil)
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
-    @Test func rememberedAccountIsTheMostRecentlyUsedReadyAccount() async throws {
+    @Test func rememberedAccountIsTheReadyAccountForThatUserOnly() async throws {
         let root = Self.makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let clock = UnlockTestClock(Self.start)
@@ -28,11 +28,10 @@ struct LocalAccountUnlockTests {
         try await service.createPIN(accountID: "user_one", workspaceID: first, pin: "111111")
         clock.advance(1_000)
         try await service.createPIN(accountID: "user_two", workspaceID: second, pin: "222222")
-        #expect(try await service.rememberedAccount() == RememberedAccount(accountID: "user_two", workspaceID: second))
-
-        clock.advance(1_000)
-        #expect(try await service.unlock(accountID: "user_one", workspaceID: first, pin: "111111") == .unlocked)
-        #expect(try await service.rememberedAccount() == RememberedAccount(accountID: "user_one", workspaceID: first))
+        #expect(try await service.rememberedAccount(accountID: "user_one") == RememberedAccount(accountID: "user_one", workspaceID: first))
+        #expect(try await service.rememberedAccount(accountID: "user_two") == RememberedAccount(accountID: "user_two", workspaceID: second))
+        #expect(try await service.rememberedAccount(accountID: "user_pending") == nil)
+        #expect(try await service.rememberedAccount(accountID: "user_unknown") == nil)
     }
 
     @Test func correctPINUnlocksAndWrongPINDoesNot() async throws {
@@ -50,7 +49,7 @@ struct LocalAccountUnlockTests {
         try Data("not a database".utf8).write(to: Self.shellURL(root))
 
         #expect(try await service.prepare(accountID: "user_server") == .existingPINRequired(workspaceID: Self.workspaceID))
-        #expect(try await service.rememberedAccount() == RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID))
+        #expect(try await service.rememberedAccount(accountID: "user_server") == RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID))
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
         await #expect(throws: (any Error).self) {
             try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
@@ -203,7 +202,7 @@ struct LocalAccountUnlockTests {
 
         #expect(FileManager.default.fileExists(atPath: Self.shellURL(root).path))
         #expect(try credentials.load(workspaceID: Self.workspaceID) != nil)
-        #expect(try await service.rememberedAccount() == RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID))
+        #expect(try await service.rememberedAccount(accountID: "user_server") == RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID))
     }
 
     @Test func missingVerifierFailsClosedWithoutDeletingTheWorkspace() async throws {
