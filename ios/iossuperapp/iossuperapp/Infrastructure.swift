@@ -152,15 +152,17 @@ private struct KeychainError: Error { let status: OSStatus }
         guard let data = try SecureItem.load(account) else { return nil }
         return try JSONDecoder().decode(AuthTokens.self, from: data)
     }
+    private var accountIDItem: String { "\(account).account-id" }
+
     func saveAccountID(_ accountID: String?) async throws {
         if let accountID {
-            try SecureItem.save(Data(accountID.utf8), account: "\(account).account-id")
+            try SecureItem.save(Data(accountID.utf8), account: accountIDItem)
         } else {
-            try SecureItem.delete("\(account).account-id")
+            try SecureItem.delete(accountIDItem)
         }
     }
     func loadAccountID() async throws -> String? {
-        try SecureItem.load("\(account).account-id").flatMap { String(data: $0, encoding: .utf8) }
+        try SecureItem.load(accountIDItem).flatMap { String(data: $0, encoding: .utf8) }
     }
 }
 
