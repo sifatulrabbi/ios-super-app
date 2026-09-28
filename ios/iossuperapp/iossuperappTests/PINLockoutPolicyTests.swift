@@ -16,3 +16,38 @@ struct PINLockoutPolicyTests {
         #expect(PINLockoutPolicy.lockoutMilliseconds(afterFailures: 100) == 1_800_000)
     }
 }
+
+struct PINLockoutTimingTests {
+    private let start = ClockReading(wallMilliseconds: 1_000_000, bootID: "boot-1", uptimeMilliseconds: 50_000)
+    private var lockout: PINLockout { PINLockout(startedAt: start, durationMilliseconds: 30_000) }
+
+    @Test func withinOneBootWallClockChangesInEitherDirectionAreIgnored() {
+        for wallChange in [Int64(3_600_000), -3_600_000, 0] {
+            let later = ClockReading(wallMilliseconds: 1_010_000 + wallChange, bootID: "boot-1", uptimeMilliseconds: 60_000)
+            #expect(lockout.remainingMilliseconds(at: later) == 20_000, "wall change \(wallChange)")
+        }
+    }
+
+    @Test func afterARebootTheWallClockIsUsedAndABackwardClockRestartsTheLockout() {
+        #expect(lockout.remainingMilliseconds(at: ClockReading(wallMilliseconds: 1_010_000, bootID: "boot-2", uptimeMilliseconds: 1_000)) == 20_000)
+        #expect(lockout.remainingMilliseconds(at: ClockReading(wallMilliseconds: 900_000, bootID: "boot-2", uptimeMilliseconds: 1_000)) == 30_000)
+    }
+
+    @Test func missingBootIDFallsBackToTheWallClock() {
+        let unknownStart = PINLockout(startedAt: ClockReading(wallMilliseconds: 1_000_000, bootID: nil, uptimeMilliseconds: 50_000), durationMilliseconds: 30_000)
+        #expect(unknownStart.remainingMilliseconds(at: ClockReading(wallMilliseconds: 1_010_000, bootID: nil, uptimeMilliseconds: 60_000)) == 20_000)
+        #expect(lockout.remainingMilliseconds(at: ClockReading(wallMilliseconds: 1_010_000, bootID: nil, uptimeMilliseconds: 60_000)) == 20_000)
+    }
+
+    @Test func timeSinceBootGoingBackwardInTheSameBootFallsBackToTheWallClock() {
+        #expect(lockout.remainingMilliseconds(at: ClockReading(wallMilliseconds: 1_010_000, bootID: "boot-1", uptimeMilliseconds: 40_000)) == 20_000)
+    }
+
+    @Test func reanchoringKeepsTheRemainingTimeAndMovesToTheNewBoot() {
+        let now = ClockReading(wallMilliseconds: 1_010_000, bootID: "boot-2", uptimeMilliseconds: 1_000)
+        let moved = lockout.reanchored(at: now)
+        #expect(moved.startedAt.bootID == "boot-2")
+        #expect(moved.remainingMilliseconds(at: now) == 20_000)
+        #expect(moved.remainingMilliseconds(at: ClockReading(wallMilliseconds: 5_000_000, bootID: "boot-2", uptimeMilliseconds: 6_000)) == 15_000)
+    }
+}

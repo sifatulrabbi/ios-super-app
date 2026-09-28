@@ -159,43 +159,22 @@ actor LocalAccountSetupService: LocalSetupServicing {
 
         // Record the attempt, and any lockout it triggers, before hashing so that ending the process mid-check cannot skip counting.
         let gate: UnlockGate = try registry.write { db in
-            let now = nowMilliseconds()
-            let bootID = bootClock.bootID()
-            let uptime = bootClock.uptimeMilliseconds()
+            let now = ClockReading(wallMilliseconds: nowMilliseconds(), bootID: bootClock.bootID(), uptimeMilliseconds: bootClock.uptimeMilliseconds())
             var retry = try RetryState.load(db, workspaceID: workspaceID)
-            if let lockedAt = retry.lockedAtMilliseconds, let lockout = retry.lockoutMilliseconds {
-                let elapsed: Int64
-                if let bootID, retry.lockedBootID == bootID, let lockedUptime = retry.lockedAtUptimeMilliseconds, uptime >= lockedUptime {
-                    // Same boot: time since boot cannot be edited, so wall-clock changes in either direction are ignored.
-                    elapsed = uptime - lockedUptime
-                } else {
-                    // New boot: the wall clock is the only reference left. A backward clock restarts the lockout.
-                    elapsed = max(0, now - lockedAt)
-                }
-                let remaining = lockout - elapsed
+            if let lockout = retry.lockout {
+                let remaining = lockout.remainingMilliseconds(at: now)
                 if remaining > 0 {
-                    // Re-anchor to this boot so later checks use time since boot again.
-                    retry.lockedAtMilliseconds = now - elapsed
-                    retry.lockedBootID = bootID
-                    retry.lockedAtUptimeMilliseconds = uptime - elapsed
+                    retry.lockout = lockout.reanchored(at: now)
                     try retry.save(db, workspaceID: workspaceID)
                     return .refused(retryAfterMilliseconds: remaining)
                 }
-                retry.lockedAtMilliseconds = nil
-                retry.lockoutMilliseconds = nil
-                retry.lockedBootID = nil
-                retry.lockedAtUptimeMilliseconds = nil
+                retry.lockout = nil
             }
             retry.failedAttempts += 1
-            let lockout = PINLockoutPolicy.lockoutMilliseconds(afterFailures: retry.failedAttempts)
-            if let lockout {
-                retry.lockedAtMilliseconds = now
-                retry.lockoutMilliseconds = lockout
-                retry.lockedBootID = bootID
-                retry.lockedAtUptimeMilliseconds = uptime
-            }
+            let duration = PINLockoutPolicy.lockoutMilliseconds(afterFailures: retry.failedAttempts)
+            retry.lockout = duration.map { PINLockout(startedAt: now, durationMilliseconds: $0) }
             try retry.save(db, workspaceID: workspaceID)
-            return .recorded(lockoutMilliseconds: lockout)
+            return .recorded(lockoutMilliseconds: duration)
         }
 
         switch gate {
@@ -345,23 +324,26 @@ private nonisolated enum UnlockGate {
 
 private nonisolated struct RetryState {
     var failedAttempts: Int
-    var lockedAtMilliseconds: Int64?
-    var lockoutMilliseconds: Int64?
-    var lockedBootID: String?
-    var lockedAtUptimeMilliseconds: Int64?
+    var lockout: PINLockout?
 
     static func load(_ db: Database, workspaceID: String) throws -> RetryState {
         guard let row = try Row.fetchOne(db, sql: "SELECT failed_attempts, locked_at_ms, lockout_ms, locked_boot_id, locked_at_uptime_ms FROM pin_retry_state WHERE workspace_id = ?", arguments: [workspaceID]) else {
             return RetryState(failedAttempts: 0)
         }
-        return RetryState(failedAttempts: row["failed_attempts"], lockedAtMilliseconds: row["locked_at_ms"], lockoutMilliseconds: row["lockout_ms"], lockedBootID: row["locked_boot_id"], lockedAtUptimeMilliseconds: row["locked_at_uptime_ms"])
+        var state = RetryState(failedAttempts: row["failed_attempts"])
+        if let lockedAt: Int64 = row["locked_at_ms"], let duration: Int64 = row["lockout_ms"] {
+            // Rows written before registry-v3 have no boot ID, so they fall back to the wall clock.
+            let uptime: Int64? = row["locked_at_uptime_ms"]
+            state.lockout = PINLockout(startedAt: ClockReading(wallMilliseconds: lockedAt, bootID: row["locked_boot_id"], uptimeMilliseconds: uptime ?? 0), durationMilliseconds: duration)
+        }
+        return state
     }
 
     func save(_ db: Database, workspaceID: String) throws {
         try db.execute(sql: """
             INSERT INTO pin_retry_state (workspace_id, failed_attempts, locked_at_ms, lockout_ms, locked_boot_id, locked_at_uptime_ms) VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (workspace_id) DO UPDATE SET failed_attempts = excluded.failed_attempts, locked_at_ms = excluded.locked_at_ms, lockout_ms = excluded.lockout_ms, locked_boot_id = excluded.locked_boot_id, locked_at_uptime_ms = excluded.locked_at_uptime_ms
-            """, arguments: [workspaceID, failedAttempts, lockedAtMilliseconds, lockoutMilliseconds, lockedBootID, lockedAtUptimeMilliseconds])
+            """, arguments: [workspaceID, failedAttempts, lockout?.startedAt.wallMilliseconds, lockout?.durationMilliseconds, lockout?.startedAt.bootID, lockout?.startedAt.uptimeMilliseconds])
     }
 }
 

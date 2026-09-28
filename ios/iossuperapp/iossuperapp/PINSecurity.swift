@@ -69,6 +69,40 @@ nonisolated enum PINLockoutPolicy {
     }
 }
 
+/// One reading of both clocks: the wall clock the user can change, and the boot ID with time since boot, which they cannot.
+nonisolated struct ClockReading: Equatable, Sendable {
+    let wallMilliseconds: Int64
+    let bootID: String?
+    let uptimeMilliseconds: Int64
+}
+
+/// An active lockout. Within one boot only time since boot counts; otherwise the wall clock is the only reference left.
+nonisolated struct PINLockout: Equatable, Sendable {
+    let startedAt: ClockReading
+    let durationMilliseconds: Int64
+
+    func elapsedMilliseconds(at now: ClockReading) -> Int64 {
+        if let bootID = now.bootID, startedAt.bootID == bootID, now.uptimeMilliseconds >= startedAt.uptimeMilliseconds {
+            return now.uptimeMilliseconds - startedAt.uptimeMilliseconds
+        }
+        // A backward wall clock counts as no time passed, which restarts the lockout.
+        return max(0, now.wallMilliseconds - startedAt.wallMilliseconds)
+    }
+
+    func remainingMilliseconds(at now: ClockReading) -> Int64 {
+        durationMilliseconds - elapsedMilliseconds(at: now)
+    }
+
+    /// The same lockout expressed against `now`'s boot, so later checks in this boot use time since boot.
+    func reanchored(at now: ClockReading) -> PINLockout {
+        let elapsed = elapsedMilliseconds(at: now)
+        return PINLockout(
+            startedAt: ClockReading(wallMilliseconds: now.wallMilliseconds - elapsed, bootID: now.bootID, uptimeMilliseconds: now.uptimeMilliseconds - elapsed),
+            durationMilliseconds: durationMilliseconds
+        )
+    }
+}
+
 /// Time since boot, which the user cannot change, plus an ID for the current boot.
 nonisolated struct BootClock: Sendable {
     let bootID: @Sendable () -> String?

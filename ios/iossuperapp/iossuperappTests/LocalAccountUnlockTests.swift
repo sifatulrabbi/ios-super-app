@@ -122,14 +122,15 @@ struct LocalAccountUnlockTests {
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .lockedOut(retryAfterMilliseconds: 30_000))
     }
 
-    @Test func movingTheClockBackwardRestartsTheLockoutInsteadOfEndingIt() async throws {
+    @Test func movingTheClockBackwardWithinABootIsIgnored() async throws {
         let (service, root, clock, _) = try await Self.readyService()
         defer { try? FileManager.default.removeItem(at: root) }
         for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+        clock.advance(10_000)
 
         clock.changeWallClock(by: -3_600_000)
-        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 30_000))
-        clock.advance(29_999)
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 20_000))
+        clock.advance(19_999)
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .lockedOut(retryAfterMilliseconds: 1))
         clock.advance(1)
         #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
