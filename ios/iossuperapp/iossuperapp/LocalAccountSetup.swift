@@ -170,14 +170,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         let gate: UnlockGate = try registry.write { db in
             let now = currentReading()
             var retry = try RetryState.load(db, workspaceID: workspaceID)
-            if let lockout = retry.lockout {
-                let remaining = lockout.remainingMilliseconds(at: now)
-                if remaining > 0 {
-                    retry.lockout = lockout.reanchored(at: now)
-                    try retry.save(db, workspaceID: workspaceID)
-                    return .refused(retryAfterMilliseconds: remaining)
-                }
-                retry.lockout = nil
+            if let remaining = try Self.checkActiveLockout(&retry, db: db, workspaceID: workspaceID, now: now) {
+                return .refused(retryAfterMilliseconds: remaining)
             }
             retry.failedAttempts += 1
             let duration = PINLockoutPolicy.lockoutMilliseconds(afterFailures: retry.failedAttempts)
@@ -205,16 +199,23 @@ actor LocalAccountSetupService: LocalSetupServicing {
         let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
         return try registry.write { db in
             var retry = try RetryState.load(db, workspaceID: workspaceID)
-            let now = currentReading()
-            guard let lockout = retry.lockout else { return nil }
-            let remaining = lockout.remainingMilliseconds(at: now)
-            guard remaining > 0 else { return nil }
-            // Without this, a lockout from before a reboot with a backward clock would read "no time passed" on every
-            // check, and the disabled gate would never reopen.
-            retry.lockout = lockout.reanchored(at: now)
-            try retry.save(db, workspaceID: workspaceID)
-            return remaining
+            return try Self.checkActiveLockout(&retry, db: db, workspaceID: workspaceID, now: currentReading())
         }
+    }
+
+    /// The one lockout check shared by unlock() and lockoutRemaining(): returns the time left and saves the lockout
+    /// re-anchored to this boot, or clears an expired lockout from `retry` and returns nil. Saving on every check matters:
+    /// without it, a lockout carried over a reboot with a backward clock reads "no time passed" forever.
+    private static func checkActiveLockout(_ retry: inout RetryState, db: Database, workspaceID: String, now: ClockReading) throws -> Int64? {
+        guard let lockout = retry.lockout else { return nil }
+        let remaining = lockout.remainingMilliseconds(at: now)
+        guard remaining > 0 else {
+            retry.lockout = nil
+            return nil
+        }
+        retry.lockout = lockout.reanchored(at: now)
+        try retry.save(db, workspaceID: workspaceID)
+        return remaining
     }
 
     private func currentReading() -> ClockReading {
