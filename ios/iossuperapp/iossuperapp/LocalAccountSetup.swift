@@ -47,6 +47,8 @@ nonisolated protocol LocalSetupServicing: Sendable {
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws
     /// The ready local account for this WorkOS user. Reads only the global registry; never opens an account's shell database.
     func rememberedAccount(accountID: String) async throws -> RememberedAccount?
+    /// Time left on an active lockout, read without counting an attempt; nil when the gate is open.
+    func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64?
     /// Checks the PIN against the Keychain verifier and the persisted retry state; never opens the shell database.
     func unlock(accountID: String, workspaceID: String, pin: String) async throws -> PINUnlockResult
     /// Opens and validates the account's shell database. Callers run this only after the PIN gate.
@@ -166,7 +168,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
 
         // Record the attempt, and any lockout it triggers, before hashing so that ending the process mid-check cannot skip counting.
         let gate: UnlockGate = try registry.write { db in
-            let now = ClockReading(wallMilliseconds: nowMilliseconds(), bootID: bootClock.bootID(), uptimeMilliseconds: bootClock.uptimeMilliseconds())
+            let now = currentReading()
             var retry = try RetryState.load(db, workspaceID: workspaceID)
             if let lockout = retry.lockout {
                 let remaining = lockout.remainingMilliseconds(at: now)
@@ -197,6 +199,17 @@ actor LocalAccountSetupService: LocalSetupServicing {
             }
             return .unlocked
         }
+    }
+
+    func lockoutRemaining(accountID: String, workspaceID: String) throws -> Int64? {
+        let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
+        let lockout = try registry.read { try RetryState.load($0, workspaceID: workspaceID).lockout }
+        guard let remaining = lockout?.remainingMilliseconds(at: currentReading()), remaining > 0 else { return nil }
+        return remaining
+    }
+
+    private func currentReading() -> ClockReading {
+        ClockReading(wallMilliseconds: nowMilliseconds(), bootID: bootClock.bootID(), uptimeMilliseconds: bootClock.uptimeMilliseconds())
     }
 
     func openWorkspace(accountID: String, workspaceID: String) throws {

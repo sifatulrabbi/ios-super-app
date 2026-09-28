@@ -115,7 +115,7 @@ struct BootstrapIdentity: Equatable {
                let remembered = try await setup.rememberedAccount(accountID: accountID) {
                 guard operation == operationGeneration else { return }
                 activeAccountID = remembered.accountID
-                state = .locked(workspaceID: remembered.workspaceID, feedback: nil)
+                await showGate(accountID: remembered.accountID, workspaceID: remembered.workspaceID, operation: operation)
                 return
             }
         } catch {
@@ -126,8 +126,15 @@ struct BootstrapIdentity: Equatable {
         await retryBootstrap()
     }
 
+    /// Re-reads the persisted lockout so the gate reopens once it has run out.
+    func refreshLockout() async {
+        guard case let .locked(workspaceID, .lockedOut) = state, let accountID = activeAccountID else { return }
+        await showGate(accountID: accountID, workspaceID: workspaceID, operation: operationGeneration)
+    }
+
     func submitUnlockPIN(_ pin: String) async {
-        guard case let .locked(workspaceID, _) = state else { return }
+        guard case let .locked(workspaceID, feedback) = state else { return }
+        if case .lockedOut = feedback { return }
         guard PINInput.isValid(pin) else {
             state = .locked(workspaceID: workspaceID, feedback: .invalidFormat)
             return
@@ -144,8 +151,7 @@ struct BootstrapIdentity: Equatable {
             case .wrongPIN:
                 state = .locked(workspaceID: workspaceID, feedback: .wrongPIN)
             case .lockedOut(let milliseconds):
-                let seconds = Int((milliseconds + 999) / 1_000)
-                state = .locked(workspaceID: workspaceID, feedback: .lockedOut(retryAfterSeconds: seconds))
+                state = .locked(workspaceID: workspaceID, feedback: .lockedOut(retryAfterSeconds: Self.seconds(milliseconds)))
             }
         } catch {
             if operation == operationGeneration { state = .localSetupError }
@@ -215,6 +221,18 @@ struct BootstrapIdentity: Equatable {
         if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
     }
 
+    /// Shows the PIN gate, already closed if a persisted lockout is still running.
+    private func showGate(accountID: String, workspaceID: String, operation: Int) async {
+        // The lockout read only shapes the message; unlock() re-checks it, so a failed read can safely show an open gate.
+        let remaining = try? await setup.lockoutRemaining(accountID: accountID, workspaceID: workspaceID)
+        guard operation == operationGeneration else { return }
+        state = .locked(workspaceID: workspaceID, feedback: remaining.flatMap { $0 }.map { .lockedOut(retryAfterSeconds: Self.seconds($0)) })
+    }
+
+    private static func seconds(_ milliseconds: Int64) -> Int {
+        Int((milliseconds + 999) / 1_000)
+    }
+
     private func nextOperation() -> Int {
         operationGeneration += 1
         return operationGeneration
@@ -258,7 +276,7 @@ struct BootstrapIdentity: Equatable {
             case .needsPIN(let workspaceID):
                 state = .pinCreation(workspaceID: workspaceID, phase: .create, message: nil)
             case .existingPINRequired(let workspaceID):
-                state = .locked(workspaceID: workspaceID, feedback: nil)
+                await showGate(accountID: accountID, workspaceID: workspaceID, operation: operation)
             }
         } catch {
             if operation == operationGeneration { state = .localSetupError }

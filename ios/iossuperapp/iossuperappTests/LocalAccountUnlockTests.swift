@@ -215,6 +215,21 @@ struct LocalAccountUnlockTests {
         #expect(try await service.rememberedAccount(accountID: "user_server") == nil)
     }
 
+    @Test func lockoutRemainingIsReadWithoutCountingAnAttempt() async throws {
+        let (service, root, clock, _) = try await Self.readyService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(try await service.lockoutRemaining(accountID: "user_server", workspaceID: Self.workspaceID) == nil)
+        for _ in 1...5 { _ = try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") }
+
+        clock.advance(10_000)
+        #expect(try await service.lockoutRemaining(accountID: "user_server", workspaceID: Self.workspaceID) == 20_000)
+        #expect(try await service.lockoutRemaining(accountID: "user_server", workspaceID: Self.workspaceID) == 20_000)
+        clock.advance(20_000)
+        #expect(try await service.lockoutRemaining(accountID: "user_server", workspaceID: Self.workspaceID) == nil)
+        // Five failures so far; reading did not add any, so the next failure is the sixth and does not lock.
+        #expect(try await service.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "999999") == .wrongPIN)
+    }
+
     @Test func systemBootClockReportsABootIDAndTimeSinceBoot() throws {
         let clock = BootClock.system
         let first = clock.uptimeMilliseconds()

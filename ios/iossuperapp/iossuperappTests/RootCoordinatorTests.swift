@@ -509,6 +509,43 @@ extension RootCoordinatorTests {
         #expect(RootCoordinator.UnlockFeedback.invalidFormat.message == "Enter exactly six digits.")
     }
 
+    @Test func coldLaunchDuringALockoutShowsItBeforeAnyPINIsTyped() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(1_200_001)
+        let coordinator = await rememberedCoordinator(setup: setup)
+
+        await coordinator.restore()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 1_201)))
+        #expect(await setup.unlockRequests.isEmpty)
+    }
+
+    @Test func expiredLockoutClearsTheMessageOnlyWhenTheServiceAgrees() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(5_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        await coordinator.refreshLockout()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 5)))
+
+        await setup.setLockoutRemaining(nil)
+        await coordinator.refreshLockout()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func lockedOutGateIgnoresSubmissionsUntilTheLockoutIsCleared() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(5_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(await setup.unlockRequests.isEmpty)
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 5)))
+    }
+
     /// Root journey across simulated process restarts with the real setup service and a temporary workspace.
     @Test func persistedJourneyFromFirstPINThroughRestartsAndLockout() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa16-root-\(UUID().uuidString)", isDirectory: true)
@@ -544,10 +581,13 @@ extension RootCoordinatorTests {
         clock.advance(10_000)
         let (third, thirdModules) = launch()
         await third.restore()
+        #expect(third.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 20)))
         await third.submitUnlockPIN("004286")
         #expect(third.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 20)))
 
         clock.advance(20_000)
+        await third.refreshLockout()
+        #expect(third.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
         await third.submitUnlockPIN("004286")
         #expect(third.state == .home(workspaceID: Self.workspaceID))
         #expect(thirdModules.startedWorkspaces == [Self.workspaceID])
@@ -626,6 +666,10 @@ private actor StubLocalSetup: LocalSetupServicing {
 
     private var createError: Error?
     func setCreateError(_ error: Error?) { createError = error }
+
+    private var lockoutRemainingMilliseconds: Int64?
+    func setLockoutRemaining(_ value: Int64?) { lockoutRemainingMilliseconds = value }
+    func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64? { lockoutRemainingMilliseconds }
 
     var remembered: RememberedAccount?
     var unlockRequests: [UnlockRequest] = []

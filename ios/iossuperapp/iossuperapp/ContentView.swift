@@ -61,6 +61,7 @@ struct ContentView: View {
                     .textContentType(.password)
                     .frame(maxWidth: 240)
                     .multilineTextAlignment(.center)
+                    .disabled(feedback?.isLockedOut == true)
                     .accessibilityIdentifier("unlockPINEntry")
                 if let feedback {
                     Text(feedback.message)
@@ -73,6 +74,7 @@ struct ContentView: View {
                     Task { await coordinator.submitUnlockPIN(submitted) }
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(feedback?.isLockedOut == true)
                 .accessibilityIdentifier("unlockSubmit")
             case .unlocking:
                 ProgressView("Checking PIN…")
@@ -108,10 +110,22 @@ struct ContentView: View {
         .padding(28)
         .preferredColorScheme(.dark)
         .task { await coordinator.restore() }
+        .task(id: coordinator.state) {
+            // Wait out a lockout on screen, then ask the coordinator to re-check the persisted state.
+            guard case let .locked(_, .lockedOut(seconds)) = coordinator.state else { return }
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            await coordinator.refreshLockout()
+        }
     }
 }
 
 extension RootCoordinator.UnlockFeedback {
+    var isLockedOut: Bool {
+        if case .lockedOut = self { return true }
+        return false
+    }
+
     var message: String {
         switch self {
         case .invalidFormat: return "Enter exactly six digits."
