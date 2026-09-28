@@ -133,10 +133,11 @@ struct BootstrapIdentity: Equatable {
     }
 
     /// Sleeps through a lockout and re-checks until the gate reopens. A re-check may report the same time left, so this
-    /// loops on the state instead of relying on the state changing. Stops if the sleep throws (the view went away).
+    /// loops on the state instead of relying on the state changing. Re-checks at least once a minute so a long lockout's
+    /// message counts down. Stops if the sleep throws (the view went away).
     func waitOutLockout(sleep: (Int) async throws -> Void) async {
         while case let .locked(_, .lockedOut(seconds)) = state {
-            do { try await sleep(seconds) } catch { return }
+            do { try await sleep(min(seconds, 60)) } catch { return }
             await refreshLockout()
         }
     }

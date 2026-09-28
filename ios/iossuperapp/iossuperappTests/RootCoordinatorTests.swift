@@ -573,6 +573,23 @@ extension RootCoordinatorTests {
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
     }
 
+    @Test func waitingOutALongLockoutRechecksAtLeastEveryMinuteSoTheMessageCountsDown() async {
+        let setup = StubLocalSetup()
+        await setup.setLockoutRemaining(150_000)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        var sleeps: [Int] = []
+
+        await coordinator.waitOutLockout { seconds in
+            sleeps.append(seconds)
+            let left: [Int64?] = [90_000, 30_000, nil]
+            await setup.setLockoutRemaining(left[sleeps.count - 1])
+        }
+
+        #expect(sleeps == [60, 60, 30])
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
     @Test func waitingOutALockoutStopsWhenTheSleepIsCancelled() async {
         let setup = StubLocalSetup()
         await setup.setLockoutRemaining(5_000)
