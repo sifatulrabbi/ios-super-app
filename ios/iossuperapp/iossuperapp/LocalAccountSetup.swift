@@ -142,7 +142,18 @@ actor LocalAccountSetupService: LocalSetupServicing {
     func rememberedAccount(accountID: String) throws -> RememberedAccount? {
         guard FileManager.default.fileExists(atPath: registryURL.path) else { return nil }
         let registry = try openRegistry(at: registryURL)
-        guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }), account.state == .ready else { return nil }
+        guard var account = try registry.read({ try AccountRow.load($0, accountID: accountID) }) else { return nil }
+        if account.state == .pendingPIN {
+            // Setup stopped after the PIN reached the Keychain but before the row was marked ready. Finish that locally,
+            // with the same checks prepare() uses, so an offline relaunch still reaches the gate.
+            guard let credential = try credentialStore.load(workspaceID: account.workspaceID),
+                  credential.workspaceID == account.workspaceID, credential.isWellFormed,
+                  FileManager.default.fileExists(atPath: shellDatabaseURL(account.workspaceID).path) else { return nil }
+            try registry.write { db in
+                try db.execute(sql: "UPDATE local_accounts SET setup_state = 'ready' WHERE workspace_id = ? AND setup_state = 'pending_pin'", arguments: [account.workspaceID])
+            }
+            account = AccountRow(workspaceID: account.workspaceID, accountID: account.accountID, state: .ready, createdAtMilliseconds: account.createdAtMilliseconds)
+        }
         guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
         return RememberedAccount(accountID: account.accountID, workspaceID: account.workspaceID)
     }

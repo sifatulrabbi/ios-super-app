@@ -189,6 +189,32 @@ struct LocalAccountUnlockTests {
         }
     }
 
+    @Test func interruptedFirstSetupWithASavedPINIsRememberedOfflineAfterARestart() async throws {
+        let root = Self.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = UnlockTestClock(Self.start)
+        let credentials = UnlockTestCredentials()
+        credentials.throwAfterAdd = true
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID }, nowMilliseconds: clock.read, bootClock: clock.boot)
+        _ = try await service.prepare(accountID: "user_server")
+        await #expect(throws: LocalSetupError.invalidCredential) {
+            try await service.createPIN(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
+        }
+
+        let restarted = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: UnlockTestHasher(), nowMilliseconds: clock.read, bootClock: clock.boot)
+        #expect(try await restarted.rememberedAccount(accountID: "user_server") == RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID))
+        #expect(try await restarted.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked)
+    }
+
+    @Test func pendingAccountWithoutASavedPINIsNotRemembered() async throws {
+        let root = Self.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: UnlockTestCredentials(), pinHasher: UnlockTestHasher(), makeWorkspaceID: { Self.workspaceID })
+        _ = try await service.prepare(accountID: "user_server")
+
+        #expect(try await service.rememberedAccount(accountID: "user_server") == nil)
+    }
+
     @Test func systemBootClockReportsABootIDAndTimeSinceBoot() throws {
         let clock = BootClock.system
         let first = clock.uptimeMilliseconds()
@@ -324,6 +350,8 @@ private nonisolated struct InterruptedHasher: PINHashing {
 final class UnlockTestCredentials: PINCredentialStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: PINCredential] = [:]
+    /// Stores the credential and then fails, like the process dying right after the Keychain write.
+    var throwAfterAdd = false
 
     func load(workspaceID: String) throws -> PINCredential? { lock.withLock { values[workspaceID] } }
 
@@ -331,6 +359,7 @@ final class UnlockTestCredentials: PINCredentialStoring, @unchecked Sendable {
         try lock.withLock {
             guard values[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
             values[credential.workspaceID] = credential
+            if throwAfterAdd { throw LocalSetupError.invalidCredential }
         }
     }
 }
