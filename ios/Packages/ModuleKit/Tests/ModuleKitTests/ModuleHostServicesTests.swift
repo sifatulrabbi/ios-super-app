@@ -201,13 +201,15 @@ import ModuleKit
         await eventually { host.health(ModuleID("dev.reader")) == .failed(ModuleFailure(.settingsUnavailable)) }
     }
 
-    @Test func notificationsAndPermissionsArePlaceholdersForNow() async throws {
+    @Test func notificationsPostIntoTheWorkspaceInboxAndPermissionsAreAPlaceholderForNow() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
         let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
-        await host.start(in: FakeWorkspace(enabled: ["dev.one"]))
+        await host.start(in: workspace)
         await eventually { host.health(ModuleID("dev.one")) == .ready }
         let context = try #require(log.context("dev.one"))
 
-        await #expect(throws: ShellServiceError.notAvailableYet) { try await context.notifications.deliver(.init(title: "t", body: "b")) }
+        try await context.notifications.post(.init(title: "t", body: "b"))
+        #expect(workspace.inbox.records.map(\.moduleID) == [ModuleID("dev.one")])
         await #expect(throws: ShellServiceError.notAvailableYet) { try await context.permissions.request(.notifications) }
     }
 }

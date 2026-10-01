@@ -220,6 +220,8 @@ final class FakeWorkspace: ModuleWorkspace {
     let root: URL
     let sessionStore = MemorySessionStore()
     var sessions: any ModuleSessionStore { sessionStore }
+    let inbox = MemoryNotificationInbox()
+    var notificationInbox: (any NotificationInbox)? { inbox }
     private let state: Mutex<(enabled: Set<String>?, failingStorage: Set<String>, enabledReads: Int)>
 
     /// `enabled == nil` makes reading the enabled list fail.
@@ -371,19 +373,68 @@ extension ModuleContext {
         settings: MemorySettingsStorage = MemorySettingsStorage(),
         router: CapabilityRouter = CapabilityRouter(),
         run: ModuleRun? = nil,
-        shell: ShellRecorder = ShellRecorder()
+        shell: ShellRecorder = ShellRecorder(),
+        inbox: MemoryNotificationInbox = MemoryNotificationInbox()
     ) -> ModuleContext {
-        ModuleContext(
+        let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        let run = run ?? ModuleRun(moduleID: id)
+        return ModuleContext(
             moduleID: id,
-            account: AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            account: account,
             storage: ModuleStorage(rootURL: root),
             logger: ModuleLogger(subsystem: "tests", moduleID: id),
             settings: ModuleSettings(storage: settings),
-            capabilities: RunCapabilityBus(router: router, run: run ?? ModuleRun(moduleID: id)),
+            capabilities: RunCapabilityBus(router: router, run: run),
             shell: shell.interaction,
-            notifications: UnavailableNotificationService(),
+            notifications: RunNotificationService(run: run, inbox: inbox, account: account, onPosted: { _ in }),
             permissions: UnavailablePermissionService()
         )
+    }
+}
+
+/// An account's Notification Center in memory. `holdNextRead` lets a test hold one read open to reorder refreshes.
+final class MemoryNotificationInbox: NotificationInbox {
+    private let state = Mutex<(records: [NotificationRecord], next: Int, failing: Bool, heldRead: Gate?)>(([], 0, false, nil))
+    var records: [NotificationRecord] { state.withLock { $0.records } }
+    func setFailing(_ failing: Bool) { state.withLock { $0.failing = failing } }
+    /// The next `recent` call takes its snapshot, then waits for `gate` before returning it.
+    func holdNextRead(until gate: Gate) { state.withLock { $0.heldRead = gate } }
+    /// True once the held read has taken its snapshot.
+    var heldReadStarted: Bool { state.withLock { $0.heldRead == nil } }
+
+    func add(_ notification: ModuleNotification, from moduleID: ModuleID) async throws -> NotificationRecord {
+        try state.withLock { s in
+            if s.failing { throw ScriptError() }
+            s.next += 1
+            let record = NotificationRecord(id: String(format: "N%04d", s.next), moduleID: moduleID, title: notification.title, body: notification.body, destination: notification.destination, createdAtMilliseconds: Int64(s.next), readAtMilliseconds: nil)
+            s.records.append(record)
+            return record
+        }
+    }
+
+    func recent(limit: Int) async throws -> [NotificationRecord] {
+        let (snapshot, gate) = try state.withLock { s in
+            if s.failing { throw ScriptError() }
+            defer { s.heldRead = nil }
+            return (Array(s.records.reversed().prefix(limit)), s.heldRead)
+        }
+        await gate?.waitIgnoringCancellation()
+        return snapshot
+    }
+
+    func setRead(_ read: Bool, id: String) async throws {
+        try state.withLock { s in
+            if s.failing { throw ScriptError() }
+            guard let index = s.records.firstIndex(where: { $0.id == id }) else { return }
+            s.records[index].readAtMilliseconds = read ? 1 : nil
+        }
+    }
+
+    func unreadCount() async throws -> Int {
+        try state.withLock { s in
+            if s.failing { throw ScriptError() }
+            return s.records.filter { !$0.isRead }.count
+        }
     }
 }
 
