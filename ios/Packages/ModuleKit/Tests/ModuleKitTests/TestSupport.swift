@@ -374,7 +374,8 @@ extension ModuleContext {
         router: CapabilityRouter = CapabilityRouter(),
         run: ModuleRun? = nil,
         shell: ShellRecorder = ShellRecorder(),
-        inbox: MemoryNotificationInbox = MemoryNotificationInbox()
+        inbox: MemoryNotificationInbox = MemoryNotificationInbox(),
+        system: FakeSystemNotifications = FakeSystemNotifications()
     ) -> ModuleContext {
         let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
         let run = run ?? ModuleRun(moduleID: id)
@@ -386,9 +387,42 @@ extension ModuleContext {
             settings: ModuleSettings(storage: settings),
             capabilities: RunCapabilityBus(router: router, run: run),
             shell: shell.interaction,
-            notifications: RunNotificationService(run: run, inbox: inbox, onPosted: {}),
-            permissions: UnavailablePermissionService()
+            notifications: RunNotificationService(run: run, inbox: inbox, workspaceID: account.workspaceID, system: system, onPosted: {}),
+            permissions: RunPermissionService(run: run, system: system)
         )
+    }
+}
+
+/// iOS notifications as a test sets them up: a permission state, what was scheduled, and how often anything prompted.
+final class FakeSystemNotifications: SystemNotifications {
+    struct Scheduled: Equatable { let requestID: String; let title: String; let body: String; let userInfo: [String: String] }
+    private let state: Mutex<(status: PermissionStatus, answer: PermissionStatus, scheduled: [Scheduled], prompts: Int, failSchedule: Bool)>
+
+    /// `answer` is what the user picks if prompted while `status` is not determined.
+    init(status: PermissionStatus = .notDetermined, answer: PermissionStatus = .granted) {
+        state = Mutex((status, answer, [], 0, false))
+    }
+
+    var scheduled: [Scheduled] { state.withLock { $0.scheduled } }
+    var prompts: Int { state.withLock { $0.prompts } }
+    func setFailSchedule(_ failing: Bool) { state.withLock { $0.failSchedule = failing } }
+
+    func status() async -> PermissionStatus { state.withLock { $0.status } }
+
+    func requestAuthorization() async throws -> PermissionStatus {
+        state.withLock { s in
+            guard s.status == .notDetermined else { return s.status }
+            s.prompts += 1
+            s.status = s.answer
+            return s.status
+        }
+    }
+
+    func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws {
+        try state.withLock { s in
+            if s.failSchedule { throw ScriptError() }
+            s.scheduled.append(Scheduled(requestID: requestID, title: title, body: body, userInfo: userInfo))
+        }
     }
 }
 

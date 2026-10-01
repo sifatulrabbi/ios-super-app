@@ -59,9 +59,3 @@ struct RunCapabilityBus: CapabilityBus {
         return output
     }
 }
-
-/// Stands in until ISA-10 builds the real permission service.
-struct UnavailablePermissionService: ModulePermissionService {
-    func status(of permission: SystemPermission) async -> PermissionStatus { .notDetermined }
-    func request(_ permission: SystemPermission) async throws -> PermissionStatus { throw ShellServiceError.notAvailableYet }
-}

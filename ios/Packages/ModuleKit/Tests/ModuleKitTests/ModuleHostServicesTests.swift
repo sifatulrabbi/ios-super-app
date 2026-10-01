@@ -201,7 +201,7 @@ import ModuleKit
         await eventually { host.health(ModuleID("dev.reader")) == .failed(ModuleFailure(.settingsUnavailable)) }
     }
 
-    @Test func notificationsPostIntoTheWorkspaceInboxAndPermissionsAreAPlaceholderForNow() async throws {
+    @Test func notificationsPostIntoTheWorkspaceInboxAndAHostWithoutIOSDeliveryNeverPrompts() async throws {
         let workspace = FakeWorkspace(enabled: ["dev.one"])
         let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
         await host.start(in: workspace)

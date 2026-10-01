@@ -45,6 +45,21 @@ import ModuleKit
         #expect(model.problem == nil)
     }
 
+    @Test func allowAlertsAsksOnceAndNotifyWithAlertSchedulesWhenAllowed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let system = FakeSystemNotifications(status: .notDetermined, answer: .granted)
+        let context = ModuleContext.forTests(id: FixtureModule.descriptor.id, root: root, system: system)
+        let model = FixtureViewModel(counter: FixtureCounter(file: root.appendingPathComponent("counter.json")), context: context)
+
+        await model.allowAlerts()
+        await model.notify(alert: true)
+
+        #expect(model.alertsStatus == .granted)
+        #expect(system.prompts == 1)
+        #expect(system.scheduled.map(\.body) == ["The count is 0."])
+    }
+
     @Test func counterSurvivesANewInstance() async throws {
         let file = try await context().storage.rootURL.appendingPathComponent("counter.json")
         #expect(try FixtureCounter(file: file).load() == 0)

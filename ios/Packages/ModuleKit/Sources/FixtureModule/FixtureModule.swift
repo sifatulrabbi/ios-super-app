@@ -157,13 +157,25 @@ struct FixtureCounter: Sendable {
     func showBadge() { context.shell.setBadge(count) }
     func returnHome() { context.shell.returnHome() }
 
-    /// Posts the current count into the account's Notification Center.
-    func notify() async {
+    /// Posts the current count into the account's Notification Center, and as an iOS alert too when `alert` is set and
+    /// alerts were allowed.
+    func notify(alert: Bool = false) async {
         do {
-            try await context.notifications.post(ModuleNotification(title: "Fixture count", body: "The count is \(count).", destination: "count"))
+            try await context.notifications.post(ModuleNotification(title: "Fixture count", body: "The count is \(count).", destination: "count", alsoDeliverToSystem: alert))
             problem = nil
         } catch {
             problem = "Could not post a notification."
+        }
+    }
+
+    private(set) var alertsStatus: PermissionStatus?
+
+    /// Asks for iOS alerts in context: the user tapped a button that needs them.
+    func allowAlerts() async {
+        do {
+            alertsStatus = try await context.permissions.request(.notifications)
+        } catch {
+            problem = "Could not ask for alerts."
         }
     }
 }
@@ -189,6 +201,15 @@ struct FixtureView: View {
                 .accessibilityIdentifier("fixtureBadge")
             Button("Notify") { Task { await model.notify() } }
                 .accessibilityIdentifier("fixtureNotify")
+            HStack {
+                Button("Allow alerts") { Task { await model.allowAlerts() } }
+                    .accessibilityIdentifier("fixtureAllowAlerts")
+                Button("Notify with alert") { Task { await model.notify(alert: true) } }
+                    .accessibilityIdentifier("fixtureNotifyWithAlert")
+            }
+            if let status = model.alertsStatus {
+                Text("Alerts: \(String(describing: status))").accessibilityIdentifier("fixtureAlertsStatus")
+            }
             Button("Back to Home") { model.returnHome() }
                 .accessibilityIdentifier("fixtureHome")
             Button(model.fullScreen ? "Leave full screen" : "Full screen") { model.toggleFullScreen() }
