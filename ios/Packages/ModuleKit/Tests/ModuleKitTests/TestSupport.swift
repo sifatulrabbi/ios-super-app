@@ -17,25 +17,55 @@ enum StartScript: Sendable {
 
 struct ScriptError: Error {}
 
-/// Counts what the host did to each scripted module, across every instance it built.
+/// Counts what the host did to each scripted module, across every instance it built, and records every breach of
+/// "a module never has two live instances": an instance built while an earlier instance of the same ID has not returned from `stop()`.
 final class ModuleLog: Sendable {
-    private let state = Mutex<(made: [String: Int], stopped: [String: Int], contexts: [String: ModuleContext])>(([:], [:], [:]))
+    private struct State {
+        var made: [String: Int] = [:]
+        var stopped: [String: Int] = [:]
+        var contexts: [String: ModuleContext] = [:]
+        /// Instances built and not yet returned from `stop()`, per module ID.
+        var live: [String: Int] = [:]
+        var violations: [String] = []
+    }
+    private let state = Mutex(State())
+
     func made(_ id: String) -> Int { state.withLock { $0.made[id, default: 0] } }
     func stopped(_ id: String) -> Int { state.withLock { $0.stopped[id, default: 0] } }
+    func live(_ id: String) -> Int { state.withLock { $0.live[id, default: 0] } }
     func context(_ id: String) -> ModuleContext? { state.withLock { $0.contexts[id] } }
-    fileprivate func recordMade(_ context: ModuleContext) { state.withLock { $0.made[context.moduleID.rawValue, default: 0] += 1; $0.contexts[context.moduleID.rawValue] = context } }
-    fileprivate func recordStopped(_ id: String) { state.withLock { $0.stopped[id, default: 0] += 1 } }
+    var violations: [String] { state.withLock { $0.violations } }
+
+    fileprivate func recordMade(_ context: ModuleContext) {
+        let id = context.moduleID.rawValue
+        state.withLock {
+            if $0.live[id, default: 0] > 0 { $0.violations.append("\(id): instance \($0.made[id, default: 0] + 1) built while \($0.live[id]!) earlier instance(s) still live") }
+            $0.made[id, default: 0] += 1
+            $0.live[id, default: 0] += 1
+            $0.contexts[id] = context
+        }
+    }
+
+    fileprivate func recordStopped(_ id: String) {
+        state.withLock {
+            $0.stopped[id, default: 0] += 1
+            $0.live[id, default: 0] -= 1
+            if $0.live[id, default: 0] < 0 { $0.violations.append("\(id): stopped more often than built") }
+        }
+    }
 }
 
 final class ScriptedModule: ShellModule {
     private let id: String
     private let script: StartScript
     private let log: ModuleLog
+    private let stopGate: Gate?
 
-    init(context: ModuleContext, script: StartScript, log: ModuleLog) {
+    init(context: ModuleContext, script: StartScript, log: ModuleLog, stopGate: Gate? = nil) {
         self.id = context.moduleID.rawValue
         self.script = script
         self.log = log
+        self.stopGate = stopGate
         log.recordMade(context)
     }
 
@@ -48,7 +78,11 @@ final class ScriptedModule: ShellModule {
         }
     }
 
-    func stop() async { log.recordStopped(id) }
+    func stop() async {
+        // A held stop shows whether the host waits for stop() to return before building the next instance.
+        await stopGate?.waitIgnoringCancellation()
+        log.recordStopped(id)
+    }
 
     @MainActor func makeRootView() -> AnyView { AnyView(Text(id)) }
 }
@@ -60,13 +94,14 @@ extension ModuleEntry {
         storageSchemaVersion: Int = 1,
         enabledByDefault: Bool = true,
         log: ModuleLog = ModuleLog(),
+        stopGate: Gate? = nil,
         script: @escaping @Sendable () -> StartScript = { .succeed }
     ) -> ModuleEntry {
         let descriptor = ModuleDescriptor(
             id: ModuleID(id), displayName: name, systemImage: "square", releaseVersion: "1.0.0",
             storageSchemaVersion: storageSchemaVersion, settingsSchemaVersion: 1, enabledByDefault: enabledByDefault
         )
-        return ModuleEntry(descriptor: descriptor) { ScriptedModule(context: $0, script: script(), log: log) }
+        return ModuleEntry(descriptor: descriptor) { ScriptedModule(context: $0, script: script(), log: log, stopGate: stopGate) }
     }
 }
 
@@ -141,12 +176,13 @@ final class ManualTimer: Sendable {
 }
 
 final class FakeWorkspace: ModuleWorkspace {
-    let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    let account: AccountContext
     let root: URL
     private let state: Mutex<(enabled: Set<String>?, failingStorage: Set<String>, enabledReads: Int)>
 
     /// `enabled == nil` makes reading the enabled list fail.
-    init(enabled: Set<String>?, failingStorage: Set<String> = []) {
+    init(enabled: Set<String>?, failingStorage: Set<String> = [], account: AccountContext = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")) {
+        self.account = account
         root = FileManager.default.temporaryDirectory.appendingPathComponent("module-host-tests-\(UUID().uuidString)", isDirectory: true)
         state = Mutex((enabled, failingStorage, 0))
     }

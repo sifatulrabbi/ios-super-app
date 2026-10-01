@@ -4,7 +4,8 @@ import Testing
 import ModuleKit
 import ModuleHost
 
-/// Regression tests from the PR #13 review: every path that could leave two instances of one module running at once.
+/// Paths that could leave two instances of one module running at once. Each came from a PR #13 review;
+/// the `ModuleLog` ledger records any breach, so every test also asserts it stayed empty.
 @MainActor struct ModuleHostOverlapTests {
     let log = ModuleLog()
     let timer = ManualTimer()
@@ -31,9 +32,17 @@ import ModuleHost
         func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { FileManager.default.temporaryDirectory }
     }
 
-    private func liveInstances(_ id: String) -> Int { log.made(id) - log.stopped(id) }
+    /// Starts a module that ignores cancellation, then stops everything and lets stopAll give up waiting for it.
+    private func abandonStuckStart(_ host: ModuleHost, in workspace: any ModuleWorkspace) async {
+        await host.start(in: workspace)
+        await eventually { timer.requested.count == 1 }
+        let stopping = Task { await host.stopAll() }
+        await eventually { timer.requested.count == 2 }
+        timer.fire()
+        await stopping.value
+    }
 
-    @Test func aRestartWaitsForAnAbandonedStartAndIgnoresItsLateResult() async throws {
+    @Test func aRestartWaitsForAnAbandonedStartAndThenStartsOnce() async throws {
         let stuck = Gate()
         let attempts = Mutex(0)
         let host = ModuleHost(registry: try ModuleRegistry([.scripted(id: "dev.stuck", name: "Stuck", log: log) {
@@ -41,12 +50,7 @@ import ModuleHost
         }]), sleep: timer.sleep)
         let id = ModuleID("dev.stuck")
         let workspace = FakeWorkspace(enabled: ["dev.stuck"])
-        await host.start(in: workspace)
-        await eventually { timer.requested.count == 1 }
-        let stopping = Task { await host.stopAll() }
-        await eventually { timer.requested.count == 2 }
-        timer.fire()
-        await stopping.value
+        await abandonStuckStart(host, in: workspace)
 
         await host.start(in: workspace)
         try await Task.sleep(for: .milliseconds(20))
@@ -56,79 +60,76 @@ import ModuleHost
         stuck.open()
         await eventually { host.health(id) == .ready }
         #expect(log.made("dev.stuck") == 2)
-        #expect(liveInstances("dev.stuck") == 1)
+        #expect(log.live("dev.stuck") == 1)
         host.retry(id)
         try await Task.sleep(for: .milliseconds(20))
-        #expect(liveInstances("dev.stuck") == 1)
+        #expect(log.live("dev.stuck") == 1)
+        #expect(log.violations.isEmpty)
     }
 
-    @Test func aRestartGivesUpAfterTheLimitIfTheOldStartNeverExits() async throws {
+    /// A restart queued behind a start that never exits shows Starting… and builds nothing, however long it waits.
+    @Test func aRestartStaysStartingWhileTheOldStartNeverExits() async throws {
         let stuck = Gate()
         let host = ModuleHost(registry: try ModuleRegistry([.scripted(id: "dev.stuck", name: "Stuck", log: log) { .ignoreCancellationUntil(stuck) }]), sleep: timer.sleep)
         let id = ModuleID("dev.stuck")
         let workspace = FakeWorkspace(enabled: ["dev.stuck"])
-        await host.start(in: workspace)
-        await eventually { timer.requested.count == 1 }
-        let stopping = Task { await host.stopAll() }
-        await eventually { timer.requested.count == 2 }
-        timer.fire()
-        await stopping.value
+        await abandonStuckStart(host, in: workspace)
 
         await host.start(in: workspace)
-        await eventually { timer.requested.count == 3 }
         timer.fire()
-        await eventually { host.health(id) == .failed(ModuleFailure(.startupTimeout)) }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(host.health(id) == .starting)
         #expect(log.made("dev.stuck") == 1)
 
         stuck.open()
-        await eventually { log.stopped("dev.stuck") == 1 }
-        host.retry(id)
         await eventually { log.made("dev.stuck") == 2 }
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(liveInstances("dev.stuck") == 1)
+        #expect(log.violations.isEmpty)
+        stuck.open()
     }
 
     /// Found in the second review of PR #13: a ready module was stopped only after stopAll's wait, so a start during that wait built a second copy.
-    @Test func aStartDuringStopAllsWaitWaitsForTheReadyModuleToStop() async throws {
-        let stuck = Gate()
-        let host = ModuleHost(registry: try ModuleRegistry([
-            .scripted(id: "dev.ready", name: "Ready", log: log),
-            .scripted(id: "dev.stuck", name: "Stuck", log: log) { .ignoreCancellationUntil(stuck) },
-        ]), sleep: timer.sleep)
-        let workspace = FakeWorkspace(enabled: ["dev.ready", "dev.stuck"])
+    @Test func aStartDuringASlowStopWaitsForStopToReturn() async throws {
+        let stopHeld = Gate()
+        let host = ModuleHost(registry: try ModuleRegistry([.scripted(id: "dev.ready", name: "Ready", log: log, stopGate: stopHeld)]), sleep: timer.sleep)
+        let id = ModuleID("dev.ready")
+        let workspace = FakeWorkspace(enabled: ["dev.ready"])
         await host.start(in: workspace)
-        await eventually { host.health(ModuleID("dev.ready")) == .ready }
+        await eventually { host.health(id) == .ready }
 
+        // Timer 1 was the module's own startup limit; timer 2 is stopAll's bounded wait.
         let stopping = Task { await host.stopAll() }
-        await eventually { log.stopped("dev.ready") == 1 }
-        await host.start(in: workspace)
-
-        await eventually { host.health(ModuleID("dev.ready")) == .ready }
-        #expect(liveInstances("dev.ready") == 1)
+        await eventually { timer.requested.count == 2 }
         timer.fire()
-        stuck.open()
         await stopping.value
+        await host.start(in: workspace)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(log.made("dev.ready") == 1, "stop() has not returned, so no second instance yet")
+        #expect(host.health(id) == .starting)
+
+        stopHeld.open()
+        await eventually { host.health(id) == .ready }
+        #expect(log.made("dev.ready") == 2)
+        #expect(log.violations.isEmpty)
     }
 
-    @Test func stopAllDoesNotWaitOutTheLimitForAStartStillWaitingOnEarlierWork() async throws {
+    @Test func aSecondStopAllIsBoundedAndCancelsTheQueuedRestart() async throws {
         let stuck = Gate()
         let host = ModuleHost(registry: try ModuleRegistry([.scripted(id: "dev.stuck", name: "Stuck", log: log) { .ignoreCancellationUntil(stuck) }]), sleep: timer.sleep)
         let workspace = FakeWorkspace(enabled: ["dev.stuck"])
+        await abandonStuckStart(host, in: workspace)
         await host.start(in: workspace)
-        await eventually { timer.requested.count == 1 }
-        let firstStop = Task { await host.stopAll() }
-        await eventually { timer.requested.count == 2 }
-        timer.fire()
-        await firstStop.value
 
-        await host.start(in: workspace)
+        let secondStop = Task { await host.stopAll() }
         await eventually { timer.requested.count == 3 }
-        let done = Mutex(false)
-        let secondStop = Task { await host.stopAll(); done.withLock { $0 = true } }
-
-        await eventually { done.withLock { $0 } }
+        timer.fire()
         await secondStop.value
+        #expect(host.tiles.isEmpty)
+
         stuck.open()
+        await eventually { log.stopped("dev.stuck") == 1 }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(log.made("dev.stuck") == 1, "The restart was stopped before it ran, so it never builds")
+        #expect(log.violations.isEmpty)
     }
 
     @Test func stopAllDuringTheEnabledListReadStartsNothingFromThatRead() async throws {
@@ -148,6 +149,7 @@ import ModuleHost
         await eventually { host.health(ModuleID("dev.one")) == .ready }
         try await Task.sleep(for: .milliseconds(30))
         #expect(log.made("dev.one") == 1)
+        #expect(log.violations.isEmpty)
     }
 
     @Test func twoReloadsAtOnceStartTheModuleOnce() async throws {
@@ -162,5 +164,6 @@ import ModuleHost
         await eventually { host.health(ModuleID("dev.one")) == .ready }
         try await Task.sleep(for: .milliseconds(30))
         #expect(log.made("dev.one") == 1)
+        #expect(log.violations.isEmpty)
     }
 }

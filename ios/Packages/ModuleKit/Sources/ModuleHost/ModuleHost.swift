@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import Synchronization
 import ModuleKit
 
 /// Why a module is not running. Two failures are equal when their codes match; the message is diagnostic text that never holds module data.
@@ -40,42 +39,23 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
 /// Starts the enabled modules of one unlocked workspace and tracks each one's health.
 ///
-/// Every module starts in its own task with its own result, so one failure or slow start never holds back another module or Home.
-/// A start that outlives `startupLimit` is cancelled and the module stopped. Each startup attempt builds a fresh instance,
-/// and Retry is accepted only once the previous attempt's work has exited, so two copies of a module never run at once.
-/// Work `stopAll` leaves behind (a start it gave up waiting for, or a ready module's `stop()`) is remembered, and the next start
-/// of that module waits for it to finish before building anything. This holds across accounts too, since a module's code may hold
-/// process-wide resources whatever account it ran for.
+/// Each module has one lane that runs every start and stop for that module strictly in order, and an operation begins only
+/// after the previous one has returned, including the module's own `start()` and `stop()`. So a module never has two live
+/// instances, whatever order starts, stops, retries, and timeouts arrive in. Lanes run independently, so one slow or failing
+/// module never holds back another module or Home. Workspace-level calls (`start(in:)`, `reload()`, `stopAll()`) run in order too.
 @MainActor @Observable public final class ModuleHost {
-    private final class Slot {
-        let entry: ModuleEntry
-        var attempt = 0
-        var health: ModuleHealth = .starting
-        var instance: (any ShellModule)?
-        var runner: Task<Void, Never>?
-
-        init(entry: ModuleEntry) { self.entry = entry }
-    }
-
-    private enum Outcome {
-        case ready(any ShellModule)
-        case failed(ModuleFailure)
-    }
-
     private let registry: ModuleRegistry
     private let startupLimit: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let loggerSubsystem: String
+    /// One lane per module, created on first use and kept for the life of the host, so ordering spans workspaces.
+    private var lanes: [ModuleID: ModuleLane] = [:]
     private var workspace: (any ModuleWorkspace)?
-    private var slots: [ModuleID: Slot] = [:]
-    private var order: [ModuleID] = []
-    /// Host-wide and ever-increasing, so a result from before `stopAll` can never match a later slot's attempt.
-    private var lastAttempt = 0
-    /// Bumped by `start` and `stopAll`; a load whose generation is no longer current starts nothing.
-    private var generation = 0
-    private var isLoading = false
-    /// Work `stopAll` left running for each module, removed as each piece finishes. A new start of that module waits for these first.
-    private var lingering: [ModuleID: [UUID: Task<Void, Never>]] = [:]
+    /// The open workspace's enabled modules, in Home order.
+    private var active: [ModuleID] = []
+    private var sessionTail: Task<Void, Never>?
+    /// Queued or running `start(in:)` and `reload()` calls, cancelled by `stopAll`.
+    private var pendingLoads: [UUID: Task<Void, Never>] = [:]
 
     /// Enabled modules in Home order. Empty until a workspace starts.
     public private(set) var tiles: [ModuleTile] = []
@@ -94,291 +74,277 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         self.sleep = sleep
     }
 
-    /// Reads the enabled modules and begins starting them. Returns without waiting for any module to finish.
-    /// Calling it again for the workspace that is already running does nothing.
+    /// Reads the enabled modules and queues their starts. Returns without waiting for any module to finish starting.
+    /// Calling it again for the workspace that is already running does nothing; another account's workspace replaces it.
     public func start(in workspace: any ModuleWorkspace) async {
-        if let current = self.workspace {
-            if current.account == workspace.account { return }
-            await stopAll()
+        await session(cancelledByStopAll: true) { host in
+            if let current = host.workspace {
+                if current.account == workspace.account { return }
+                await host.stopActive()
+            }
+            host.workspace = workspace
+            await host.load()
         }
-        self.workspace = workspace
-        generation += 1
-        await load()
     }
 
-    /// Tries again after `loadFailure`. Ignored while a load is already running.
+    /// Tries again after `loadFailure`.
     public func reload() async {
-        guard workspace != nil, loadFailure != nil, !isLoading else { return }
-        await load()
+        await session(cancelledByStopAll: true) { host in
+            guard host.workspace != nil, host.loadFailure != nil else { return }
+            await host.load()
+        }
     }
 
-    public func health(_ id: ModuleID) -> ModuleHealth? { slots[id]?.health }
+    /// Stops every module of the open workspace and empties Home. Waits at most `startupLimit`; a module that ignores
+    /// cancellation keeps its lane busy until it exits, so its next start still waits for it.
+    public func stopAll() async {
+        for load in pendingLoads.values { load.cancel() }
+        await session(cancelledByStopAll: false) { host in await host.stopActive() }
+    }
+
+    public func health(_ id: ModuleID) -> ModuleHealth? {
+        guard active.contains(id) else { return nil }
+        return lanes[id]?.health
+    }
 
     /// The running instance, once its start succeeded.
-    public func module(_ id: ModuleID) -> (any ShellModule)? { slots[id]?.instance }
+    public func module(_ id: ModuleID) -> (any ShellModule)? {
+        guard active.contains(id) else { return nil }
+        return lanes[id]?.readyInstance
+    }
 
     /// Starts a failed module again with a fresh instance. Ignored in any other state.
     public func retry(_ id: ModuleID) {
-        guard let slot = slots[id], case .failed = slot.health else { return }
-        launch(slot)
+        guard let workspace, active.contains(id), let lane = lanes[id], lane.canRetry else { return }
+        lane.enqueueStart(in: workspace)
     }
 
-    /// Cancels every start in progress and stops every running module. Tiles become empty.
-    /// Waits at most `startupLimit` for cancelled starts to exit; one that ignores cancellation is abandoned here and still stopped when it finally exits.
-    public func stopAll() async {
-        let current = Array(slots.values)
-        workspace = nil
-        slots = [:]
-        order = []
-        tiles = []
-        loadFailure = nil
-        generation += 1
-        var leftovers: [Task<Void, Never>] = []
-        for slot in current {
-            let id = slot.entry.descriptor.id
-            slot.attempt = nextAttempt()
-            if let runner = slot.runner {
-                runner.cancel()
-                leftovers.append(remember(runner, for: id))
-            }
-            if let instance = slot.instance {
-                // Tracked like a runner, so a start that arrives while this stop is still running waits for it.
-                slot.instance = nil
-                leftovers.append(remember(Task { await instance.stop() }, for: id))
-            }
-        }
-        if !leftovers.isEmpty {
-            let waits = leftovers
-            await Self.first(of: { () async -> Void in for task in waits { await task.value } }, orAfter: startupLimit, sleep: sleep)
-        }
-    }
+    // MARK: Workspace session
 
-    /// Records `task` as leftover work for `id` until it finishes.
-    private func remember(_ task: Task<Void, Never>, for id: ModuleID) -> Task<Void, Never> {
+    private func session(cancelledByStopAll: Bool, _ operation: @escaping @MainActor (ModuleHost) async -> Void) async {
+        let previous = sessionTail
         let token = UUID()
-        lingering[id, default: [:]][token] = task
-        Task { [weak self] in
-            await task.value
-            self?.forget(token, for: id)
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            defer { self.pendingLoads[token] = nil }
+            if cancelledByStopAll, Task.isCancelled { return }
+            await operation(self)
         }
-        return task
-    }
-
-    private func forget(_ token: UUID, for id: ModuleID) {
-        lingering[id]?[token] = nil
-        if lingering[id]?.isEmpty == true { lingering[id] = nil }
+        sessionTail = task
+        if cancelledByStopAll { pendingLoads[token] = task }
+        await task.value
     }
 
     private func load() async {
         guard let workspace else { return }
-        let loadGeneration = generation
-        isLoading = true
-        defer { if loadGeneration == generation { isLoading = false } }
         let enabled: Set<ModuleID>
         do {
             enabled = try await workspace.enabledModules(among: registry.descriptors)
         } catch {
-            guard loadGeneration == generation else { return }
+            guard !Task.isCancelled else { return }
             loadFailure = ModuleFailure(.stateUnavailable, message: String(describing: type(of: error)))
+            publish()
             return
         }
-        guard loadGeneration == generation else { return }
+        guard !Task.isCancelled, self.workspace?.account == workspace.account else { return }
         loadFailure = nil
-        let entries = registry.entries.filter { enabled.contains($0.descriptor.id) }
-        order = entries.map(\.descriptor.id)
-        slots = Dictionary(uniqueKeysWithValues: entries.map { ($0.descriptor.id, Slot(entry: $0)) })
-        for id in order { launch(slots[id]!) }
+        active = registry.entries.map(\.descriptor.id).filter { enabled.contains($0) }
+        for id in active { lane(for: id).enqueueStart(in: workspace) }
+        publish()
     }
 
-    private func launch(_ slot: Slot) {
-        guard let workspace else { return }
-        slot.attempt = nextAttempt()
-        let attempt = slot.attempt
-        let id = slot.entry.descriptor.id
-        let prior = Array(lingering[id]?.values ?? [:].values)
-        set(slot, .starting)
-        let entry = slot.entry
-        let limit = startupLimit
+    private func stopActive() async {
+        let stopping = active
+        workspace = nil
+        active = []
+        loadFailure = nil
+        publish()
+        let stops = stopping.compactMap { lanes[$0]?.requestStop() }
+        guard !stops.isEmpty else { return }
+        await waitAtMost(startupLimit) { for stop in stops { await stop.value } }
+    }
+
+    /// Runs `work` and returns when it finishes or when `limit` passes, whichever comes first. `work` keeps running afterwards.
+    private func waitAtMost(_ limit: Duration, for work: @escaping @Sendable () async -> Void) async {
         let sleep = sleep
-        let subsystem = loggerSubsystem
-        let onStopping: @Sendable (ModuleFailure) async -> Void = { [weak self] failure in
-            await self?.markStopping(id, attempt: attempt, failure)
+        let timer = Task { try await sleep(limit) }
+        Task {
+            await work()
+            timer.cancel()
         }
-        slot.runner = Task { [weak self] in
-            let outcome = await Self.run(entry, in: workspace, after: prior, limit: limit, sleep: sleep, loggerSubsystem: subsystem, onStopping: onStopping)
-            await self?.finish(id, attempt: attempt, outcome)
+        _ = await timer.result
+    }
+
+    private func lane(for id: ModuleID) -> ModuleLane {
+        if let lane = lanes[id] { return lane }
+        let entry = registry.entries.first { $0.descriptor.id == id }!
+        let lane = ModuleLane(entry: entry, startupLimit: startupLimit, sleep: sleep, loggerSubsystem: loggerSubsystem) { [weak self] in
+            self?.publish()
         }
+        lanes[id] = lane
+        return lane
     }
 
-    private func markStopping(_ id: ModuleID, attempt: Int, _ failure: ModuleFailure) {
-        guard let slot = slots[id], slot.attempt == attempt else { return }
-        set(slot, .stopping(failure))
+    private func publish() {
+        tiles = active.compactMap { id in lanes[id].map { ModuleTile(descriptor: $0.entry.descriptor, health: $0.health) } }
+    }
+}
+
+/// Every start and stop of one module, run strictly one after another.
+@MainActor private final class ModuleLane {
+    private enum State {
+        case idle
+        case starting
+        case ready(any ShellModule)
+        /// Waiting for an abandoned or cancelled start to exit, then for `stop()`. Carries the failure if a timeout caused it.
+        case stopping(ModuleFailure?)
     }
 
-    private func nextAttempt() -> Int {
-        lastAttempt += 1
-        return lastAttempt
+    let entry: ModuleEntry
+    private let startupLimit: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let loggerSubsystem: String
+    private let onChange: @MainActor () -> Void
+
+    private var tail: Task<Void, Never>?
+    private var pendingOperations = 0
+    private var queuedStarts = 0
+    /// Bumped by every stop request. A start queued before the latest request never runs; one already running stops.
+    private var stopEpoch = 0
+    /// The in-flight start's work and its timer, so a stop request can cancel both at once.
+    private var running: (work: Task<Void, Error>, timer: Task<Void, Error>)?
+    private var lastFailure: ModuleFailure?
+    private var state: State = .idle
+
+    init(entry: ModuleEntry, startupLimit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void, loggerSubsystem: String, onChange: @escaping @MainActor () -> Void) {
+        self.entry = entry
+        self.startupLimit = startupLimit
+        self.sleep = sleep
+        self.loggerSubsystem = loggerSubsystem
+        self.onChange = onChange
     }
 
-    private func finish(_ id: ModuleID, attempt: Int, _ outcome: Outcome) async {
-        guard let slot = slots[id], slot.attempt == attempt else {
-            // The attempt was abandoned by stopAll or replaced; a module that started anyway must not keep running.
-            if case .ready(let instance) = outcome { await instance.stop() }
-            return
+    var health: ModuleHealth {
+        if case .ready = state { return .ready }
+        if queuedStarts > 0 { return .starting }
+        switch state {
+        case .stopping(let failure?): return .stopping(failure)
+        case .idle: if let lastFailure { return .failed(lastFailure) }
+        default: break
         }
-        slot.runner = nil
-        switch outcome {
-        case .ready(let instance):
-            slot.instance = instance
-            set(slot, .ready)
-        case .failed(let failure):
-            set(slot, .failed(failure))
+        return .starting
+    }
+
+    var readyInstance: (any ShellModule)? {
+        if case .ready(let module) = state { return module }
+        return nil
+    }
+
+    /// True only when the last start failed and nothing else is queued, which is exactly when Home shows Retry.
+    var canRetry: Bool {
+        if case .failed = health, pendingOperations == 0 { return true }
+        return false
+    }
+
+    func enqueueStart(in workspace: any ModuleWorkspace) {
+        let epoch = stopEpoch
+        queuedStarts += 1
+        enqueue { lane in
+            lane.queuedStarts -= 1
+            guard lane.stopEpoch == epoch else { return }
+            await lane.runStart(in: workspace, epoch: epoch)
         }
+        onChange()
     }
 
-    private func set(_ slot: Slot, _ health: ModuleHealth) {
-        slot.health = health
-        tiles = order.compactMap { id in slots[id].map { ModuleTile(descriptor: $0.entry.descriptor, health: $0.health) } }
+    /// Cancels the running start at once, skips any start queued before now, and queues a stop of a ready instance.
+    @discardableResult
+    func requestStop() -> Task<Void, Never> {
+        stopEpoch += 1
+        running?.work.cancel()
+        running?.timer.cancel()
+        return enqueue { lane in await lane.runStop() }
     }
 
-    /// One startup attempt, off the main actor: prepare storage, build the module, and race its start against the limit.
-    @concurrent private static func run(
-        _ entry: ModuleEntry,
-        in workspace: any ModuleWorkspace,
-        after prior: [Task<Void, Never>],
-        limit: Duration,
-        sleep: @escaping @Sendable (Duration) async throws -> Void,
-        loggerSubsystem: String,
-        onStopping: @escaping @Sendable (ModuleFailure) async -> Void
-    ) async -> Outcome {
+    @discardableResult
+    private func enqueue(_ operation: @escaping @MainActor (ModuleLane) async -> Void) -> Task<Void, Never> {
+        let previous = tail
+        pendingOperations += 1
+        let task = Task { @MainActor in
+            await previous?.value
+            await operation(self)
+            self.pendingOperations -= 1
+            self.onChange()
+        }
+        tail = task
+        return task
+    }
+
+    private func set(_ newState: State, failure: ModuleFailure? = nil) {
+        lastFailure = failure
+        state = newState
+        onChange()
+    }
+
+    private func runStart(in workspace: any ModuleWorkspace, epoch: Int) async {
+        set(.starting)
         let descriptor = entry.descriptor
-        if !prior.isEmpty {
-            // Never build a second instance beside an earlier start that is still running. Waiting counts toward the startup limit.
-            let exited: Void? = await first(of: { () async -> Void in for task in prior { await task.value } }, orAfter: limit, sleep: sleep)
-            if exited == nil {
-                return .failed(ModuleFailure(.startupTimeout, message: "An earlier run of this module is still stopping"))
-            }
-        }
         let root: URL
         do {
             root = try await workspace.storageRoot(for: descriptor)
-        } catch let failure as ModuleFailure {
-            return .failed(failure)
         } catch {
-            return .failed(ModuleFailure(.storageUnavailable, message: String(describing: type(of: error))))
+            set(.idle, failure: error as? ModuleFailure ?? ModuleFailure(.storageUnavailable, message: String(describing: type(of: error))))
+            return
         }
-        if Task.isCancelled { return .failed(ModuleFailure(.startupFailed, message: "Cancelled")) }
+        guard stopEpoch == epoch else {
+            set(.idle)
+            return
+        }
 
-        let context = ModuleContext(
+        let module = entry.make(ModuleContext(
             moduleID: descriptor.id,
             account: workspace.account,
             storage: ModuleStorage(rootURL: root),
             logger: ModuleLogger(subsystem: loggerSubsystem, moduleID: descriptor.id)
-        )
-        let module = entry.make(context)
-        // Unstructured on purpose: a module that ignores cancellation must not keep this attempt from reporting its timeout.
+        ))
         let work = Task.detached { try await module.start() }
-
-        let first = await withTaskCancellationHandler {
-            await race(work, limit: limit, sleep: sleep)
-        } onCancel: {
-            work.cancel()
+        let sleep = sleep
+        let limit = startupLimit
+        let timer = Task.detached { try await sleep(limit) }
+        Task.detached {
+            _ = await work.result
+            timer.cancel()
         }
+        running = (work, timer)
+        // The timer ends early when the start finishes or a stop is requested, and runs out only on a timeout.
+        let timedOut = (try? await timer.value) != nil
+        running = nil
 
-        switch first {
-        case .finished(.success):
-            if Task.isCancelled {
-                await module.stop()
-                return .failed(ModuleFailure(.startupFailed, message: "Cancelled"))
-            }
-            return .ready(module)
-        case .finished(.failure(let error)):
-            await module.stop()
-            return .failed(ModuleFailure(.startupFailed, message: String(describing: type(of: error))))
-        case .timedOut:
-            let failure = ModuleFailure(.startupTimeout, message: "Start took longer than \(limit)")
+        let stopRequested = stopEpoch != epoch
+        if timedOut || stopRequested {
+            let failure = stopRequested ? nil : ModuleFailure(.startupTimeout, message: "Start took longer than \(limit)")
             work.cancel()
-            await onStopping(failure)
+            set(.stopping(failure))
+            // No time limit here on purpose: the next operation must not begin while this start is still running.
             _ = await work.result
             await module.stop()
-            return .failed(failure)
+            set(.idle, failure: failure)
+            return
+        }
+        switch await work.result {
+        case .success:
+            set(.ready(module))
+        case .failure(let error):
+            await module.stop()
+            set(.idle, failure: ModuleFailure(.startupFailed, message: String(describing: type(of: error))))
         }
     }
 
-    private enum Race: Sendable {
-        case finished(Result<Void, Error>)
-        case timedOut
-    }
-
-    /// Whichever comes first: the start finishing, or the limit running out. Neither side waits for the other.
-    private nonisolated static func race(_ work: Task<Void, Error>, limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void) async -> Race {
-        await first(of: { .finished(await work.result) }, orAfter: limit, sleep: sleep) ?? .timedOut
-    }
-
-    /// Runs `operation` and returns its value, or nil once `limit` passes or the caller is cancelled, without waiting for the other side to finish.
-    @discardableResult
-    private nonisolated static func first<T: Sendable>(of operation: @escaping @Sendable () async -> T, orAfter limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void) async -> T? {
-        let once = ResumeOnce<T>()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
-                once.attach(continuation)
-                let timer = Task {
-                    do {
-                        try await sleep(limit)
-                        once.resume(nil)
-                    } catch {}
-                }
-                once.onFinish { timer.cancel() }
-                Task {
-                    let value = await operation()
-                    once.resume(value)
-                }
-            }
-        } onCancel: {
-            once.resume(nil)
-        }
-    }
-
-    /// Resumes a continuation exactly once, even when the first answer (such as a cancellation) arrives before the continuation exists.
-    private final class ResumeOnce<T: Sendable>: Sendable {
-        private struct State {
-            var continuation: CheckedContinuation<T?, Never>?
-            var answer: T??
-            var finished = false
-            var onFinish: (@Sendable () -> Void)?
-        }
-        private let state = Mutex(State())
-
-        func attach(_ continuation: CheckedContinuation<T?, Never>) {
-            let early = state.withLock { s -> T?? in
-                if let answer = s.answer { s.finished = true; return answer }
-                s.continuation = continuation
-                return nil
-            }
-            if let early { continuation.resume(returning: early) }
-        }
-
-        func onFinish(_ action: @escaping @Sendable () -> Void) {
-            let runNow = state.withLock { s -> Bool in
-                if s.finished { return true }
-                s.onFinish = action
-                return false
-            }
-            if runNow { action() }
-        }
-
-        func resume(_ value: T?) {
-            let ready = state.withLock { s -> (CheckedContinuation<T?, Never>, (@Sendable () -> Void)?)? in
-                guard !s.finished, s.answer == nil else { return nil }
-                guard let continuation = s.continuation else { s.answer = .some(value); return nil }
-                s.finished = true
-                s.continuation = nil
-                defer { s.onFinish = nil }
-                return (continuation, s.onFinish)
-            }
-            guard let (continuation, action) = ready else { return }
-            action?()
-            continuation.resume(returning: value)
-        }
+    private func runStop() async {
+        guard case .ready(let module) = state else { return }
+        set(.stopping(nil))
+        await module.stop()
+        set(.idle)
     }
 }
