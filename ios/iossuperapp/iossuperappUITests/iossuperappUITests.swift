@@ -94,8 +94,8 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
-    private func createFirstPIN(_ app: XCUIApplication, pin: String) {
-        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-reset"]
+    private func createFirstPIN(_ app: XCUIApplication, pin: String, extraArguments: [String] = []) {
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-reset"] + extraArguments
         app.launch()
         app.buttons["Sign in or create account"].tap()
         let entry = app.secureTextFields["pinEntry"]
@@ -115,6 +115,72 @@ final class IOSSuperAppUITests: XCTestCase {
         entry.tap()
         entry.typeText(pin)
         app.buttons["unlockSubmit"].tap()
+    }
+
+    @MainActor
+    func testFixtureStartsAfterUnlockAndItsPrivateDataSurvivesARelaunch() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        let status = app.staticTexts["moduleStatus.dev.fixture"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForLabel(status, "Ready"))
+
+        openFixture(app)
+        let count = app.staticTexts["fixtureCount"]
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertEqual(count.label, "Count: 0")
+        app.buttons["fixtureIncrement"].tap()
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(count, "Count: 2"))
+
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Enter your app PIN"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["moduleStatus.dev.fixture"].exists, "No module before the PIN")
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 2"))
+    }
+
+    @MainActor
+    func testAFailedFixtureStaysOnHomeAndRetryRecoversIt() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-fixture-start", "failOnce"])
+        let status = app.staticTexts["moduleStatus.dev.fixture"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForLabel(status, "Could not start"))
+        XCTAssertFalse(app.buttons["moduleOpen.dev.fixture"].exists)
+
+        app.buttons["moduleRetry.dev.fixture"].tap()
+        XCTAssertTrue(waitForLabel(status, "Ready"))
+        openFixture(app)
+        XCTAssertTrue(app.staticTexts["fixtureCount"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testAHangingFixtureNeverHoldsBackHomeAndTimesOut() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-fixture-start", "hang", "-ui-test-startup-limit", "3"])
+        let status = app.staticTexts["moduleStatus.dev.fixture"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "Starting…", "Home is already showing while the module is still starting")
+        XCTAssertTrue(waitForLabel(status, "Took too long to start", timeout: 15))
+        XCTAssertTrue(app.buttons["moduleRetry.dev.fixture"].exists)
+    }
+
+    @MainActor
+    private func openFixture(_ app: XCUIApplication) {
+        let open = app.buttons["moduleOpen.dev.fixture"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+    }
+
+    @MainActor
+    private func waitForLabel(_ element: XCUIElement, _ label: String, timeout: TimeInterval = 10) -> Bool {
+        let predicate = NSPredicate(format: "label == %@", label)
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
     }
 
     @MainActor

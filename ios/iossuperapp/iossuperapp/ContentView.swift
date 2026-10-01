@@ -1,29 +1,50 @@
 import SwiftUI
+import ModuleHost
 
 struct ContentView: View {
     @State private var pinInput = ""
     @State private var coordinator: RootCoordinator
+    @State private var host: ModuleHost
 
     init() {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-ui-test-pin-flow") {
-            _coordinator = State(initialValue: UITestComposition.makeCoordinator())
+            let composition = UITestComposition.make()
+            _coordinator = State(initialValue: composition.coordinator)
+            _host = State(initialValue: composition.host)
             return
         }
         #endif
+        let rootURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalStore", isDirectory: true)
+        let host = ModuleHost(registry: AppModules.registry(), loggerSubsystem: Bundle.main.bundleIdentifier ?? "iossuperapp")
+        _host = State(initialValue: host)
         _coordinator = State(initialValue: RootCoordinator(
             auth: WorkOSAuthProvider(),
             sessions: KeychainSessionStore(),
             installations: KeychainInstallationStore(),
             bootstrap: HTTPBootstrapClient(),
-            setup: LocalAccountSetupService(
-                rootURL: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalStore", isDirectory: true),
-                credentialStore: KeychainPINCredentialStore()
-            )
+            setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),
+            modules: ModuleHostStartHook(host: host, rootURL: rootURL)
         ))
     }
 
     var body: some View {
+        Group {
+            if case .home = coordinator.state {
+                HomeView(host: host)
+            } else {
+                gate
+            }
+        }
+        .preferredColorScheme(.dark)
+        .task { await coordinator.restore() }
+        .task(id: coordinator.state) {
+            await coordinator.waitOutLockout { try await Task.sleep(for: .seconds($0)) }
+        }
+    }
+
+    /// Everything before Home: sign-in, PIN creation, the PIN gate, and setup errors.
+    private var gate: some View {
         VStack(spacing: 20) {
             switch coordinator.state {
             case .signedOut:
@@ -81,8 +102,7 @@ struct ContentView: View {
             case .startingWorkspace:
                 ProgressView("Opening your workspace…")
             case .home:
-                Text("Home").font(.largeTitle.bold())
-                Text("Workspace ready")
+                EmptyView()
             case .localSetupError:
                 Text("Could not finish local setup").font(.title.bold())
                 Text("Your workspace and PIN were not reset. Please try again.")
@@ -108,11 +128,6 @@ struct ContentView: View {
         }
         .multilineTextAlignment(.center)
         .padding(28)
-        .preferredColorScheme(.dark)
-        .task { await coordinator.restore() }
-        .task(id: coordinator.state) {
-            await coordinator.waitOutLockout { try await Task.sleep(for: .seconds($0)) }
-        }
     }
 }
 
