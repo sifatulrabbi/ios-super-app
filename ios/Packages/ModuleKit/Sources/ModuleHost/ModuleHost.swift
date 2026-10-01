@@ -112,7 +112,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         launch(slot)
     }
 
-    /// Cancels every start in progress, waits for it to exit, and stops every module. Tiles become empty.
+    /// Cancels every start in progress and stops every running module. Tiles become empty.
+    /// Waits at most `startupLimit` for cancelled starts to exit; one that ignores cancellation is abandoned here and still stopped when it finally exits.
     public func stopAll() async {
         let current = Array(slots.values)
         workspace = nil
@@ -124,8 +125,11 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             slot.attempt += 1
             slot.runner?.cancel()
         }
+        let runners = current.compactMap(\.runner)
+        if !runners.isEmpty {
+            await Self.first(of: { for runner in runners { await runner.value } }, orAfter: startupLimit, sleep: sleep)
+        }
         for slot in current {
-            await slot.runner?.value
             if let instance = slot.instance {
                 slot.instance = nil
                 await instance.stop()
@@ -259,26 +263,32 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     /// Whichever comes first: the start finishing, or the limit running out. Neither side waits for the other.
     private nonisolated static func race(_ work: Task<Void, Error>, limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void) async -> Race {
-        await withCheckedContinuation { continuation in
+        await first(of: { .finished(await work.result) }, orAfter: limit, sleep: sleep) ?? .timedOut
+    }
+
+    /// Runs `operation` and returns its value, or nil once `limit` passes, without waiting for the other side to finish.
+    @discardableResult
+    private nonisolated static func first<T: Sendable>(of operation: @escaping @Sendable () async -> T, orAfter limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void) async -> T? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
             let once = ResumeOnce(continuation)
             let timer = Task {
                 do {
                     try await sleep(limit)
-                    once.resume(.timedOut)
+                    once.resume(nil)
                 } catch {}
             }
             Task {
-                let result = await work.result
+                let value = await operation()
                 timer.cancel()
-                once.resume(.finished(result))
+                once.resume(value)
             }
         }
     }
 
-    private final class ResumeOnce: Sendable {
-        private let continuation: Mutex<CheckedContinuation<Race, Never>?>
-        init(_ continuation: CheckedContinuation<Race, Never>) { self.continuation = Mutex(continuation) }
-        func resume(_ value: Race) {
+    private final class ResumeOnce<T: Sendable>: Sendable {
+        private let continuation: Mutex<CheckedContinuation<T?, Never>?>
+        init(_ continuation: CheckedContinuation<T?, Never>) { self.continuation = Mutex(continuation) }
+        func resume(_ value: T?) {
             continuation.withLock { $0.take() }?.resume(returning: value)
         }
     }

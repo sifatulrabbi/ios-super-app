@@ -196,6 +196,24 @@ import ModuleHost
         #expect(host.module(ModuleID("dev.ready")) == nil)
     }
 
+    @Test func stopAllGivesUpOnAModuleThatIgnoresCancellationAndStillStopsItWhenItExits() async throws {
+        let stuck = Gate()
+        let host = try host([.scripted(id: "dev.stuck", name: "Stuck", log: log) { .ignoreCancellationUntil(stuck) }])
+        await host.start(in: FakeWorkspace(enabled: ["dev.stuck"]))
+        await eventually { timer.requested.count == 1 }
+
+        let stopping = Task { await host.stopAll() }
+        await eventually { timer.requested.count == 2 }
+        #expect(timer.requested.last == .seconds(30), "stopAll waits at most the startup limit")
+        timer.fire()
+        await stopping.value
+        #expect(host.tiles.isEmpty)
+        #expect(log.stopped("dev.stuck") == 0)
+
+        stuck.open()
+        await eventually { log.stopped("dev.stuck") == 1 }
+    }
+
     @Test func startingTheSameWorkspaceAgainDoesNotStartModulesTwice() async throws {
         let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
         let workspace = FakeWorkspace(enabled: ["dev.one"])
