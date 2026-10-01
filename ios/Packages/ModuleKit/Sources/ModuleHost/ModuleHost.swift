@@ -470,6 +470,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private var stopEpoch = 0
     /// The in-flight start's work and its timer, so a stop request can cancel both at once.
     private var running: (work: Task<Void, Error>, timer: Task<Void, Error>)?
+    /// Storage preparation (which may run a data migration) for the start in progress, so a stop request can cancel it.
+    private var preparing: Task<URL, Error>?
     private var lastFailure: ModuleFailure?
     private var state: State = .idle
 
@@ -536,6 +538,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         stopEpoch += 1
         running?.work.cancel()
         running?.timer.cancel()
+        preparing?.cancel()
         return enqueue { lane in await lane.runStop() }
     }
 
@@ -564,7 +567,12 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         let descriptor = entry.descriptor
         let root: URL
         do {
-            root = try await workspace.storageRoot(for: descriptor)
+            // A data migration may run here. It has no time limit, but a stop request cancels it between its steps.
+            let migration = entry.storageMigration
+            let preparation = Task { try await workspace.prepareStorage(for: descriptor, migration: migration) }
+            preparing = preparation
+            defer { preparing = nil }
+            root = try await preparation.value
         } catch {
             set(.idle, failure: error as? ModuleFailure ?? ModuleFailure(.storageUnavailable, message: String(describing: type(of: error))))
             return
@@ -637,6 +645,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         switch await work.result {
         case .success:
             set(.ready(module))
+            // Only now may a migration's old copy go: the module has really started on the migrated data.
+            await workspace.storageStarted(for: descriptor)
         case .failure(let error):
             let failure = Self.failure(for: error)
             await close(run)

@@ -4,10 +4,13 @@ import ModuleKit
 /// One compiled-in module: its descriptor plus how to build an instance from the context the shell prepares.
 public struct ModuleEntry: Sendable {
     public let descriptor: ModuleDescriptor
+    /// How to bring older private data up to `descriptor.storageSchemaVersion`. Without it, older data is reported, not migrated.
+    public let storageMigration: ModuleStorageMigration?
     public let make: @Sendable (ModuleContext) -> any ShellModule
 
-    public init(descriptor: ModuleDescriptor, make: @escaping @Sendable (ModuleContext) -> any ShellModule) {
+    public init(descriptor: ModuleDescriptor, storageMigration: ModuleStorageMigration? = nil, make: @escaping @Sendable (ModuleContext) -> any ShellModule) {
         self.descriptor = descriptor
+        self.storageMigration = storageMigration
         self.make = make
     }
 }
@@ -53,6 +56,19 @@ public protocol ModuleWorkspace: Sendable {
     func setEnabled(_ enabled: Bool, for id: ModuleID) async throws
     /// The account's persisted module sessions.
     var sessions: any ModuleSessionStore { get }
+    /// Like `storageRoot(for:)`, but brings older data up to the current schema first, using `migration`.
+    func prepareStorage(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?) async throws -> URL
+    /// Called once the module has started on its storage, so a migration's old copy can finally be removed.
+    func storageStarted(for descriptor: ModuleDescriptor) async
+}
+
+extension ModuleWorkspace {
+    /// Workspaces without migration support just hand out the current root.
+    public func prepareStorage(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?) async throws -> URL {
+        try await storageRoot(for: descriptor)
+    }
+
+    public func storageStarted(for descriptor: ModuleDescriptor) async {}
 }
 
 /// A module session as the shell stores it.
