@@ -321,7 +321,12 @@ final class MemorySessionStore: ModuleSessionStore {
         }
     }
 
+    private let titleWrites = Mutex(0)
+    var titleWriteCount: Int { titleWrites.withLock { $0 } }
+    func storedTitle(for moduleID: ModuleID) -> String? { state.withLock { $0.open[moduleID]?.activityTitle } }
+
     func setActivityTitle(_ title: String?, for sessionID: String) async throws {
+        titleWrites.withLock { $0 += 1 }
         try state.withLock { s in
             if s.failing { throw ScriptError() }
             for (id, record) in s.open where record.id == sessionID {

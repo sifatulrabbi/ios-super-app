@@ -38,7 +38,7 @@ import ModuleHost
         let id = ModuleID("dev.one")
         await host.open(id)
         let first = host.session(for: id)
-        host.openModule = nil
+        host.closeScreen()
 
         await host.open(id)
 
@@ -94,12 +94,105 @@ import ModuleHost
     }
 
     @Test func recentsOnlyListSessionsOfEnabledModules() async throws {
-        let workspace = FakeWorkspace(enabled: ["dev.one", "dev.two"])
-        let (host, _) = try await readyHost(["dev.one", "dev.two"], workspace: workspace)
-        _ = try await workspace.sessionStore.openOrReuse(for: ModuleID("dev.gone"))
-        await host.open(ModuleID("dev.one"))
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        // Seeded before start, so the restore read finds a session of a module that is not enabled.
+        _ = try await workspace.sessionStore.openOrReuse(for: ModuleID("dev.two"))
+        _ = try await workspace.sessionStore.openOrReuse(for: ModuleID("dev.one"))
+
+        let host = try host([.scripted(id: "dev.one", name: "One", log: log), .scripted(id: "dev.two", name: "Two", log: log)])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
 
         #expect(host.recents.map(\.moduleID.rawValue) == ["dev.one"])
+    }
+
+    @Test func activityTitlesReachTheStoreAndRepeatedTitlesAreNotRewritten() async throws {
+        let (host, workspace) = try await readyHost()
+        await host.open(ModuleID("dev.one"))
+        let shell = try #require(log.context("dev.one")).shell
+
+        shell.setActivityTitle("Count: 1")
+        shell.setActivityTitle("Count: 1")
+        await eventually { workspace.sessionStore.storedTitle(for: ModuleID("dev.one")) == "Count: 1" }
+        try await Task.sleep(for: .milliseconds(20))
+
+        #expect(workspace.sessionStore.titleWriteCount == 1)
+    }
+
+    @Test func titlesQueuedBeforeStopAllAreDropped() async throws {
+        let (host, workspace) = try await readyHost()
+        await host.open(ModuleID("dev.one"))
+        let shell = try #require(log.context("dev.one")).shell
+
+        shell.setActivityTitle("late")
+        await host.stopAll()
+        try await Task.sleep(for: .milliseconds(20))
+
+        #expect(workspace.sessionStore.storedTitle(for: ModuleID("dev.one")) == nil)
+    }
+
+    @Test func stopAllClearsRecentsTheOpenScreenAndFullScreen() async throws {
+        let (host, _) = try await readyHost()
+        await host.open(ModuleID("dev.one"))
+        try #require(log.context("dev.one")).shell.requestFullScreen(true)
+        #expect(host.isFullScreen)
+
+        let stopping = Task { await host.stopAll() }
+        timer.fire()
+        await stopping.value
+
+        #expect(host.recents.isEmpty)
+        #expect(host.openModule == nil)
+        #expect(!host.isFullScreen)
+    }
+
+    @Test func aFailedRestoreReadSaysSoAndOpeningStillWorks() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        workspace.sessionStore.setFailing(true)
+        let (host, _) = try await readyHost(workspace: workspace)
+        #expect(host.recents.isEmpty)
+        #expect(host.sessionProblem != nil)
+
+        workspace.sessionStore.setFailing(false)
+        await host.open(ModuleID("dev.one"))
+
+        #expect(host.openModule == ModuleID("dev.one"))
+        #expect(host.sessionProblem == nil, "A later success clears the problem")
+    }
+
+    @Test func aCloseThatCannotBeSavedKeepsTheSessionAndSaysSo() async throws {
+        let (host, workspace) = try await readyHost()
+        await host.open(ModuleID("dev.one"))
+        let session = try #require(host.session(for: ModuleID("dev.one")))
+        workspace.sessionStore.setFailing(true)
+
+        await host.closeSession(session.id)
+
+        #expect(host.recents.map(\.id) == [session.id])
+        #expect(host.sessionProblem != nil)
+    }
+
+    @Test func openingAModuleThatIsNotReadySaysSo() async throws {
+        let attempts = Mutex(0)
+        let host = try host([.scripted(id: "dev.broken", name: "Broken", log: log) { attempts.withLock { $0 += 1; return $0 } < 99 ? .fail : .succeed }])
+        await host.start(in: FakeWorkspace(enabled: ["dev.broken"]))
+        await eventually { if case .failed = host.health(ModuleID("dev.broken")) { true } else { false } }
+
+        await host.open(ModuleID("dev.broken"))
+
+        #expect(host.openModule == nil)
+        #expect(host.sessionProblem == "That module isn't ready yet.")
+    }
+
+    @Test func switchingTheOpenModuleEndsFullScreen() async throws {
+        let (host, _) = try await readyHost(["dev.alpha", "dev.beta"])
+        await host.open(ModuleID("dev.alpha"))
+        try #require(log.context("dev.alpha")).shell.requestFullScreen(true)
+        #expect(host.isFullScreen)
+
+        await host.open(ModuleID("dev.beta"))
+
+        #expect(!host.isFullScreen)
     }
 
     @Test func openingIsIgnoredUnlessTheModuleIsReady() async throws {
@@ -161,7 +254,7 @@ import ModuleHost
         #expect(!host.isFullScreen, "The shell can always take its controls back")
 
         shell.requestFullScreen(true)
-        host.openModule = nil
+        host.closeScreen()
         #expect(!host.isFullScreen)
     }
 
