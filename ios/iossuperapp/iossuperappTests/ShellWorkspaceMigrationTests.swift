@@ -23,15 +23,16 @@ struct ShellWorkspaceMigrationTests {
             DROP TABLE module_state;
             DROP TABLE module_settings;
             DROP TABLE module_sessions;
-            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions');
+            DROP TABLE module_migrations;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations');
             """)
         #expect(try SQL.tables(database) == ["workspace_metadata"])
 
         try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
 
-        #expect(try SQL.tables(database).isSuperset(of: ["workspace_metadata", "module_state", "module_settings", "module_sessions"]))
+        #expect(try SQL.tables(database).isSuperset(of: ["workspace_metadata", "module_state", "module_settings", "module_sessions", "module_migrations"]))
         #expect(try SQL.strings(database, "SELECT workspace_id || ':' || workos_user_id || ':' || created_at_ms FROM workspace_metadata") == ["\(Self.workspaceID):user_server:1800000000000"])
-        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations ORDER BY identifier") == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions"])
+        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations ORDER BY identifier") == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions", "workspace-v4-module-migrations"])
     }
 
     @Test func aWorkspaceFromTheFirstModuleBuildGainsTheSessionsTableWithItsRowsUntouched() async throws {
@@ -40,7 +41,8 @@ struct ShellWorkspaceMigrationTests {
         // What an ISA-17/18/19 build left: v1 and v2, with a saved module choice.
         try SQL.exec(database, """
             DROP TABLE module_sessions;
-            DELETE FROM grdb_migrations WHERE identifier = 'workspace-v3-sessions';
+            DROP TABLE module_migrations;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v3-sessions', 'workspace-v4-module-migrations');
             INSERT INTO module_state (module_id, enabled, updated_at_ms) VALUES ('dev.fixture', 0, 1);
             """)
 
@@ -88,7 +90,8 @@ struct ShellWorkspaceMigrationTests {
             DROP TABLE module_state;
             DROP TABLE module_settings;
             DROP TABLE module_sessions;
-            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions');
+            DROP TABLE module_migrations;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations');
             UPDATE workspace_metadata SET workos_user_id = 'another_user';
             """)
 

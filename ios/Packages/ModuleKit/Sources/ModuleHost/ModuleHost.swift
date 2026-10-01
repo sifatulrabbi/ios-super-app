@@ -9,6 +9,10 @@ public struct ModuleFailure: Error, Hashable, Sendable {
         case startupTimeout = "startup_timeout"
         case startupFailed = "startup_failed"
         case storageUnavailable = "storage_unavailable"
+        /// The module's data is in a form this build can't use (newer, too old, or ambiguous). Nothing was deleted.
+        case storageUnsupported = "storage_unsupported"
+        /// Migrating the module's data failed; its previous data is untouched.
+        case storageMigrationFailed = "storage_migration_failed"
         case stateUnavailable = "state_unavailable"
         case capabilityConflict = "capability_conflict"
         case settingsUnavailable = "settings_unavailable"
