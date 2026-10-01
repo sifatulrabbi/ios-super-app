@@ -122,10 +122,9 @@ final class IOSSuperAppUITests: XCTestCase {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        // A shell-owned setting, changed in the central Settings screen, changes how much Add adds and survives a relaunch.
+        setFixtureCountByTen(app)
         openFixture(app)
-
-        // A shell-owned setting changes how much Add adds, and survives a relaunch.
-        app.buttons["fixtureToggleStep"].tap()
         let add = app.buttons["fixtureIncrement"]
         XCTAssertTrue(waitForLabel(add, "Add 10"))
         add.tap()
@@ -201,6 +200,72 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertEqual(status.label, "Starting…", "Home is already showing while the module is still starting")
         XCTAssertTrue(waitForLabel(status, "Took too long to start", timeout: 15))
         XCTAssertTrue(app.buttons["moduleRetry.dev.fixture"].exists)
+    }
+
+    @MainActor
+    func testSettingsDisablesAndReenablesTheFixtureWithoutLosingItsData() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"))
+        app.buttons["shellHome"].tap()
+
+        app.buttons["shellSettings"].tap()
+        let toggle = app.switches["moduleEnabled.dev.fixture"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.switches.firstMatch.tap()
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["moduleStatus.dev.fixture"].waitForExistence(timeout: 2), "A disabled module leaves Home")
+
+        app.buttons["shellSettings"].tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.switches.firstMatch.tap()
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"), "Disabling kept the module's data")
+    }
+
+    @MainActor
+    func testTheShellBarStaysOnAModulesScreenAndHomeLeavesIt() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        XCTAssertTrue(app.buttons["shellSettings"].exists, "Settings is a fixed item on Home")
+        XCTAssertTrue(app.buttons["shellNotifications"].exists, "Notifications is a fixed item on Home")
+
+        openFixture(app)
+        XCTAssertTrue(app.staticTexts["fixtureCount"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["shellHome"].isHittable)
+        XCTAssertTrue(app.buttons["shellRecents"].isHittable)
+
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(app.staticTexts["Recents"].waitForExistence(timeout: 5))
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["fixtureCount"].exists, "Home leaves the module")
+    }
+
+    @MainActor
+    private func setFixtureCountByTen(_ app: XCUIApplication) {
+        app.buttons["shellSettings"].tap()
+        let link = app.buttons["moduleSettings.dev.fixture"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        let toggle = app.switches["fixtureCountByTen"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.switches.firstMatch.tap()
+        XCTAssertTrue(waitForValue(toggle, "1"))
+        app.buttons["shellHome"].tap()
+    }
+
+    @MainActor
+    private func waitForValue(_ element: XCUIElement, _ value: String, timeout: TimeInterval = 5) -> Bool {
+        let predicate = NSPredicate(format: "value == %@", value)
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
     }
 
     @MainActor

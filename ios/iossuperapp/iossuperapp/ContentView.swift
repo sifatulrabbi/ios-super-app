@@ -31,7 +31,7 @@ struct ContentView: View {
     var body: some View {
         Group {
             if case .home = coordinator.state {
-                HomeView(host: host)
+                ShellView(host: host)
             } else {
                 gate
             }
