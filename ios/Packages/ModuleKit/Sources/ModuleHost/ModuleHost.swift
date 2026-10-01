@@ -43,6 +43,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 /// Every module starts in its own task with its own result, so one failure or slow start never holds back another module or Home.
 /// A start that outlives `startupLimit` is cancelled and the module stopped. Each startup attempt builds a fresh instance,
 /// and Retry is accepted only once the previous attempt's work has exited, so two copies of a module never run at once.
+/// A start abandoned by `stopAll` is remembered, and the next start of that module waits for it to exit before building anything.
 @MainActor @Observable public final class ModuleHost {
     private final class Slot {
         let entry: ModuleEntry
@@ -54,9 +55,17 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         init(entry: ModuleEntry) { self.entry = entry }
     }
 
-    private enum Outcome {
-        case ready(any ShellModule)
-        case failed(ModuleFailure)
+    private struct Outcome {
+        enum Result {
+            case ready(any ShellModule)
+            case failed(ModuleFailure)
+        }
+        let result: Result
+        /// Whether the abandoned work this attempt waited for has exited.
+        var priorExited = true
+
+        static func ready(_ module: any ShellModule) -> Outcome { Outcome(result: .ready(module)) }
+        static func failed(_ failure: ModuleFailure, priorExited: Bool = true) -> Outcome { Outcome(result: .failed(failure), priorExited: priorExited) }
     }
 
     private let registry: ModuleRegistry
@@ -66,6 +75,13 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private var workspace: (any ModuleWorkspace)?
     private var slots: [ModuleID: Slot] = [:]
     private var order: [ModuleID] = []
+    /// Host-wide and ever-increasing, so a result from before `stopAll` can never match a later slot's attempt.
+    private var lastAttempt = 0
+    /// Bumped by `start` and `stopAll`; a load whose generation is no longer current starts nothing.
+    private var generation = 0
+    private var isLoading = false
+    /// Startup work `stopAll` gave up waiting for. A new start of the same module waits for these first.
+    private var lingering: [ModuleID: [Task<Void, Never>]] = [:]
 
     /// Enabled modules in Home order. Empty until a workspace starts.
     public private(set) var tiles: [ModuleTile] = []
@@ -92,12 +108,13 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             await stopAll()
         }
         self.workspace = workspace
+        generation += 1
         await load()
     }
 
-    /// Tries again after `loadFailure`.
+    /// Tries again after `loadFailure`. Ignored while a load is already running.
     public func reload() async {
-        guard workspace != nil, loadFailure != nil else { return }
+        guard workspace != nil, loadFailure != nil, !isLoading else { return }
         await load()
     }
 
@@ -121,13 +138,17 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         order = []
         tiles = []
         loadFailure = nil
+        generation += 1
         for slot in current {
-            slot.attempt += 1
-            slot.runner?.cancel()
+            slot.attempt = nextAttempt()
+            if let runner = slot.runner {
+                runner.cancel()
+                lingering[slot.entry.descriptor.id, default: []].append(runner)
+            }
         }
         let runners = current.compactMap(\.runner)
         if !runners.isEmpty {
-            await Self.first(of: { for runner in runners { await runner.value } }, orAfter: startupLimit, sleep: sleep)
+            await Self.first(of: { () async -> Void in for runner in runners { await runner.value } }, orAfter: startupLimit, sleep: sleep)
         }
         for slot in current {
             if let instance = slot.instance {
@@ -139,15 +160,18 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     private func load() async {
         guard let workspace else { return }
+        let loadGeneration = generation
+        isLoading = true
+        defer { if loadGeneration == generation { isLoading = false } }
         let enabled: Set<ModuleID>
         do {
             enabled = try await workspace.enabledModules(among: registry.descriptors)
         } catch {
-            guard self.workspace?.account == workspace.account else { return }
+            guard loadGeneration == generation else { return }
             loadFailure = ModuleFailure(.stateUnavailable, message: String(describing: type(of: error)))
             return
         }
-        guard self.workspace?.account == workspace.account else { return }
+        guard loadGeneration == generation else { return }
         loadFailure = nil
         let entries = registry.entries.filter { enabled.contains($0.descriptor.id) }
         order = entries.map(\.descriptor.id)
@@ -157,9 +181,10 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     private func launch(_ slot: Slot) {
         guard let workspace else { return }
-        slot.attempt += 1
+        slot.attempt = nextAttempt()
         let attempt = slot.attempt
         let id = slot.entry.descriptor.id
+        let prior = lingering[id] ?? []
         set(slot, .starting)
         let entry = slot.entry
         let limit = startupLimit
@@ -169,8 +194,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             await self?.markStopping(id, attempt: attempt, failure)
         }
         slot.runner = Task { [weak self] in
-            let outcome = await Self.run(entry, in: workspace, limit: limit, sleep: sleep, loggerSubsystem: subsystem, onStopping: onStopping)
-            await self?.finish(id, attempt: attempt, outcome)
+            let outcome = await Self.run(entry, in: workspace, after: prior, limit: limit, sleep: sleep, loggerSubsystem: subsystem, onStopping: onStopping)
+            await self?.finish(id, attempt: attempt, outcome, prior: prior)
         }
     }
 
@@ -179,14 +204,23 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         set(slot, .stopping(failure))
     }
 
-    private func finish(_ id: ModuleID, attempt: Int, _ outcome: Outcome) async {
+    private func nextAttempt() -> Int {
+        lastAttempt += 1
+        return lastAttempt
+    }
+
+    private func finish(_ id: ModuleID, attempt: Int, _ outcome: Outcome, prior: [Task<Void, Never>]) async {
+        if outcome.priorExited, !prior.isEmpty {
+            lingering[id]?.removeAll { prior.contains($0) }
+            if lingering[id]?.isEmpty == true { lingering[id] = nil }
+        }
         guard let slot = slots[id], slot.attempt == attempt else {
             // The attempt was abandoned by stopAll or replaced; a module that started anyway must not keep running.
-            if case .ready(let instance) = outcome { await instance.stop() }
+            if case .ready(let instance) = outcome.result { await instance.stop() }
             return
         }
         slot.runner = nil
-        switch outcome {
+        switch outcome.result {
         case .ready(let instance):
             slot.instance = instance
             set(slot, .ready)
@@ -204,12 +238,20 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     @concurrent private static func run(
         _ entry: ModuleEntry,
         in workspace: any ModuleWorkspace,
+        after prior: [Task<Void, Never>],
         limit: Duration,
         sleep: @escaping @Sendable (Duration) async throws -> Void,
         loggerSubsystem: String,
         onStopping: @escaping @Sendable (ModuleFailure) async -> Void
     ) async -> Outcome {
         let descriptor = entry.descriptor
+        if !prior.isEmpty {
+            // Never build a second instance beside an earlier start that is still running. Waiting counts toward the startup limit.
+            let exited: Void? = await first(of: { () async -> Void in for task in prior { await task.value } }, orAfter: limit, sleep: sleep)
+            if exited == nil {
+                return .failed(ModuleFailure(.startupTimeout, message: "An earlier start of this module is still stopping"), priorExited: false)
+            }
+        }
         let root: URL
         do {
             root = try await workspace.storageRoot(for: descriptor)
