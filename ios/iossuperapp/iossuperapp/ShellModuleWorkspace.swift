@@ -125,7 +125,7 @@ nonisolated struct ShellModuleSessionStore: ModuleSessionStore {
 
     func openOrReuse(for moduleID: ModuleID) async throws -> ModuleSessionRecord {
         let now = nowMilliseconds()
-        let newID = try makeSessionID()
+        let makeSessionID = makeSessionID
         return try await open().write { db in
             if let row = try Row.fetchOne(db, sql: "SELECT session_id, module_id, activity_title, last_active_at_ms FROM module_sessions WHERE module_id = ? AND state = 'open'", arguments: [moduleID.rawValue]) {
                 var existing = Self.record(row)
@@ -133,6 +133,8 @@ nonisolated struct ShellModuleSessionStore: ModuleSessionStore {
                 existing.lastActiveAtMilliseconds = now
                 return existing
             }
+            // Only a new session needs an ID, so reusing one never depends on the ID generator.
+            let newID = try makeSessionID()
             try db.execute(sql: "INSERT INTO module_sessions (session_id, module_id, created_at_ms, last_active_at_ms, state) VALUES (?, ?, ?, ?, 'open')", arguments: [newID, moduleID.rawValue, now, now])
             return ModuleSessionRecord(id: newID, moduleID: moduleID, activityTitle: nil, lastActiveAtMilliseconds: now)
         }

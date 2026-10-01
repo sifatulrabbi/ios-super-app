@@ -33,6 +33,7 @@ struct ShellModuleSessionStoreTests {
 
         #expect(first.id == "01J0000000000000000000000A")
         #expect(again.id == first.id)
+        #expect(try await store.openOrReuse(for: ModuleID("dev.other")).id == "01J0000000000000000000000B", "Reusing a session used no new ID")
         #expect(again.lastActiveAtMilliseconds > first.lastActiveAtMilliseconds)
         #expect(try await store.openSessions().map(\.id) == [first.id])
     }
@@ -62,6 +63,42 @@ struct ShellModuleSessionStoreTests {
 
         let reopened = ShellModuleWorkspace(rootURL: root, accountID: "user_server", workspaceID: Self.workspaceID)
         #expect(try await reopened.sessions.openSessions().first?.activityTitle == "Count: 3")
+    }
+
+    @Test func reusingASessionWorksEvenIfNewIDsCannotBeMade() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await readyWorkspace(root: root).sessions.openOrReuse(for: fixture)
+        struct NoRandom: Error {}
+        let broken = ShellModuleWorkspace(rootURL: root, accountID: "user_server", workspaceID: Self.workspaceID, makeSessionID: { throw NoRandom() })
+
+        #expect(try await broken.sessions.openOrReuse(for: fixture).id == "01J0000000000000000000000A")
+        await #expect(throws: NoRandom.self) { try await broken.sessions.openOrReuse(for: ModuleID("dev.new")) }
+    }
+
+    @Test func closingAnUnknownSessionAndTitlingAClosedOneChangeNothing() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await readyWorkspace(root: root).sessions
+        let session = try await store.openOrReuse(for: fixture)
+        try await store.close(session.id)
+
+        try await store.close("no-such-session")
+        try await store.setActivityTitle("late", for: session.id)
+
+        let database = root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite")
+        #expect(try SQL.strings(database, "SELECT COALESCE(activity_title, '-') FROM module_sessions") == ["-"], "A title that arrives after close is dropped")
+    }
+
+    @Test func realSessionIDsAreCanonicalULIDs() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await readyWorkspace(root: root)
+        let real = ShellModuleWorkspace(rootURL: root, accountID: "user_server", workspaceID: Self.workspaceID)
+
+        let id = try await real.sessions.openOrReuse(for: ModuleID("dev.real")).id
+
+        #expect(ULID.isCanonical(id))
     }
 
     @Test func theDatabaseRefusesASecondOpenSessionForOneModule() async throws {

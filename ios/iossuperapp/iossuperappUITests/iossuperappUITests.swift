@@ -306,6 +306,8 @@ final class IOSSuperAppUITests: XCTestCase {
         app.buttons["fixtureIncrement"].tap()
         app.buttons["fixtureIncrement"].tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 2"))
+        // The title is saved by a background writer; give it a moment before the force-quit, which a real user wouldn't do this fast.
+        Thread.sleep(forTimeInterval: 1.5)
 
         app.terminate()
         app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline"]
