@@ -118,6 +118,39 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testFixtureUsesShellSettingsTheCapabilityBusBadgesAndReturnHome() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+
+        // A shell-owned setting changes how much Add adds, and survives a relaunch.
+        app.buttons["fixtureToggleStep"].tap()
+        let add = app.buttons["fixtureIncrement"]
+        XCTAssertTrue(waitForLabel(add, "Add 10"))
+        add.tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 10"))
+
+        // The fixture calls its own fixture.echo capability through the shell's bus.
+        app.buttons["fixturePing"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureReply"], "Fixture heard: ping 10"))
+
+        // The badge shows on the Home tile, and the module's Back to Home closes its screen.
+        app.buttons["fixtureBadge"].tap()
+        app.buttons["fixtureHome"].tap()
+        XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleBadge.dev.fixture"], "10 new"))
+
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline"]
+        app.launch()
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.buttons["fixtureIncrement"], "Add 10"), "The setting is kept in shell.sqlite across a relaunch")
+    }
+
+    @MainActor
     func testFixtureStartsAfterUnlockAndItsPrivateDataSurvivesARelaunch() throws {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
