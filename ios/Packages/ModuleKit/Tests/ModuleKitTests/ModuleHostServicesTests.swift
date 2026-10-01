@@ -49,8 +49,12 @@ import ModuleKit
         await host.start(in: FakeWorkspace(enabled: ["dev.slow"]))
         await eventually { timer.limitRequests == 1 }
         await eventually { log.context("dev.slow") != nil }
-        try await Task.sleep(for: .milliseconds(10))
-        #expect(try await echo(through: log.context("dev.slow")) == "dev.slow: hi", "Registered while still starting")
+        // Registered while still starting.
+        let registered = Mutex(false)
+        for _ in 0..<2_000 where !registered.withLock({ $0 }) {
+            if (try? await echo(through: log.context("dev.slow"))) == "dev.slow: hi" { registered.withLock { $0 = true } } else { try await Task.sleep(for: .milliseconds(1)) }
+        }
+        #expect(registered.withLock { $0 })
 
         timer.fire()
         await eventually { host.health(id) == .failed(ModuleFailure(.startupTimeout)) }
@@ -78,6 +82,38 @@ import ModuleKit
 
         await #expect(throws: CapabilityError.unavailable(Echo.id)) { try await echo(through: context) }
         await #expect(throws: CapabilityError.registrationClosed) { try await context?.capabilities.register(Echo.self) { $0 } }
+    }
+
+    /// The run closes before stop() is called, so its capabilities are already gone while a slow stop() runs.
+    @Test func capabilitiesAreGoneBeforeStopIsCalled() async throws {
+        let stopHeld = Gate()
+        let host = try host([.scripted(id: "dev.provider", name: "Provider", log: log, stopGate: stopHeld) { .registerEcho }])
+        await host.start(in: FakeWorkspace(enabled: ["dev.provider"]))
+        await eventually { host.health(ModuleID("dev.provider")) == .ready }
+        let context = log.context("dev.provider")
+
+        let stopping = Task { await host.stopAll() }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(log.stopped("dev.provider") == 0, "stop() is still held")
+        await #expect(throws: CapabilityError.unavailable(Echo.id)) { try await echo(through: context) }
+
+        stopHeld.open()
+        timer.fire()
+        await stopping.value
+    }
+
+    @Test func aBadgeIsClearedWhenItsRunEnds() async throws {
+        let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        try #require(log.context("dev.one")).shell.setBadge(3)
+        #expect(host.tiles.first?.badge == 3)
+
+        await host.stopAll()
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        #expect(host.tiles.first?.badge == nil)
     }
 
     @Test func aModuleSetsItsBadgeAndZeroClearsIt() async throws {

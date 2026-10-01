@@ -48,10 +48,11 @@ public final class ModuleSettings: Sendable {
         return try Self.decode(definition, from: stored)
     }
 
-    /// Saves a new value and tells every `changes` subscriber. Refuses to replace settings saved in another format version.
+    /// Saves a new value and tells every `changes` subscriber. Refuses to replace saved settings it cannot read, whether
+    /// they use another format version or fail to decode, so nothing that a later migration could recover is lost.
     public func set<D: ModuleSettingsDefinition>(_ value: D.Value, for definition: D.Type) async throws {
-        if let existing = try await storage.load(), existing.schemaVersion != D.schemaVersion {
-            throw ModuleSettingsError.schemaMismatch(stored: existing.schemaVersion, expected: D.schemaVersion)
+        if let existing = try await storage.load() {
+            _ = try Self.decode(definition, from: existing)
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

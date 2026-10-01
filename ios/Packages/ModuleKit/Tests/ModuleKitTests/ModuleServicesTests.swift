@@ -54,9 +54,14 @@ struct ModuleSettingsTests {
         #expect(storage.current == old)
     }
 
-    @Test func undecodableSettingsFailClearly() async throws {
-        let settings = ModuleSettings(storage: MemorySettingsStorage(StoredModuleSettings(schemaVersion: 1, payload: Data("nope".utf8))))
+    @Test func undecodableSettingsFailClearlyAndAreNotOverwritten() async throws {
+        let garbled = StoredModuleSettings(schemaVersion: 1, payload: Data("nope".utf8))
+        let storage = MemorySettingsStorage(garbled)
+        let settings = ModuleSettings(storage: storage)
+
         await #expect(throws: ModuleSettingsError.unreadable) { try await settings.value(StepSettings.self) }
+        await #expect(throws: ModuleSettingsError.unreadable) { try await settings.set(.init(step: 2), for: StepSettings.self) }
+        #expect(storage.current == garbled)
     }
 }
 

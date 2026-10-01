@@ -22,7 +22,7 @@ public enum CapabilityError: Error, Equatable {
     case conflict(CapabilityID)
     /// No running module provides this capability right now.
     case unavailable(CapabilityID)
-    /// The registering module's startup attempt is over, so it can no longer register.
+    /// The registering instance's run is over (it failed, timed out, or was stopped), so it can no longer register.
     case registrationClosed
     /// Provider and caller disagree on the contract's types.
     case contractMismatch(CapabilityID)

@@ -450,7 +450,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         badge = nil
     }
 
-    /// Names a failed start by its cause. Only the error's type reaches the message, never its contents, which may hold module data.
+    /// Names a failed start by its cause. A module's own error contributes only its type to the message, never its contents,
+    /// which may hold module data; shell errors (settings versions, capability IDs) are named in full.
     private static func failure(for error: any Error) -> ModuleFailure {
         switch error {
         case CapabilityError.conflict(let id): return ModuleFailure(.capabilityConflict, message: "Another module already provides \(id)")
