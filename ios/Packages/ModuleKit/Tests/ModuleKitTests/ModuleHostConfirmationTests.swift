@@ -37,8 +37,17 @@ import ModuleHost
         gate.open()
     }
 
-    @Test func nothingIsConfirmedWithoutAWorkspace() async throws {
+    @Test func nothingIsConfirmedAfterTheWorkspaceStopped() async throws {
+        let workspace = ConfirmingWorkspace()
         let host = ModuleHost(registry: try ModuleRegistry([.scripted(id: "dev.one", name: "One", log: log)]), sleep: timer.sleep)
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        let stopping = Task { await host.stopAll() }
+        timer.fire()
+        await stopping.value
+
         await host.confirmRunningModules()
+
+        #expect(workspace.confirmedIDs.isEmpty)
     }
 }
