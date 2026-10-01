@@ -43,7 +43,9 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 /// Every module starts in its own task with its own result, so one failure or slow start never holds back another module or Home.
 /// A start that outlives `startupLimit` is cancelled and the module stopped. Each startup attempt builds a fresh instance,
 /// and Retry is accepted only once the previous attempt's work has exited, so two copies of a module never run at once.
-/// A start abandoned by `stopAll` is remembered, and the next start of that module waits for it to exit before building anything.
+/// Work `stopAll` leaves behind (a start it gave up waiting for, or a ready module's `stop()`) is remembered, and the next start
+/// of that module waits for it to finish before building anything. This holds across accounts too, since a module's code may hold
+/// process-wide resources whatever account it ran for.
 @MainActor @Observable public final class ModuleHost {
     private final class Slot {
         let entry: ModuleEntry
@@ -55,17 +57,9 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         init(entry: ModuleEntry) { self.entry = entry }
     }
 
-    private struct Outcome {
-        enum Result {
-            case ready(any ShellModule)
-            case failed(ModuleFailure)
-        }
-        let result: Result
-        /// Whether the abandoned work this attempt waited for has exited.
-        var priorExited = true
-
-        static func ready(_ module: any ShellModule) -> Outcome { Outcome(result: .ready(module)) }
-        static func failed(_ failure: ModuleFailure, priorExited: Bool = true) -> Outcome { Outcome(result: .failed(failure), priorExited: priorExited) }
+    private enum Outcome {
+        case ready(any ShellModule)
+        case failed(ModuleFailure)
     }
 
     private let registry: ModuleRegistry
@@ -80,8 +74,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// Bumped by `start` and `stopAll`; a load whose generation is no longer current starts nothing.
     private var generation = 0
     private var isLoading = false
-    /// Startup work `stopAll` gave up waiting for. A new start of the same module waits for these first.
-    private var lingering: [ModuleID: [Task<Void, Never>]] = [:]
+    /// Work `stopAll` left running for each module, removed as each piece finishes. A new start of that module waits for these first.
+    private var lingering: [ModuleID: [UUID: Task<Void, Never>]] = [:]
 
     /// Enabled modules in Home order. Empty until a workspace starts.
     public private(set) var tiles: [ModuleTile] = []
@@ -139,23 +133,40 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         tiles = []
         loadFailure = nil
         generation += 1
+        var leftovers: [Task<Void, Never>] = []
         for slot in current {
+            let id = slot.entry.descriptor.id
             slot.attempt = nextAttempt()
             if let runner = slot.runner {
                 runner.cancel()
-                lingering[slot.entry.descriptor.id, default: []].append(runner)
+                leftovers.append(remember(runner, for: id))
             }
-        }
-        let runners = current.compactMap(\.runner)
-        if !runners.isEmpty {
-            await Self.first(of: { () async -> Void in for runner in runners { await runner.value } }, orAfter: startupLimit, sleep: sleep)
-        }
-        for slot in current {
             if let instance = slot.instance {
+                // Tracked like a runner, so a start that arrives while this stop is still running waits for it.
                 slot.instance = nil
-                await instance.stop()
+                leftovers.append(remember(Task { await instance.stop() }, for: id))
             }
         }
+        if !leftovers.isEmpty {
+            let waits = leftovers
+            await Self.first(of: { () async -> Void in for task in waits { await task.value } }, orAfter: startupLimit, sleep: sleep)
+        }
+    }
+
+    /// Records `task` as leftover work for `id` until it finishes.
+    private func remember(_ task: Task<Void, Never>, for id: ModuleID) -> Task<Void, Never> {
+        let token = UUID()
+        lingering[id, default: [:]][token] = task
+        Task { [weak self] in
+            await task.value
+            self?.forget(token, for: id)
+        }
+        return task
+    }
+
+    private func forget(_ token: UUID, for id: ModuleID) {
+        lingering[id]?[token] = nil
+        if lingering[id]?.isEmpty == true { lingering[id] = nil }
     }
 
     private func load() async {
@@ -184,7 +195,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         slot.attempt = nextAttempt()
         let attempt = slot.attempt
         let id = slot.entry.descriptor.id
-        let prior = lingering[id] ?? []
+        let prior = Array(lingering[id]?.values ?? [:].values)
         set(slot, .starting)
         let entry = slot.entry
         let limit = startupLimit
@@ -195,7 +206,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         }
         slot.runner = Task { [weak self] in
             let outcome = await Self.run(entry, in: workspace, after: prior, limit: limit, sleep: sleep, loggerSubsystem: subsystem, onStopping: onStopping)
-            await self?.finish(id, attempt: attempt, outcome, prior: prior)
+            await self?.finish(id, attempt: attempt, outcome)
         }
     }
 
@@ -209,18 +220,14 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         return lastAttempt
     }
 
-    private func finish(_ id: ModuleID, attempt: Int, _ outcome: Outcome, prior: [Task<Void, Never>]) async {
-        if outcome.priorExited, !prior.isEmpty {
-            lingering[id]?.removeAll { prior.contains($0) }
-            if lingering[id]?.isEmpty == true { lingering[id] = nil }
-        }
+    private func finish(_ id: ModuleID, attempt: Int, _ outcome: Outcome) async {
         guard let slot = slots[id], slot.attempt == attempt else {
             // The attempt was abandoned by stopAll or replaced; a module that started anyway must not keep running.
-            if case .ready(let instance) = outcome.result { await instance.stop() }
+            if case .ready(let instance) = outcome { await instance.stop() }
             return
         }
         slot.runner = nil
-        switch outcome.result {
+        switch outcome {
         case .ready(let instance):
             slot.instance = instance
             set(slot, .ready)
@@ -249,7 +256,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             // Never build a second instance beside an earlier start that is still running. Waiting counts toward the startup limit.
             let exited: Void? = await first(of: { () async -> Void in for task in prior { await task.value } }, orAfter: limit, sleep: sleep)
             if exited == nil {
-                return .failed(ModuleFailure(.startupTimeout, message: "An earlier start of this module is still stopping"), priorExited: false)
+                return .failed(ModuleFailure(.startupTimeout, message: "An earlier run of this module is still stopping"))
             }
         }
         let root: URL
@@ -308,30 +315,70 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         await first(of: { .finished(await work.result) }, orAfter: limit, sleep: sleep) ?? .timedOut
     }
 
-    /// Runs `operation` and returns its value, or nil once `limit` passes, without waiting for the other side to finish.
+    /// Runs `operation` and returns its value, or nil once `limit` passes or the caller is cancelled, without waiting for the other side to finish.
     @discardableResult
     private nonisolated static func first<T: Sendable>(of operation: @escaping @Sendable () async -> T, orAfter limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void) async -> T? {
-        await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
-            let once = ResumeOnce(continuation)
-            let timer = Task {
-                do {
-                    try await sleep(limit)
-                    once.resume(nil)
-                } catch {}
+        let once = ResumeOnce<T>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+                once.attach(continuation)
+                let timer = Task {
+                    do {
+                        try await sleep(limit)
+                        once.resume(nil)
+                    } catch {}
+                }
+                once.onFinish { timer.cancel() }
+                Task {
+                    let value = await operation()
+                    once.resume(value)
+                }
             }
-            Task {
-                let value = await operation()
-                timer.cancel()
-                once.resume(value)
-            }
+        } onCancel: {
+            once.resume(nil)
         }
     }
 
+    /// Resumes a continuation exactly once, even when the first answer (such as a cancellation) arrives before the continuation exists.
     private final class ResumeOnce<T: Sendable>: Sendable {
-        private let continuation: Mutex<CheckedContinuation<T?, Never>?>
-        init(_ continuation: CheckedContinuation<T?, Never>) { self.continuation = Mutex(continuation) }
+        private struct State {
+            var continuation: CheckedContinuation<T?, Never>?
+            var answer: T??
+            var finished = false
+            var onFinish: (@Sendable () -> Void)?
+        }
+        private let state = Mutex(State())
+
+        func attach(_ continuation: CheckedContinuation<T?, Never>) {
+            let early = state.withLock { s -> T?? in
+                if let answer = s.answer { s.finished = true; return answer }
+                s.continuation = continuation
+                return nil
+            }
+            if let early { continuation.resume(returning: early) }
+        }
+
+        func onFinish(_ action: @escaping @Sendable () -> Void) {
+            let runNow = state.withLock { s -> Bool in
+                if s.finished { return true }
+                s.onFinish = action
+                return false
+            }
+            if runNow { action() }
+        }
+
         func resume(_ value: T?) {
-            continuation.withLock { $0.take() }?.resume(returning: value)
+            let ready = state.withLock { s -> (CheckedContinuation<T?, Never>, (@Sendable () -> Void)?)? in
+                guard !s.finished, s.answer == nil else { return nil }
+                guard let continuation = s.continuation else { s.answer = .some(value); return nil }
+                s.finished = true
+                s.continuation = nil
+                defer { s.onFinish = nil }
+                return (continuation, s.onFinish)
+            }
+            guard let (continuation, action) = ready else { return }
+            action?()
+            continuation.resume(returning: value)
         }
     }
 }

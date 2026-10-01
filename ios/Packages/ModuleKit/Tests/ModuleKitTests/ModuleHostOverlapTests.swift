@@ -79,6 +79,55 @@ import ModuleHost
         timer.fire()
         await eventually { host.health(id) == .failed(ModuleFailure(.startupTimeout)) }
         #expect(log.made("dev.stuck") == 1)
+
+        stuck.open()
+        await eventually { log.stopped("dev.stuck") == 1 }
+        host.retry(id)
+        await eventually { log.made("dev.stuck") == 2 }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(liveInstances("dev.stuck") == 1)
+    }
+
+    /// Found in the second review of PR #13: a ready module was stopped only after stopAll's wait, so a start during that wait built a second copy.
+    @Test func aStartDuringStopAllsWaitWaitsForTheReadyModuleToStop() async throws {
+        let stuck = Gate()
+        let host = ModuleHost(registry: try ModuleRegistry([
+            .scripted(id: "dev.ready", name: "Ready", log: log),
+            .scripted(id: "dev.stuck", name: "Stuck", log: log) { .ignoreCancellationUntil(stuck) },
+        ]), sleep: timer.sleep)
+        let workspace = FakeWorkspace(enabled: ["dev.ready", "dev.stuck"])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.ready")) == .ready }
+
+        let stopping = Task { await host.stopAll() }
+        await eventually { log.stopped("dev.ready") == 1 }
+        await host.start(in: workspace)
+
+        await eventually { host.health(ModuleID("dev.ready")) == .ready }
+        #expect(liveInstances("dev.ready") == 1)
+        timer.fire()
+        stuck.open()
+        await stopping.value
+    }
+
+    @Test func stopAllDoesNotWaitOutTheLimitForAStartStillWaitingOnEarlierWork() async throws {
+        let stuck = Gate()
+        let host = ModuleHost(registry: try ModuleRegistry([.scripted(id: "dev.stuck", name: "Stuck", log: log) { .ignoreCancellationUntil(stuck) }]), sleep: timer.sleep)
+        let workspace = FakeWorkspace(enabled: ["dev.stuck"])
+        await host.start(in: workspace)
+        await eventually { timer.requested.count == 1 }
+        let firstStop = Task { await host.stopAll() }
+        await eventually { timer.requested.count == 2 }
+        timer.fire()
+        await firstStop.value
+
+        await host.start(in: workspace)
+        await eventually { timer.requested.count == 3 }
+        let done = Mutex(false)
+        let secondStop = Task { await host.stopAll(); done.withLock { $0 = true } }
+
+        await eventually { done.withLock { $0 } }
+        await secondStop.value
         stuck.open()
     }
 
