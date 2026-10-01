@@ -63,6 +63,24 @@ struct ShellWorkspaceMigrationTests {
         #expect(try SQL.tables(database) == ["unrelated"])
     }
 
+    /// Found in the PR #13 review: the migration used to run before the account check, changing a file it was about to call damaged.
+    @Test func aShellDatabaseForAnotherAccountIsRejectedWithoutBeingMigrated() async throws {
+        let (service, root, database) = try await readyWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try SQL.exec(database, """
+            DROP TABLE module_state;
+            DROP TABLE module_settings;
+            DELETE FROM grdb_migrations WHERE identifier = 'workspace-v2-modules';
+            UPDATE workspace_metadata SET workos_user_id = 'another_user';
+            """)
+
+        await #expect(throws: LocalSetupError.damagedWorkspace) {
+            try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+        #expect(try SQL.tables(database) == ["workspace_metadata"])
+        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations") == ["workspace-v1"])
+    }
+
     @Test func firstSetupFinishesAShellDatabaseACrashLeftEmpty() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa17-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

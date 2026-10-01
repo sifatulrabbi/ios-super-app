@@ -297,13 +297,22 @@ actor LocalAccountSetupService: LocalSetupServicing {
         }
         let queue = try DatabaseQueue(path: databaseURL.path)
         let migrator = Self.workspaceMigrator(for: account)
-        // Outside first setup the database must already carry the workspace schema. Migrating one that doesn't would make a foreign or emptied file look like a fresh workspace.
-        // First setup may meet a file a crash left empty, and finishing its migration there is safe because nothing else has used it yet.
-        if !allowCreation, !(try queue.read { try migrator.appliedIdentifiers($0) }).contains("workspace-v1") {
-            throw LocalSetupError.damagedWorkspace
+        if !allowCreation {
+            // Outside first setup the database must already be this account's workspace before anything writes to it.
+            // Migrating a foreign or emptied file would make it look like a fresh workspace, or change a file about to be reported as damaged.
+            guard try queue.read({ try migrator.appliedIdentifiers($0) }).contains("workspace-v1"),
+                  try Self.hasMetadata(of: account, in: queue) else {
+                throw LocalSetupError.damagedWorkspace
+            }
         }
+        // First setup may meet a file a crash left empty, and finishing its migration there is safe because nothing else has used it yet.
         try migrator.migrate(queue)
-        let valid = try queue.read { db in
+        guard try Self.hasMetadata(of: account, in: queue) else { throw LocalSetupError.damagedWorkspace }
+        try protectExistingFiles(in: directory)
+    }
+
+    private static func hasMetadata(of account: AccountRow, in queue: DatabaseQueue) throws -> Bool {
+        try queue.read { db in
             let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM workspace_metadata")
             guard count == 1, let row = try Row.fetchOne(db, sql: "SELECT singleton_id, workspace_id, workos_user_id, created_at_ms FROM workspace_metadata") else { return false }
             let singletonID: Int? = row["singleton_id"]
@@ -312,8 +321,6 @@ actor LocalAccountSetupService: LocalSetupServicing {
             let createdAt: Int64? = row["created_at_ms"]
             return singletonID == 1 && workspaceID == account.workspaceID && accountID == account.accountID && createdAt == account.createdAtMilliseconds
         }
-        guard valid else { throw LocalSetupError.damagedWorkspace }
-        try protectExistingFiles(in: directory)
     }
 
     /// Ordered, additive `shell.sqlite` migrations. Never edit an applied migration; add a new one.

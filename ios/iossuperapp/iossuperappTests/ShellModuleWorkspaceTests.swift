@@ -77,6 +77,33 @@ struct ShellModuleWorkspaceTests {
         #expect(try Data(contentsOf: newer.appendingPathComponent("notes.json")) == Data("keep".utf8))
     }
 
+    /// Found in the PR #13 review: a second schema folder was only noticed when the current one was missing.
+    @Test func anotherSchemaFolderBesideTheCurrentOneStillStopsStartup() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await readyWorkspace(root: root)
+        let moduleFolder = root.appendingPathComponent("Accounts/\(Self.workspaceID)/modules/dev.fixture", isDirectory: true)
+        for folder in ["data-v1", "data-v2"] {
+            try FileManager.default.createDirectory(at: moduleFolder.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
+        }
+
+        await #expect(throws: ModuleFailure(.storageUnavailable)) {
+            try await workspace.storageRoot(for: Self.descriptor("dev.fixture", storage: 1))
+        }
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: moduleFolder.path)) == ["data-v1", "data-v2"])
+    }
+
+    @Test func namesThatOnlyLookLikeSchemaFoldersAreIgnored() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await readyWorkspace(root: root)
+        let moduleFolder = root.appendingPathComponent("Accounts/\(Self.workspaceID)/modules/dev.fixture", isDirectory: true)
+        try FileManager.default.createDirectory(at: moduleFolder.appendingPathComponent("data-v1.tmp", isDirectory: true), withIntermediateDirectories: true)
+
+        let url = try await workspace.storageRoot(for: Self.descriptor("dev.fixture", storage: 1))
+        #expect(url.lastPathComponent == "data-v1")
+    }
+
     @Test func twoAccountsWithTheSameModuleGetSeparateRoots() async throws {
         let root = newRoot()
         defer { try? FileManager.default.removeItem(at: root) }
