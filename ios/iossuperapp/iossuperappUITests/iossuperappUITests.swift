@@ -249,6 +249,33 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["fixtureCount"].exists, "Home leaves the module")
     }
 
+    /// Found in the ISA-19 review: without the saved choices, Settings showed every module as off.
+    @MainActor
+    func testSettingsSaysItCannotReadModulesInsteadOfShowingThemOff() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-unreadable-module-state"])
+        XCTAssertTrue(app.staticTexts["Could not load your modules"].waitForExistence(timeout: 15))
+
+        app.buttons["shellSettings"].tap()
+        XCTAssertTrue(app.staticTexts["Could not read which modules are on. Nothing was changed."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["settingsReload"].exists)
+        XCTAssertFalse(app.switches["moduleEnabled.dev.fixture"].exists, "No toggle that would wrongly show off")
+    }
+
+    /// Found in the ISA-19 review: switching to Recents left the module open behind it.
+    @MainActor
+    func testRecentsClosesTheOpenModuleScreen() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(app.staticTexts["fixtureCount"].waitForExistence(timeout: 5))
+
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(app.staticTexts["Recents"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["fixtureCount"].exists)
+    }
+
     @MainActor
     private func setFixtureCountByTen(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()

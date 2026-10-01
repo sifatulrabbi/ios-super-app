@@ -26,6 +26,9 @@ struct ShellView: View {
                 destination = nil
                 tab = .home
             } onRecents: {
+                // Recents replaces Home's stack, so nothing stays "open" behind it.
+                host.openModule = nil
+                destination = nil
                 tab = .recents
             }
         }
@@ -69,17 +72,30 @@ private struct ShellBar: View {
 struct SettingsView: View {
     let host: ModuleHost
     @State private var problem: String?
+    /// Choices still being saved, shown right away and locked until the save finishes, so a second tap can't race the first.
+    @State private var saving: [ModuleID: Bool] = [:]
 
     var body: some View {
         Form {
-            Section {
-                ForEach(host.availableModules, id: \.id) { descriptor in
-                    moduleRow(descriptor)
+            if host.loadFailure != nil {
+                // Without the saved choices, every toggle would wrongly show off.
+                Section {
+                    Text("Could not read which modules are on. Nothing was changed.")
+                    Button("Try again") { Task { await host.reload() } }
+                        .accessibilityIdentifier("settingsReload")
+                } header: {
+                    Text("Modules")
                 }
-            } header: {
-                Text("Modules")
-            } footer: {
-                Text("Turning a module off stops it but keeps its data and settings.")
+            } else {
+                Section {
+                    ForEach(host.availableModules, id: \.id) { descriptor in
+                        moduleRow(descriptor)
+                    }
+                } header: {
+                    Text("Modules")
+                } footer: {
+                    Text("Turning a module off stops it but keeps its data and settings.")
+                }
             }
             if let problem {
                 Text(problem).foregroundStyle(.red).accessibilityIdentifier("settingsProblem")
@@ -90,8 +106,10 @@ struct SettingsView: View {
 
     @ViewBuilder private func moduleRow(_ descriptor: ModuleDescriptor) -> some View {
         let id = descriptor.id
-        Toggle(isOn: Binding(get: { host.isEnabled(id) }, set: { on in
+        Toggle(isOn: Binding(get: { saving[id] ?? host.isEnabled(id) }, set: { on in
+            saving[id] = on
             Task {
+                defer { saving[id] = nil }
                 do {
                     try await host.setEnabled(on, for: id)
                     problem = nil
@@ -102,6 +120,7 @@ struct SettingsView: View {
         })) {
             Label(descriptor.displayName, systemImage: descriptor.systemImage)
         }
+        .disabled(saving[id] != nil)
         .accessibilityIdentifier("moduleEnabled.\(id.rawValue)")
         if host.health(id) == .ready, let module = host.module(id) as? ShellModuleSettingsUI {
             NavigationLink("\(descriptor.displayName) settings") { module.makeSettingsView() }

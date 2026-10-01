@@ -83,7 +83,46 @@ import ModuleHost
         await #expect(throws: ModuleHost.EnablementError.unknownModule) { try await host.setEnabled(true, for: ModuleID("dev.missing")) }
     }
 
-    @Test func settingTheSameChoiceTwiceDoesNothingTheSecondTime() async throws {
+    @Test func disablingAModuleWhileItStartsCancelsTheStartAndItNeverBecomesReady() async throws {
+        let gate = Gate()
+        let host = try host([.scripted(id: "dev.slow", name: "Slow", log: log) { .waitFor(gate) }])
+        let id = ModuleID("dev.slow")
+        await host.start(in: FakeWorkspace(enabled: ["dev.slow"]))
+        await eventually { log.made("dev.slow") == 1 }
+
+        try await host.setEnabled(false, for: id)
+
+        await eventually { log.stopped("dev.slow") == 1 }
+        #expect(host.health(id) == nil)
+        #expect(host.tiles.isEmpty)
+        gate.open()
+        #expect(log.violations.isEmpty)
+    }
+
+    /// A stalled write must not hold stopAll behind it in the session chain.
+    @Test func aStalledSaveIsBoundedAndChangesNothing() async throws {
+        final class StalledSaves: ModuleWorkspace {
+            let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            let gate = Gate()
+            func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> { Set(descriptors.map(\.id)) }
+            func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { FileManager.default.temporaryDirectory }
+            func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { MemorySettingsStorage() }
+            func setEnabled(_ enabled: Bool, for id: ModuleID) async throws { await gate.waitIgnoringCancellation() }
+        }
+        let workspace = StalledSaves()
+        let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+
+        let saving = Task { try await host.setEnabled(false, for: ModuleID("dev.one")) }
+        await eventually { timer.requested.filter { $0 == .seconds(10) }.count == 2 }
+        timer.fire()
+        await #expect(throws: ModuleHost.EnablementError.saveTimedOut) { try await saving.value }
+        #expect(host.health(ModuleID("dev.one")) == .ready)
+        workspace.gate.open()
+    }
+
+    @Test func enablingAnEnabledModuleSavesTheChoiceWithoutRestartingIt() async throws {
         let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
         let workspace = FakeWorkspace(enabled: ["dev.one"])
         await host.start(in: workspace)

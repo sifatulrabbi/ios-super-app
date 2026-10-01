@@ -136,6 +136,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     public enum EnablementError: Error, Equatable {
         case noWorkspace
         case unknownModule
+        /// Saving the choice took longer than the state-read limit; nothing changed.
+        case saveTimedOut
     }
 
     /// Every module this build contains, in Home order, whether or not the account has it enabled.
@@ -164,8 +166,13 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     private func applyEnabled(_ enabled: Bool, for id: ModuleID) async throws {
         guard let workspace else { throw EnablementError.noWorkspace }
-        try await workspace.setEnabled(enabled, for: id)
-        guard self.workspace?.account == workspace.account else { return }
+        // Bounded like the enabled-list read, so a stalled write can't hold stopAll behind it in the session chain.
+        let saving = Task { try await workspace.setEnabled(enabled, for: id) }
+        guard await waitAtMost(stateReadLimit, for: { _ = await saving.result }) else {
+            saving.cancel()
+            throw EnablementError.saveTimedOut
+        }
+        try await saving.value
         if enabled, !active.contains(id) {
             active = registry.entries.map(\.descriptor.id).filter { active.contains($0) || $0 == id }
             lane(for: id).enqueueStart(in: workspace)
