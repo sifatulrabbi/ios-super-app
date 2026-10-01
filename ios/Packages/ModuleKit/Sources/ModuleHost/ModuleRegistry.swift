@@ -47,4 +47,6 @@ public protocol ModuleWorkspace: Sendable {
     func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID>
     /// Creates, if needed, and returns the module's private storage root. Throws a `ModuleFailure` to explain why storage can't be used.
     func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL
+    /// The account's shell-owned settings row for this module.
+    func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage
 }
