@@ -1,0 +1,86 @@
+import Foundation
+import SwiftUI
+
+/// A module's permanent identity. It names the module's storage folder and its rows in the shell database, so it never changes and is never reused.
+/// Format: lowercase dotted segments, each starting with a letter, such as `dev.fixture`.
+public struct ModuleID: Hashable, Sendable, Codable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+
+    public var isValid: Bool {
+        rawValue.wholeMatch(of: /[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+/) != nil
+    }
+
+    public var description: String { rawValue }
+}
+
+/// Everything the shell needs to know about a module before building it.
+public struct ModuleDescriptor: Hashable, Sendable {
+    public let id: ModuleID
+    public let displayName: String
+    /// SF Symbol name for the Home tile.
+    public let systemImage: String
+    /// Code version. A new release version alone never moves the module to a new data folder.
+    public let releaseVersion: String
+    /// Version of the module's private data format. The storage root is `data-v<storageSchemaVersion>`.
+    public let storageSchemaVersion: Int
+    /// Version of the module's shell-owned settings format.
+    public let settingsSchemaVersion: Int
+    /// Whether an account with no saved choice for this module has it enabled.
+    public let enabledByDefault: Bool
+
+    public init(id: ModuleID, displayName: String, systemImage: String, releaseVersion: String, storageSchemaVersion: Int, settingsSchemaVersion: Int, enabledByDefault: Bool) {
+        self.id = id
+        self.displayName = displayName
+        self.systemImage = systemImage
+        self.releaseVersion = releaseVersion
+        self.storageSchemaVersion = storageSchemaVersion
+        self.settingsSchemaVersion = settingsSchemaVersion
+        self.enabledByDefault = enabledByDefault
+    }
+}
+
+/// A first-party module compiled into the app. The shell builds one instance per startup attempt, after PIN unlock only.
+public protocol ShellModule: AnyObject, Sendable {
+    /// Prepares private storage and anything the module needs before use. The shell cancels the task after the startup limit,
+    /// so long work must check for cancellation. Retry is held back until this returns.
+    func start() async throws
+    /// Releases resources. Called after a failed or timed-out start, and when the shell stops all modules.
+    func stop() async
+    /// The module's screen, shown when the user opens its Home tile. Called only after `start()` succeeded.
+    @MainActor func makeRootView() -> AnyView
+}
+
+/// Who the module is working for. Holds identifiers only: never auth tokens or anything that proves identity.
+public struct AccountContext: Hashable, Sendable {
+    public let workosUserID: String
+    public let workspaceID: String
+
+    public init(workosUserID: String, workspaceID: String) {
+        self.workosUserID = workosUserID
+        self.workspaceID = workspaceID
+    }
+}
+
+/// The module's private folder inside the active workspace. The shell creates it; the module picks its own file formats inside it.
+public struct ModuleStorage: Hashable, Sendable {
+    public let rootURL: URL
+
+    public init(rootURL: URL) { self.rootURL = rootURL }
+}
+
+/// The services the shell hands a module. A module gets nothing else from the shell.
+public struct ModuleContext: Sendable {
+    public let moduleID: ModuleID
+    public let account: AccountContext
+    public let storage: ModuleStorage
+    public let logger: ModuleLogger
+
+    public init(moduleID: ModuleID, account: AccountContext, storage: ModuleStorage, logger: ModuleLogger) {
+        self.moduleID = moduleID
+        self.account = account
+        self.storage = storage
+        self.logger = logger
+    }
+}
