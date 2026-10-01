@@ -6,11 +6,20 @@ public struct ModuleEntry: Sendable {
     public let descriptor: ModuleDescriptor
     /// How to bring older private data up to `descriptor.storageSchemaVersion`. Without it, older data is reported, not migrated.
     public let storageMigration: ModuleStorageMigration?
+    /// Removes anything the module keeps outside its storage root for this account (for example Keychain items).
+    /// Called by Clear Data, best effort, after the module's own folder and settings are gone.
+    public let cleanupExternalData: (@Sendable (AccountContext) async throws -> Void)?
     public let make: @Sendable (ModuleContext) -> any ShellModule
 
-    public init(descriptor: ModuleDescriptor, storageMigration: ModuleStorageMigration? = nil, make: @escaping @Sendable (ModuleContext) -> any ShellModule) {
+    public init(
+        descriptor: ModuleDescriptor,
+        storageMigration: ModuleStorageMigration? = nil,
+        cleanupExternalData: (@Sendable (AccountContext) async throws -> Void)? = nil,
+        make: @escaping @Sendable (ModuleContext) -> any ShellModule
+    ) {
         self.descriptor = descriptor
         self.storageMigration = storageMigration
+        self.cleanupExternalData = cleanupExternalData
         self.make = make
     }
 }
@@ -62,6 +71,8 @@ public protocol ModuleWorkspace: Sendable {
     func storageStarted(for descriptor: ModuleDescriptor) async
     /// Called when the app goes to the background normally while the module is running: its storage has been used for real.
     func storageConfirmed(for descriptor: ModuleDescriptor) async
+    /// Removes the module's private data, settings, and sessions for this account only. The module is stopped first.
+    func clearData(for descriptor: ModuleDescriptor) async throws
 }
 
 extension ModuleWorkspace {
@@ -73,6 +84,11 @@ extension ModuleWorkspace {
     public func storageStarted(for descriptor: ModuleDescriptor) async {}
 
     public func storageConfirmed(for descriptor: ModuleDescriptor) async {}
+
+    /// Workspaces that can't clear data refuse, rather than pretending to.
+    public func clearData(for descriptor: ModuleDescriptor) async throws {
+        throw ModuleFailure(.storageUnavailable, message: "This workspace can't clear module data")
+    }
 }
 
 /// A module session as the shell stores it.

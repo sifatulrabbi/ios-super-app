@@ -318,6 +318,53 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         publish()
     }
 
+    // MARK: Clear data
+
+    public enum ClearDataError: Error, Equatable {
+        case noWorkspace
+        case unknownModule
+        /// The module didn't stop within the startup limit, so its data was left alone and it was restarted.
+        case moduleWouldNotStop
+    }
+
+    /// Stops the module, removes its private data, settings, and sessions for this account only, runs its external-cleanup
+    /// hook, and restarts it if it is enabled. Its data is never touched while an instance could still have it open.
+    public func clearData(for id: ModuleID) async throws {
+        guard let entry = registry.entries.first(where: { $0.descriptor.id == id }) else {
+            guard workspace != nil else { throw ClearDataError.noWorkspace }
+            throw ClearDataError.unknownModule
+        }
+        let failure = FailureBox()
+        await session(cancelledByStopAll: false) { host in
+            do { try await host.applyClear(entry) } catch { failure.error = error }
+        }
+        if let error = failure.error { throw error }
+    }
+
+    private func applyClear(_ entry: ModuleEntry) async throws {
+        guard let workspace else { throw ClearDataError.noWorkspace }
+        let id = entry.descriptor.id
+        let enabled = active.contains(id)
+        if openModule == id { openModule = nil }
+        let lane = lane(for: id)
+        let stopped = lane.requestStop()
+        guard await waitAtMost(startupLimit, for: { await stopped.value }) else {
+            if enabled { lane.enqueueStart(in: workspace) }
+            throw ClearDataError.moduleWouldNotStop
+        }
+        defer {
+            if enabled { lane.enqueueStart(in: workspace) }
+            publish()
+        }
+        sessionsByModule[id] = nil
+        publishRecents()
+        try await bounded { try await workspace.clearData(for: entry.descriptor) }
+        if let cleanup = entry.cleanupExternalData {
+            // Best effort: the module's own data is already gone; a leftover external item doesn't bring it back.
+            _ = try? await bounded { try await cleanup(workspace.account) }
+        }
+    }
+
     /// Starts a failed module again with a fresh instance. Ignored in any other state.
     public func retry(_ id: ModuleID) {
         guard let workspace, active.contains(id), let lane = lanes[id], lane.canRetry else { return }
