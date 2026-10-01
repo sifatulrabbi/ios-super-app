@@ -140,7 +140,7 @@ import ModuleKit
 
         host.retry(id)
         await eventually { host.health(id) == .ready }
-        host.open(id)
+        await host.open(id)
         oldShell.setBadge(9)
         oldShell.returnHome()
 
@@ -156,11 +156,11 @@ import ModuleKit
         let id = ModuleID("dev.slow")
         await host.start(in: FakeWorkspace(enabled: ["dev.slow"]))
 
-        host.open(id)
+        await host.open(id)
         #expect(host.openModule == nil)
         gate.open()
         await eventually { host.health(id) == .ready }
-        host.open(id)
+        await host.open(id)
         #expect(host.openModule == id)
 
         await host.stopAll()
@@ -192,7 +192,7 @@ import ModuleKit
             init(context: ModuleContext) { self.context = context }
             func start() async throws { _ = try await context.settings.value(StepSettings.self) }
             func stop() async {}
-            @MainActor func makeRootView() -> AnyView { AnyView(EmptyView()) }
+            @MainActor func makeRootView(session: ModuleSession) -> AnyView { AnyView(EmptyView()) }
         }
         let descriptor = ModuleDescriptor(id: ModuleID("dev.reader"), displayName: "Reader", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, settingsSchemaVersion: 1, enabledByDefault: true)
         let host = try host([ModuleEntry(descriptor: descriptor) { ReadsSettings(context: $0) }])

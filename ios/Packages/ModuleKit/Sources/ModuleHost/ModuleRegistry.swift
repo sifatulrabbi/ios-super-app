@@ -51,4 +51,30 @@ public protocol ModuleWorkspace: Sendable {
     func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage
     /// Saves the account's choice to enable or disable a module.
     func setEnabled(_ enabled: Bool, for id: ModuleID) async throws
+    /// The account's persisted module sessions.
+    var sessions: any ModuleSessionStore { get }
+}
+
+/// A module session as the shell stores it.
+public struct ModuleSessionRecord: Hashable, Sendable, Identifiable {
+    public let id: String
+    public let moduleID: ModuleID
+    public var activityTitle: String?
+    public var lastActiveAtMilliseconds: Int64
+
+    public init(id: String, moduleID: ModuleID, activityTitle: String?, lastActiveAtMilliseconds: Int64) {
+        self.id = id
+        self.moduleID = moduleID
+        self.activityTitle = activityTitle
+        self.lastActiveAtMilliseconds = lastActiveAtMilliseconds
+    }
+}
+
+/// Where the shell keeps the account's module sessions. At most one session per module is open.
+public protocol ModuleSessionStore: Sendable {
+    func openSessions() async throws -> [ModuleSessionRecord]
+    /// The module's open session, marked as just used, or a new one.
+    func openOrReuse(for moduleID: ModuleID) async throws -> ModuleSessionRecord
+    func close(_ sessionID: String) async throws
+    func setActivityTitle(_ title: String?, for sessionID: String) async throws
 }

@@ -18,7 +18,7 @@ import ModuleHost
         let workspace = FakeWorkspace(enabled: ["dev.one", "dev.two"])
         await host.start(in: workspace)
         await eventually { host.tiles.allSatisfy { $0.health == .ready } }
-        host.open(ModuleID("dev.one"))
+        await host.open(ModuleID("dev.one"))
 
         try await host.setEnabled(false, for: ModuleID("dev.one"))
 
@@ -115,7 +115,8 @@ import ModuleHost
         await eventually { host.health(ModuleID("dev.one")) == .ready }
 
         let saving = Task { try await host.setEnabled(false, for: ModuleID("dev.one")) }
-        await eventually { timer.requested.filter { $0 == .seconds(10) }.count == 2 }
+        // Two 10 s reads at load (enabled modules, then Recents), then the save's own limit.
+        await eventually { timer.requested.filter { $0 == .seconds(10) }.count == 3 }
         timer.fire()
         await #expect(throws: ModuleHost.EnablementError.saveTimedOut) { try await saving.value }
         #expect(host.health(ModuleID("dev.one")) == .ready)

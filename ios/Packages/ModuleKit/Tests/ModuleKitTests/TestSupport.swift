@@ -120,7 +120,7 @@ final class ScriptedModule: ShellModule {
         log.recordStopped(id)
     }
 
-    @MainActor func makeRootView() -> AnyView { AnyView(Text(id)) }
+    @MainActor func makeRootView(session: ModuleSession) -> AnyView { AnyView(Text(id)) }
 }
 
 extension ModuleEntry {
@@ -218,6 +218,8 @@ final class ManualTimer: Sendable {
 final class FakeWorkspace: ModuleWorkspace {
     let account: AccountContext
     let root: URL
+    let sessionStore = MemorySessionStore()
+    var sessions: any ModuleSessionStore { sessionStore }
     private let state: Mutex<(enabled: Set<String>?, failingStorage: Set<String>, enabledReads: Int)>
 
     /// `enabled == nil` makes reading the enabled list fail.
@@ -270,9 +272,65 @@ final class FakeWorkspace: ModuleWorkspace {
     }
 }
 
-/// Test-only default for the small single-purpose workspaces in these tests; `FakeWorkspace` implements it for real.
+/// Test-only defaults for the small single-purpose workspaces in these tests; `FakeWorkspace` implements them for real.
 extension ModuleWorkspace {
     func setEnabled(_ enabled: Bool, for id: ModuleID) async throws {}
+    var sessions: any ModuleSessionStore { MemorySessionStore() }
+}
+
+/// In-memory stand-in for the shell's `module_sessions` table: at most one open session per module.
+final class MemorySessionStore: ModuleSessionStore {
+    private struct State {
+        var open: [ModuleID: ModuleSessionRecord] = [:]
+        var next = 0
+        var clock: Int64 = 1_000
+        var failing = false
+    }
+    private let state = Mutex(State())
+
+    func setFailing(_ failing: Bool) { state.withLock { $0.failing = failing } }
+    var openCount: Int { state.withLock { $0.open.count } }
+
+    func openSessions() async throws -> [ModuleSessionRecord] {
+        try state.withLock {
+            if $0.failing { throw ScriptError() }
+            return Array($0.open.values)
+        }
+    }
+
+    func openOrReuse(for moduleID: ModuleID) async throws -> ModuleSessionRecord {
+        try state.withLock { s in
+            if s.failing { throw ScriptError() }
+            s.clock += 1
+            if var existing = s.open[moduleID] {
+                existing.lastActiveAtMilliseconds = s.clock
+                s.open[moduleID] = existing
+                return existing
+            }
+            s.next += 1
+            let record = ModuleSessionRecord(id: "session-\(s.next)", moduleID: moduleID, activityTitle: nil, lastActiveAtMilliseconds: s.clock)
+            s.open[moduleID] = record
+            return record
+        }
+    }
+
+    func close(_ sessionID: String) async throws {
+        try state.withLock { s in
+            if s.failing { throw ScriptError() }
+            s.open = s.open.filter { $0.value.id != sessionID }
+        }
+    }
+
+    func setActivityTitle(_ title: String?, for sessionID: String) async throws {
+        try state.withLock { s in
+            if s.failing { throw ScriptError() }
+            for (id, record) in s.open where record.id == sessionID {
+                var updated = record
+                updated.activityTitle = title
+                s.open[id] = updated
+            }
+        }
+    }
 }
 
 /// Records what a module asked the shell to do.
