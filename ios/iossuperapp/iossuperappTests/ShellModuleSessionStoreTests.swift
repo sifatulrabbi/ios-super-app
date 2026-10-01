@@ -33,9 +33,9 @@ struct ShellModuleSessionStoreTests {
 
         #expect(first.id == "01J0000000000000000000000A")
         #expect(again.id == first.id)
-        #expect(try await store.openOrReuse(for: ModuleID("dev.other")).id == "01J0000000000000000000000B", "Reusing a session used no new ID")
         #expect(again.lastActiveAtMilliseconds > first.lastActiveAtMilliseconds)
         #expect(try await store.openSessions().map(\.id) == [first.id])
+        #expect(try await store.openOrReuse(for: ModuleID("dev.other")).id == "01J0000000000000000000000B", "Reusing a session used no new ID")
     }
 
     @Test func aClosedSessionLeavesTheOpenListAndTheNextOpenStartsAFreshOne() async throws {
