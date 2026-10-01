@@ -17,7 +17,7 @@ struct HomeView: View {
                     Text("Workspace ready").foregroundStyle(.secondary)
                     LazyVGrid(columns: columns, spacing: 16) {
                         FixedItemTile(title: "Settings", systemImage: "gearshape", identifier: "shellSettings") { destination = .settings }
-                        FixedItemTile(title: "Notifications", systemImage: "bell", identifier: "shellNotifications") { destination = .notifications }
+                        FixedItemTile(title: "Notifications", systemImage: "bell", identifier: "shellNotifications", count: host.notifications.unreadCount) { destination = .notifications }
                     }
                     if let failure = host.loadFailure {
                         VStack(alignment: .leading, spacing: 8) {
@@ -55,7 +55,7 @@ struct HomeView: View {
             .navigationDestination(item: $destination) { destination in
                 switch destination {
                 case .settings: SettingsView(host: host)
-                case .notifications: NotificationsView()
+                case .notifications: NotificationsView(center: host.notifications, moduleNames: Dictionary(host.availableModules.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }))
                 }
             }
         }
@@ -67,6 +67,8 @@ private struct FixedItemTile: View {
     let title: String
     let systemImage: String
     let identifier: String
+    /// The shell's own count, such as unread notifications. Hidden at zero.
+    var count = 0
     let action: () -> Void
 
     var body: some View {
@@ -81,6 +83,18 @@ private struct FixedItemTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)
+        .overlay(alignment: .topTrailing) {
+            if count > 0 {
+                Text("\(count)")
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.red, in: Capsule())
+                    .padding(8)
+                    .accessibilityLabel("\(count) unread")
+                    .accessibilityIdentifier("\(identifier)Count")
+            }
+        }
     }
 }
 

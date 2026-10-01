@@ -30,6 +30,21 @@ import ModuleKit
         await #expect(throws: CancellationError.self) { try await task.value }
     }
 
+    @Test func notifyPostsTheCountWithADestination() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let inbox = MemoryNotificationInbox()
+        let context = ModuleContext.forTests(id: FixtureModule.descriptor.id, root: root, inbox: inbox)
+        let model = FixtureViewModel(counter: FixtureCounter(file: root.appendingPathComponent("counter.json")), context: context)
+        model.increment()
+
+        await model.notify()
+
+        #expect(inbox.records.map(\.body) == ["The count is 1."])
+        #expect(inbox.records.first?.destination == "count")
+        #expect(model.problem == nil)
+    }
+
     @Test func counterSurvivesANewInstance() async throws {
         let file = try await context().storage.rootURL.appendingPathComponent("counter.json")
         #expect(try FixtureCounter(file: file).load() == 0)
