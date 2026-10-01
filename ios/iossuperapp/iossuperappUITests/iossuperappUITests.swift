@@ -409,6 +409,52 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testPermissionsSaysNotAskedWithoutPromptingAndTheFixtureAsksInContext() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openPermissions(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["permissionStatus.notifications"], "Not asked yet"))
+        XCTAssertTrue(app.staticTexts["A module will ask when it needs it."].exists)
+        XCTAssertFalse(app.buttons["permissionOpenSettings.notifications"].exists)
+
+        app.buttons["shellHome"].tap()
+        openFixture(app)
+        app.buttons["fixtureAllowAlerts"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureAlertsStatus"], "Alerts: granted"))
+        app.buttons["fixtureNotifyWithAlert"].tap()
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForValue(app.buttons["shellNotifications"], "1 unread"), "The in-app entry is made whether or not iOS shows it")
+
+        openPermissions(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["permissionStatus.notifications"], "Allowed"))
+    }
+
+    @MainActor
+    func testDeniedPermissionPointsToIOSSettingsAndKeepsInAppNotifications() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-notification-permission", "denied"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openPermissions(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["permissionStatus.notifications"], "Not allowed"))
+        XCTAssertTrue(app.buttons["permissionOpenSettings.notifications"].exists)
+
+        app.buttons["shellHome"].tap()
+        openFixture(app)
+        app.buttons["fixtureNotifyWithAlert"].tap()
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForValue(app.buttons["shellNotifications"], "1 unread"), "Denied iOS delivery never removes in-app history")
+    }
+
+    @MainActor
+    private func openPermissions(_ app: XCUIApplication) {
+        app.buttons["shellSettings"].tap()
+        let link = app.buttons["settingsPermissions"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+    }
+
+    @MainActor
     private func setFixtureCountByTen(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["moduleSettings.dev.fixture"]

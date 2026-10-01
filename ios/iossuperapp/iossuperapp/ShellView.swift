@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ModuleKit
 import ModuleHost
 
@@ -123,6 +124,10 @@ struct SettingsView: View {
             if let problem {
                 Text(problem).foregroundStyle(.red).accessibilityIdentifier("settingsProblem")
             }
+            Section {
+                NavigationLink("Permissions") { PermissionsView(system: host.systemNotifications) }
+                    .accessibilityIdentifier("settingsPermissions")
+            }
         }
         .navigationTitle("Settings")
         // An alert, not a confirmation dialog: on iOS 26 a dialog becomes a popover without Cancel, and this can't be undone.
@@ -181,6 +186,66 @@ struct SettingsView: View {
             } catch {
                 problem = "Could not clear \(descriptor.displayName) data."
             }
+        }
+    }
+}
+
+/// What the app may use, as iOS reports it. It never prompts: a module asks when a real action needs a permission, and a
+/// denied permission can only be changed in iOS Settings.
+struct PermissionsView: View {
+    let system: any SystemNotifications
+    @State private var statuses: [SystemPermission: PermissionStatus] = [:]
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        List(SystemPermission.allCases, id: \.self) { permission in
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(Self.name(of: permission))
+                    Spacer()
+                    Text(statuses[permission].map(Self.label) ?? "Checking…")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("permissionStatus.\(permission.rawValue)")
+                }
+                switch statuses[permission] {
+                case .denied:
+                    Button("Open iOS Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }
+                    .accessibilityIdentifier("permissionOpenSettings.\(permission.rawValue)")
+                case .notDetermined:
+                    Text("A module will ask when it needs it.").font(.footnote).foregroundStyle(.secondary)
+                default:
+                    EmptyView()
+                }
+            }
+        }
+        .navigationTitle("Permissions")
+        .task { await load() }
+        // The user may have changed it in iOS Settings and come back.
+        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await load() } } }
+    }
+
+    private func load() async {
+        for permission in SystemPermission.allCases {
+            switch permission {
+            case .notifications: statuses[permission] = await system.status()
+            }
+        }
+    }
+
+    static func name(of permission: SystemPermission) -> String {
+        switch permission {
+        case .notifications: "Notifications"
+        }
+    }
+
+    static func label(_ status: PermissionStatus) -> String {
+        switch status {
+        case .granted: "Allowed"
+        case .denied: "Not allowed"
+        case .notDetermined: "Not asked yet"
         }
     }
 }

@@ -9,7 +9,9 @@ import FixtureModule
 /// UI-test wiring with fake WorkOS and Go API adapters. State lives in a fixed folder so it survives a real process restart.
 /// Launch arguments: `-ui-test-reset` wipes that folder first; `-ui-test-offline` makes every bootstrap call fail like lost connectivity;
 /// `-ui-test-fixture-start <succeed|failOnce|hang>` scripts the fixture module's start; `-ui-test-startup-limit <seconds>` shortens the 30 s module startup limit;
-/// `-ui-test-unreadable-module-state` makes reading the enabled modules fail.
+/// `-ui-test-unreadable-module-state` makes reading the enabled modules fail;
+/// `-ui-test-notification-permission <granted|denied|notDetermined>` sets the fake iOS permission (default notDetermined;
+/// a prompt then answers granted). UI tests never touch the real iOS permission.
 @MainActor enum UITestComposition {
     static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
@@ -23,7 +25,12 @@ import FixtureModule
         }
         #endif
         let limit = value(after: "-ui-test-startup-limit", in: arguments).flatMap(Int.init).map { Duration.seconds($0) } ?? .seconds(30)
-        let host = ModuleHost(registry: AppModules.registry(options), startupLimit: limit, loggerSubsystem: "iossuperapp.uitest")
+        let permission: PermissionStatus = switch value(after: "-ui-test-notification-permission", in: arguments) {
+        case "granted": .granted
+        case "denied": .denied
+        default: .notDetermined
+        }
+        let host = ModuleHost(registry: AppModules.registry(options), startupLimit: limit, loggerSubsystem: "iossuperapp.uitest", systemNotifications: FixtureSystemNotifications(status: permission))
         let coordinator = RootCoordinator(
             auth: FixtureAuth(),
             sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
@@ -56,6 +63,25 @@ private nonisolated struct UnreadableStateWorkspace: ModuleWorkspace {
     func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { base.settingsStorage(for: descriptor) }
     func setEnabled(_ enabled: Bool, for id: ModuleID) async throws { try await base.setEnabled(enabled, for: id) }
     var sessions: any ModuleSessionStore { base.sessions }
+}
+
+/// iOS notifications for UI tests: a permission state in memory, and a prompt that answers granted.
+private nonisolated final class FixtureSystemNotifications: SystemNotifications, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: PermissionStatus
+
+    init(status: PermissionStatus) { current = status }
+
+    func status() async -> PermissionStatus { lock.withLock { current } }
+
+    func requestAuthorization() async throws -> PermissionStatus {
+        lock.withLock {
+            if current == .notDetermined { current = .granted }
+            return current
+        }
+    }
+
+    func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws {}
 }
 
 @MainActor private struct FixtureAuth: AuthProvider {

@@ -17,7 +17,7 @@ struct ContentView: View {
         }
         #endif
         let rootURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalStore", isDirectory: true)
-        let host = ModuleHost(registry: AppModules.registry(), loggerSubsystem: Bundle.main.bundleIdentifier ?? "iossuperapp")
+        let host = ModuleHost(registry: AppModules.registry(), loggerSubsystem: Bundle.main.bundleIdentifier ?? "iossuperapp", systemNotifications: UserNotificationsAdapter())
         _host = State(initialValue: host)
         _coordinator = State(initialValue: RootCoordinator(
             auth: WorkOSAuthProvider(),
