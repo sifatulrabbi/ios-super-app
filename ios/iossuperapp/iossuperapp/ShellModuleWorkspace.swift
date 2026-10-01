@@ -11,6 +11,8 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     private let nowMilliseconds: @Sendable () -> Int64
     private let makeSessionID: @Sendable () throws -> String
     private let launchID: String
+    /// Test seam: runs after Clear Data renamed the folder and before it touches the database.
+    private let beforeClearingRows: @Sendable () throws -> Void
 
     init(
         rootURL: URL,
@@ -18,13 +20,15 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         workspaceID: String,
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
         makeSessionID: @escaping @Sendable () throws -> String = { try ULID.new() },
-        launchID: String = AppLaunch.id
+        launchID: String = AppLaunch.id,
+        beforeClearingRows: @escaping @Sendable () throws -> Void = {}
     ) {
         account = AccountContext(workosUserID: accountID, workspaceID: workspaceID)
         workspaceDirectory = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
         self.nowMilliseconds = nowMilliseconds
         self.makeSessionID = makeSessionID
         self.launchID = launchID
+        self.beforeClearingRows = beforeClearingRows
     }
 
     var sessions: any ModuleSessionStore {
@@ -44,8 +48,11 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         try await prepareStorage(for: descriptor, migration: nil)
     }
 
-    func prepareStorage(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?) async throws -> URL {
-        try await migrator(for: descriptor, migration: migration).prepare()
+    /// `@concurrent` for the same reason as `clearData`: finishing an interrupted clear writes the database synchronously.
+    @concurrent func prepareStorage(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?) async throws -> URL {
+        let migrator = try migrator(for: descriptor, migration: migration)
+        try finishInterruptedClears(of: descriptor.id, in: workspaceDirectory.appendingPathComponent("modules", isDirectory: true))
+        return try await migrator.prepare()
     }
 
     func storageConfirmed(for descriptor: ModuleDescriptor) async {
@@ -58,12 +65,87 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         try? migrator(for: descriptor, migration: nil).finishAfterStart()
     }
 
+    /// Removes this module's data for this account only, in two named steps so a crash at any point is finished, never
+    /// half-done. The folder is renamed to `.clearing-<ulid>-<module>`, which takes it out of use at once; then the module's
+    /// settings and sessions go and its migration rows are closed; then it is renamed `.deleted-…` and removed. A failed
+    /// database step moves the folder back, so the failure leaves the data in place; only if that move also fails does the
+    /// next start finish the clear. A crash leaves `.clearing-…`, which the module's next storage preparation finishes
+    /// before it can start, or `.deleted-…`, which any start sweeps. `@concurrent` because it waits on disk and on other
+    /// database writers, which must never happen on the main actor.
+    @concurrent func clearData(for descriptor: ModuleDescriptor) async throws {
+        guard descriptor.id.isValid, ULID.isCanonical(account.workspaceID) else { throw ModuleFailure(.storageUnavailable, message: "Invalid module or workspace ID") }
+        let files = FileManager.default
+        let modules = workspaceDirectory.appendingPathComponent("modules", isDirectory: true)
+        let folder = modules.appendingPathComponent(descriptor.id.rawValue, isDirectory: true)
+        var clearing: URL?
+        if files.fileExists(atPath: folder.path) {
+            let target = modules.appendingPathComponent("\(Self.clearingPrefix)\(try ULID.new())-\(descriptor.id.rawValue)", isDirectory: true)
+            try files.moveItem(at: folder, to: target)
+            clearing = target
+        }
+        do {
+            try beforeClearingRows()
+            try Self.deleteShellRows(of: descriptor.id, directory: workspaceDirectory, workspaceID: account.workspaceID)
+        } catch {
+            // If even the move back fails, `.clearing-…` stays and the next start finishes the clear.
+            if let clearing { try? files.moveItem(at: clearing, to: folder) }
+            throw error
+        }
+        if let clearing { Self.discard(clearing, in: modules) }
+    }
+
+    static let clearingPrefix = ".clearing-"
+    static let deletedPrefix = ".deleted-"
+
+    private static func deleteShellRows(of id: ModuleID, directory: URL, workspaceID: String) throws {
+        try openShellDatabase(directory: directory, workspaceID: workspaceID).write { db in
+            try db.execute(sql: "DELETE FROM module_settings WHERE module_id = ?", arguments: [id.rawValue])
+            try db.execute(sql: "DELETE FROM module_sessions WHERE module_id = ?", arguments: [id.rawValue])
+            try db.execute(sql: "UPDATE module_migrations SET state = 'failed', error_code = 'cleared' WHERE module_id = ?", arguments: [id.rawValue])
+        }
+    }
+
+    /// Marks a cleared folder as finished, then removes it. A leftover `.deleted-…` is swept by any later start.
+    private static func discard(_ clearing: URL, in modules: URL) {
+        let files = FileManager.default
+        let deleted = modules.appendingPathComponent(deletedPrefix + clearing.lastPathComponent.dropFirst(clearingPrefix.count), isDirectory: true)
+        guard (try? files.moveItem(at: clearing, to: deleted)) != nil else { return }
+        try? files.removeItem(at: deleted)
+    }
+
+    /// Finishes a clear of this module that a crash interrupted, before anything can start on its data. Only this module's
+    /// `.clearing-…` folders are touched, from this module's own lane, so no running instance can have written since.
+    private func finishInterruptedClears(of id: ModuleID, in modules: URL) throws {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: modules.path)) ?? []
+        let leftovers = names.filter { Self.clearedModule(named: $0) == id.rawValue }
+        guard !leftovers.isEmpty else { return }
+        try Self.deleteShellRows(of: id, directory: workspaceDirectory, workspaceID: account.workspaceID)
+        for name in leftovers { Self.discard(modules.appendingPathComponent(name, isDirectory: true), in: modules) }
+    }
+
+    /// The module ID in a `.clearing-<ulid>-<module>` name.
+    static func clearedModule(named name: String) -> String? {
+        guard name.hasPrefix(clearingPrefix) else { return nil }
+        let rest = name.dropFirst(clearingPrefix.count)
+        guard rest.count > 27, ULID.isCanonical(String(rest.prefix(26))), rest.dropFirst(26).first == "-" else { return nil }
+        return String(rest.dropFirst(27))
+    }
+
+    /// Removes folders whose clear already finished. They are never data anything uses.
+    private static func sweepDeleted(in modules: URL) {
+        let files = FileManager.default
+        for name in (try? files.contentsOfDirectory(atPath: modules.path)) ?? [] where name.hasPrefix(deletedPrefix) {
+            try? files.removeItem(at: modules.appendingPathComponent(name))
+        }
+    }
+
     /// The module's folder and migration journal for this account. Modules data lives under `modules/<id>/` only.
     func migrator(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?, fault: @escaping @Sendable (ModuleDataMigrator.Step) throws -> Void = { _ in }) throws -> ModuleDataMigrator {
         guard descriptor.id.isValid, ULID.isCanonical(account.workspaceID) else { throw ModuleFailure(.storageUnavailable, message: "Invalid module or workspace ID") }
         let files = FileManager.default
         let modules = workspaceDirectory.appendingPathComponent("modules", isDirectory: true)
         try files.createDirectory(at: modules, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        Self.sweepDeleted(in: modules)
         let directory = workspaceDirectory
         let workspaceID = account.workspaceID
         var migrator = ModuleDataMigrator(
@@ -101,6 +183,9 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         guard ULID.isCanonical(workspaceID), FileManager.default.fileExists(atPath: database.path) else { throw LocalSetupError.damagedWorkspace }
         var configuration = Configuration()
         configuration.readonly = readonly
+        // Each call opens its own connection, so two writers at once (a settings save beside a session update) would
+        // otherwise fail at once with SQLITE_BUSY instead of waiting their turn.
+        configuration.busyMode = .timeout(5)
         return try DatabaseQueue(path: database.path, configuration: configuration)
     }
 }
