@@ -225,7 +225,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
     }
 
     private func shellDatabaseURL(_ workspaceID: String) -> URL {
-        rootURL.appendingPathComponent("Accounts", isDirectory: true).appendingPathComponent(workspaceID, isDirectory: true).appendingPathComponent("shell.sqlite")
+        WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID).appendingPathComponent(WorkspaceLayout.shellDatabaseName)
     }
 
     private func prepareRoot() throws {
@@ -296,21 +296,13 @@ actor LocalAccountSetupService: LocalSetupServicing {
             try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: databaseURL.path)
         }
         let queue = try DatabaseQueue(path: databaseURL.path)
-        if allowCreation {
-            var migrator = DatabaseMigrator()
-            migrator.registerMigration("workspace-v1") { db in
-                try db.execute(sql: """
-                    CREATE TABLE workspace_metadata (
-                        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-                        workspace_id TEXT NOT NULL,
-                        workos_user_id TEXT NOT NULL,
-                        created_at_ms INTEGER NOT NULL
-                    )
-                    """)
-                try db.execute(sql: "INSERT INTO workspace_metadata (singleton_id, workspace_id, workos_user_id, created_at_ms) VALUES (1, ?, ?, ?)", arguments: [account.workspaceID, account.accountID, account.createdAtMilliseconds])
-            }
-            try migrator.migrate(queue)
+        let migrator = Self.workspaceMigrator(for: account)
+        // Outside first setup the database must already carry the workspace schema. Migrating one that doesn't would make a foreign or emptied file look like a fresh workspace.
+        // First setup may meet a file a crash left empty, and finishing its migration there is safe because nothing else has used it yet.
+        if !allowCreation, !(try queue.read { try migrator.appliedIdentifiers($0) }).contains("workspace-v1") {
+            throw LocalSetupError.damagedWorkspace
         }
+        try migrator.migrate(queue)
         let valid = try queue.read { db in
             let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM workspace_metadata")
             guard count == 1, let row = try Row.fetchOne(db, sql: "SELECT singleton_id, workspace_id, workos_user_id, created_at_ms FROM workspace_metadata") else { return false }
@@ -322,6 +314,43 @@ actor LocalAccountSetupService: LocalSetupServicing {
         }
         guard valid else { throw LocalSetupError.damagedWorkspace }
         try protectExistingFiles(in: directory)
+    }
+
+    /// Ordered, additive `shell.sqlite` migrations. Never edit an applied migration; add a new one.
+    private static func workspaceMigrator(for account: AccountRow) -> DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration("workspace-v1") { db in
+            try db.execute(sql: """
+                CREATE TABLE workspace_metadata (
+                    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+                    workspace_id TEXT NOT NULL,
+                    workos_user_id TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL
+                )
+                """)
+            try db.execute(sql: "INSERT INTO workspace_metadata (singleton_id, workspace_id, workos_user_id, created_at_ms) VALUES (1, ?, ?, ?)", arguments: [account.workspaceID, account.accountID, account.createdAtMilliseconds])
+        }
+        migrator.registerMigration("workspace-v2-modules") { db in
+            // One row per module the account has made a choice about. No row means the module's enabledByDefault applies.
+            // Rows for modules missing from the current build are kept, so a later build that has the module again finds the choice.
+            try db.execute(sql: """
+                CREATE TABLE module_state (
+                    module_id TEXT NOT NULL PRIMARY KEY,
+                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                    last_release_version TEXT,
+                    updated_at_ms INTEGER NOT NULL
+                )
+                """)
+            try db.execute(sql: """
+                CREATE TABLE module_settings (
+                    module_id TEXT NOT NULL PRIMARY KEY,
+                    schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+                    payload_json TEXT NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                )
+                """)
+        }
+        return migrator
     }
 
     private func protectExistingFiles(in directory: URL) throws {
@@ -411,5 +440,14 @@ extension ULID {
         guard characters.count == 26, let first = characters.first, first >= 48, first <= 55 else { return false }
         let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
         return characters.allSatisfy { alphabet.contains($0) }
+    }
+}
+
+/// Paths inside a local workspace, shared by the setup service and the module host.
+nonisolated enum WorkspaceLayout {
+    static let shellDatabaseName = "shell.sqlite"
+
+    static func directory(root: URL, workspaceID: String) -> URL {
+        root.appendingPathComponent("Accounts", isDirectory: true).appendingPathComponent(workspaceID, isDirectory: true)
     }
 }
