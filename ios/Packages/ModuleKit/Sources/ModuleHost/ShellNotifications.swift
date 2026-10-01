@@ -33,6 +33,8 @@ public protocol NotificationInbox: Sendable {
     /// The newest `limit` entries and the unread count across all entries, read together so they always agree.
     func snapshot(limit: Int) async throws -> NotificationSnapshot
     func setRead(_ read: Bool, id: String) async throws
+    /// One entry, or nil when there is none with that ID in this account.
+    func entry(id: String) async throws -> NotificationRecord?
 }
 
 public struct NotificationSnapshot: Sendable, Equatable {

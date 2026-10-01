@@ -56,8 +56,19 @@ public protocol ShellModule: AnyObject, Sendable {
 /// One visible session of a module. Its ID is stable across restarts; V1 has at most one open session per module.
 public struct ModuleSession: Hashable, Sendable {
     public let id: String
+    /// Where to start inside the module, when the screen was opened from a notification and the module accepted it.
+    public let destination: String?
 
-    public init(id: String) { self.id = id }
+    public init(id: String, destination: String? = nil) {
+        self.id = id
+        self.destination = destination
+    }
+}
+
+/// Adopted by a module whose notifications carry destinations. The shell asks before opening one, so a stale destination
+/// (an item since deleted, say) opens the module's root instead. A module without it always opens at its root.
+public protocol ShellModuleRouting {
+    @MainActor func accepts(destination: String) -> Bool
 }
 
 /// How a module moves its private data from an older storage schema to the current one. The shell runs the steps on a copy

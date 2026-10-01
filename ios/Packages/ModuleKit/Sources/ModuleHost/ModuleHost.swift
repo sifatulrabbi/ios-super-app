@@ -76,8 +76,15 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// The module whose screen is showing. Home binds its navigation to this; it clears itself when that module stops being ready.
     /// Only `open(_:)` sets it, after opening the module's session, so a showing screen always has a session.
     public private(set) var openModule: ModuleID? {
-        didSet { if openModule != oldValue { isFullScreen = false } }
+        didSet {
+            if openModule != oldValue {
+                isFullScreen = false
+                openDestination = nil
+            }
+        }
     }
+    /// Where the open screen started, when it was opened from a notification. Ends with that screen.
+    private var openDestination: String?
     /// Activity titles waiting to be saved, newest per session. One writer saves them, so titles never pile up in the session chain.
     private var pendingTitles: [String: String?] = [:]
     private var titleWriter: Task<Void, Never>?
@@ -159,8 +166,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     // MARK: Sessions
 
     /// Opens a ready module's session (reusing its open one) and shows its screen. A module that is not ready stays closed,
-    /// with `sessionProblem` saying why.
-    public func open(_ id: ModuleID) async {
+    /// with `sessionProblem` saying why. `destination` must already be one the module accepts.
+    public func open(_ id: ModuleID, destination: String? = nil) async {
         guard laneHealth(id) == .ready else {
             if active.contains(id) { sessionProblem = "That module isn't ready yet." }
             return
@@ -176,10 +183,36 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
                 host.sessionProblem = nil
                 host.publishRecents()
                 host.openModule = id
+                host.openDestination = destination
             } catch {
                 host.sessionProblem = "Could not open this module. Its data was not changed."
             }
         }
+    }
+
+    public enum NotificationRoute: Equatable, Sendable {
+        /// The module's screen is showing, at `destination` when the module accepted it, otherwise at its root.
+        case opened(ModuleID, destination: String?)
+        /// The module is disabled, missing from this build, or didn't become ready; the entry stays in the Notification Center.
+        case moduleUnavailable(ModuleID)
+        /// No such entry in this account.
+        case notFound
+    }
+
+    /// Opens what a notification points at, after the shell is unlocked. The entry is marked read. A destination the module
+    /// no longer accepts (stale) opens the module's root instead. A module still starting is waited for, up to the startup limit.
+    public func openNotification(_ notificationID: String) async -> NotificationRoute {
+        guard let workspace, let inbox = workspace.notificationInbox, let entry = try? await inbox.entry(id: notificationID) else { return .notFound }
+        await notifications.setRead(true, id: entry.id)
+        let id = entry.moduleID
+        guard active.contains(id), let lane = lanes[id] else { return .moduleUnavailable(id) }
+        // Everything queued in the lane (a start after unlock, say) finishes before the module's state is final.
+        _ = await waitAtMost(startupLimit) { await lane.settled() }
+        guard self.workspace?.account == workspace.account, laneHealth(id) == .ready, let module = lane.readyInstance else { return .moduleUnavailable(id) }
+        let destination = entry.destination.flatMap { candidate in (module as? ShellModuleRouting)?.accepts(destination: candidate) == true ? candidate : nil }
+        await open(id, destination: destination)
+        guard openModule == id else { return .moduleUnavailable(id) }
+        return .opened(id, destination: destination)
     }
 
     /// Closes whatever module screen is showing, without closing its session.
@@ -197,7 +230,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     /// The open session of a module, for building its screen.
     public func session(for id: ModuleID) -> ModuleSession? {
-        sessionsByModule[id].map { ModuleSession(id: $0.id) }
+        sessionsByModule[id].map { ModuleSession(id: $0.id, destination: openModule == id ? openDestination : nil) }
     }
 
     /// Closes a session: it leaves Recents and its screen closes, but the module keeps running and keeps its data.
@@ -661,6 +694,9 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         preparing?.cancel()
         return enqueue { lane in await lane.runStop() }
     }
+
+    /// Returns once everything queued so far has run. Operations queued later aren't waited for.
+    func settled() async { await tail?.value }
 
     /// Queues `operation` behind everything already in the lane; every operation queued later waits for it.
     @discardableResult
