@@ -454,7 +454,9 @@ actor LocalAccountSetupService: LocalSetupServicing {
                     read_at_ms INTEGER
                 )
                 """)
-            try db.execute(sql: "CREATE INDEX notifications_newest_first ON notifications (created_at_ms DESC, notification_id DESC)")
+            // Newest first is (created_at_ms, rowid): rowid only grows because nothing is deleted, so it orders posts made in
+            // the same millisecond, which ULIDs don't. An index on created_at_ms already carries rowid.
+            try db.execute(sql: "CREATE INDEX notifications_newest_first ON notifications (created_at_ms)")
         }
         for migration in extra { migrator.registerMigration(migration.identifier, migrate: migration.migrate) }
         return migrator

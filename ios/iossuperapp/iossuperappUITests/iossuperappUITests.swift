@@ -377,28 +377,35 @@ final class IOSSuperAppUITests: XCTestCase {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
-        XCTAssertFalse(app.staticTexts["shellNotificationsCount"].exists, "No count while nothing is unread")
+        let tile = app.buttons["shellNotifications"]
+        XCTAssertTrue(waitForValue(tile, ""), "No count while nothing is unread")
         openFixture(app)
         app.buttons["fixtureNotify"].tap()
         app.buttons["fixtureNotify"].tap()
         app.buttons["shellHome"].tap()
 
-        XCTAssertTrue(waitForLabel(app.staticTexts["shellNotificationsCount"], "2 unread"))
-        app.buttons["shellNotifications"].tap()
+        XCTAssertTrue(waitForValue(tile, "2 unread"))
+        tile.tap()
         XCTAssertTrue(app.staticTexts["The count is 0."].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "notificationTitle").firstMatch.label, "Unread: Fixture count", "VoiceOver hears the unread state")
+        XCTAssertEqual(app.buttons.matching(identifier: "notificationMarkRead").count, 2)
+        app.buttons.matching(identifier: "notificationMarkRead").firstMatch.tap()
+        XCTAssertTrue(app.buttons["notificationMarkUnread"].waitForExistence(timeout: 5))
+        app.buttons["notificationMarkUnread"].tap()
+        XCTAssertTrue(app.buttons["notificationMarkUnread"].waitForNonExistence(timeout: 5), "Marking unread again makes both unread")
         XCTAssertEqual(app.buttons.matching(identifier: "notificationMarkRead").count, 2)
         app.buttons.matching(identifier: "notificationMarkRead").firstMatch.tap()
         XCTAssertTrue(app.buttons["notificationMarkUnread"].waitForExistence(timeout: 5))
 
         app.buttons["shellHome"].tap()
-        XCTAssertTrue(waitForLabel(app.staticTexts["shellNotificationsCount"], "1 unread"))
+        XCTAssertTrue(waitForValue(tile, "1 unread"))
 
         // History and read state are kept across a relaunch and unlock.
         app.terminate()
         app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline"]
         app.launch()
         enterUnlockPIN(app, "004286")
-        XCTAssertTrue(waitForLabel(app.staticTexts["shellNotificationsCount"], "1 unread"), "Read state survives a relaunch")
+        XCTAssertTrue(waitForValue(app.buttons["shellNotifications"], "1 unread"), "Read state survives a relaunch")
     }
 
     @MainActor

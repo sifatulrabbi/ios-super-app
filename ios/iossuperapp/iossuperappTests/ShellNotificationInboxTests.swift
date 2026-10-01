@@ -54,6 +54,48 @@ struct ShellNotificationInboxTests {
         #expect(snapshot.unreadCount == 0)
     }
 
+    /// Found in the ISA-24 review: ULIDs aren't monotonic within a millisecond, so ordering by ID shuffled such posts.
+    @Test func postsInTheSameMillisecondStayInTheOrderTheyWereMade() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await workspace(root)
+        // IDs made within one millisecond carry no order; these go backwards on purpose, the worst case for an ID tie-break.
+        let countdown = TickClock()
+        let inbox = try #require(ShellModuleWorkspace(rootURL: root, accountID: "user_server", workspaceID: Self.workspaceID, nowMilliseconds: { 5_000 }, makeSessionID: {
+            String(format: "01J00000000000000000000%03d", 999 - Int(countdown.now() - 1_000))
+        }).notificationInbox)
+        for index in 1...20 { _ = try await inbox.add(ModuleNotification(title: "N\(index)", body: ""), from: ModuleID("dev.fixture")) }
+
+        #expect(try await inbox.snapshot(limit: 20).entries.map(\.title) == (1...20).reversed().map { "N\($0)" })
+    }
+
+    @Test func markingReadTwiceKeepsTheFirstReadTimeAndUnreadClearsIt() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = try #require(try await workspace(root).notificationInbox)
+        let entry = try await inbox.add(ModuleNotification(title: "One", body: ""), from: ModuleID("dev.fixture"))
+
+        try await inbox.setRead(true, id: entry.id)
+        let firstRead = try await inbox.snapshot(limit: 1).entries[0].readAtMilliseconds
+        try await inbox.setRead(true, id: entry.id)
+        #expect(try await inbox.snapshot(limit: 1).entries[0].readAtMilliseconds == firstRead)
+        #expect(firstRead != nil)
+
+        try await inbox.setRead(false, id: entry.id)
+        #expect(try await inbox.snapshot(limit: 1).entries[0].readAtMilliseconds == nil)
+    }
+
+    @Test func markingAnUnknownEntryChangesNothing() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = try #require(try await workspace(root).notificationInbox)
+        _ = try await inbox.add(ModuleNotification(title: "One", body: ""), from: ModuleID("dev.fixture"))
+
+        try await inbox.setRead(true, id: "01J0000000000000000000000Z")
+
+        #expect(try await inbox.snapshot(limit: 10).unreadCount == 1)
+    }
+
     @Test func eachAccountSeesOnlyItsOwnNotifications() async throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }

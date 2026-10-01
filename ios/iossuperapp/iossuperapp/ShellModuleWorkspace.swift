@@ -240,7 +240,7 @@ nonisolated struct ShellNotificationInbox: NotificationInbox {
     /// One read transaction, so the list and the count always agree.
     func snapshot(limit: Int) async throws -> NotificationSnapshot {
         try await open().read { db in
-            let entries = try Row.fetchAll(db, sql: "SELECT * FROM notifications ORDER BY created_at_ms DESC, notification_id DESC LIMIT ?", arguments: [limit]).map {
+            let entries = try Row.fetchAll(db, sql: "SELECT * FROM notifications ORDER BY created_at_ms DESC, rowid DESC LIMIT ?", arguments: [limit]).map {
                 NotificationRecord(id: $0["notification_id"], moduleID: ModuleID($0["module_id"] as String), title: $0["title"], body: $0["body"], destination: $0["destination"], createdAtMilliseconds: $0["created_at_ms"], readAtMilliseconds: $0["read_at_ms"])
             }
             let unread = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM notifications WHERE read_at_ms IS NULL") ?? 0

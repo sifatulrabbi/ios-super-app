@@ -82,17 +82,18 @@ private struct FixedItemTile: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
+        // One VoiceOver stop: "Notifications, 2 unread".
+        .accessibilityValue(count > 0 ? "\(count) unread" : "")
         .accessibilityIdentifier(identifier)
         .overlay(alignment: .topTrailing) {
             if count > 0 {
-                Text("\(count)")
+                Text(count > 99 ? "99+" : "\(count)")
                     .font(.caption.bold().monospacedDigit())
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(.red, in: Capsule())
                     .padding(8)
-                    .accessibilityLabel("\(count) unread")
-                    .accessibilityIdentifier("\(identifier)Count")
+                    .accessibilityHidden(true)
             }
         }
     }

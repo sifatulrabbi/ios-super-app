@@ -218,6 +218,8 @@ struct NotificationsView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.title).font(entry.isRead ? .body : .body.bold())
+                    // The dot and bold weight are visual only; VoiceOver hears the state with the title.
+                    .accessibilityLabel(entry.isRead ? entry.title : "Unread: \(entry.title)")
                     .accessibilityIdentifier("notificationTitle")
                 if !entry.body.isEmpty {
                     Text(entry.body).font(.subheadline).foregroundStyle(.secondary)
