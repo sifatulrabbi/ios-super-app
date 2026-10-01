@@ -52,6 +52,12 @@ public protocol ShellModule: AnyObject, Sendable {
     @MainActor func makeRootView() -> AnyView
 }
 
+/// A module that shows its own settings in the shell's central Settings screen. Optional; the values themselves still live
+/// in `ModuleContext.settings`.
+public protocol ShellModuleSettingsUI {
+    @MainActor func makeSettingsView() -> AnyView
+}
+
 /// Who the module is working for. Holds identifiers only: never auth tokens or anything that proves identity.
 public struct AccountContext: Hashable, Sendable {
     public let workosUserID: String
