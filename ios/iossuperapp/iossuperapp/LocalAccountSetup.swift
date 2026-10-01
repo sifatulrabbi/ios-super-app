@@ -15,6 +15,11 @@ nonisolated enum LocalSetupError: Error, Equatable {
     case invalidCredential
     case credentialAlreadyExists
     case invalidPIN
+    /// The last-good copy could not be taken (for example, too little free space), so the migration was not attempted.
+    case shellBackupFailed
+    /// A shell database migration failed; it rolled back and the last-good copy is kept.
+    case shellMigrationFailed
+    case noShellBackup
 }
 
 nonisolated struct PINCredential: Codable, Equatable, Sendable {
@@ -64,6 +69,10 @@ actor LocalAccountSetupService: LocalSetupServicing {
     private let makeWorkspaceID: @Sendable () throws -> String
     private let nowMilliseconds: @Sendable () -> Int64
     private let bootClock: BootClock
+    /// Migrations appended after the real ones. Tests use it to stand in for a future release's migration, including a failing one.
+    private let extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)]
+    /// Shapes the backup a migration takes. Tests use it to simulate low free space or a kill midway.
+    private let configureBackup: @Sendable (inout ShellDatabaseBackup) -> Void
 
     init(
         rootURL: URL,
@@ -71,7 +80,9 @@ actor LocalAccountSetupService: LocalSetupServicing {
         pinHasher: any PINHashing = PBKDF2PINHasher(),
         makeWorkspaceID: @escaping @Sendable () throws -> String = { try ULID.new() },
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
-        bootClock: BootClock = .system
+        bootClock: BootClock = .system,
+        extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [],
+        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }
     ) {
         self.rootURL = rootURL
         self.credentialStore = credentialStore
@@ -79,6 +90,15 @@ actor LocalAccountSetupService: LocalSetupServicing {
         self.makeWorkspaceID = makeWorkspaceID
         self.nowMilliseconds = nowMilliseconds
         self.bootClock = bootClock
+        self.extraWorkspaceMigrations = extraWorkspaceMigrations
+        self.configureBackup = configureBackup
+    }
+
+    /// Puts the last-good copy of a ready account's `shell.sqlite` back, moving the current files aside. Never automatic:
+    /// only the recovery screen calls it, after the user chooses to.
+    func restoreShellBackup(accountID: String, workspaceID: String) throws {
+        _ = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
+        try ShellDatabaseBackup(databaseURL: shellDatabaseURL(workspaceID)).restore(stamp: String(nowMilliseconds()))
     }
 
     private var registryURL: URL { rootURL.appendingPathComponent("global.sqlite") }
@@ -296,7 +316,10 @@ actor LocalAccountSetupService: LocalSetupServicing {
             try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: databaseURL.path)
         }
         let queue = try DatabaseQueue(path: databaseURL.path)
-        let migrator = Self.workspaceMigrator(for: account)
+        let migrator = Self.workspaceMigrator(for: account, extra: extraWorkspaceMigrations)
+        var backup = ShellDatabaseBackup(databaseURL: databaseURL)
+        configureBackup(&backup)
+        var migrating = false
         if !allowCreation {
             // Outside first setup the database must already be this account's workspace before anything writes to it.
             // Migrating a foreign or emptied file would make it look like a fresh workspace, or change a file about to be reported as damaged.
@@ -304,10 +327,21 @@ actor LocalAccountSetupService: LocalSetupServicing {
                   try Self.hasMetadata(of: account, in: queue) else {
                 throw LocalSetupError.damagedWorkspace
             }
+            // A release adds migrations: keep a checked last-good copy first. If it can't be taken, nothing is migrated.
+            migrating = !(try queue.read { try migrator.hasCompletedMigrations($0) })
+            if migrating { try backup.take(from: queue) }
         }
         // First setup may meet a file a crash left empty, and finishing its migration there is safe because nothing else has used it yet.
-        try migrator.migrate(queue)
+        do {
+            try migrator.migrate(queue)
+            if migrating, try queue.read({ try String.fetchOne($0, sql: "PRAGMA quick_check") }) != "ok" { throw LocalSetupError.shellMigrationFailed }
+        } catch {
+            // GRDB rolls a failing migration back; the backup taken above stays as the last good copy.
+            throw migrating ? LocalSetupError.shellMigrationFailed : error
+        }
         guard try Self.hasMetadata(of: account, in: queue) else { throw LocalSetupError.damagedWorkspace }
+        // The open after a migration's open is its "next good start": the backup has done its job.
+        if !allowCreation, !migrating { try? backup.discard() }
         try protectExistingFiles(in: directory)
     }
 
@@ -324,7 +358,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
     }
 
     /// Ordered, additive `shell.sqlite` migrations. Never edit an applied migration; add a new one.
-    private static func workspaceMigrator(for account: AccountRow) -> DatabaseMigrator {
+    private static func workspaceMigrator(for account: AccountRow, extra: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = []) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("workspace-v1") { db in
             try db.execute(sql: """
@@ -371,6 +405,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
                 """)
             try db.execute(sql: "CREATE UNIQUE INDEX module_sessions_one_open_per_module ON module_sessions (module_id) WHERE state = 'open'")
         }
+        for migration in extra { migrator.registerMigration(migration.identifier, migrate: migration.migrate) }
         return migrator
     }
 
