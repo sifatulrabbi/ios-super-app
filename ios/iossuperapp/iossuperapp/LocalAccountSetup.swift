@@ -75,9 +75,6 @@ actor LocalAccountSetupService: LocalSetupServicing {
     private let extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)]
     /// Shapes the backup a migration takes. Tests use it to simulate low free space or a kill midway.
     private let configureBackup: @Sendable (inout ShellDatabaseBackup) -> Void
-    /// Identifies this app launch, so a migration's backup is kept for the rest of the launch that migrated.
-    private let launchID: String
-    static let currentLaunchID = UUID().uuidString
 
     init(
         rootURL: URL,
@@ -87,10 +84,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
         bootClock: BootClock = .system,
         extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [],
-        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in },
-        launchID: String = LocalAccountSetupService.currentLaunchID
+        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }
     ) {
-        self.launchID = launchID
         self.rootURL = rootURL
         self.credentialStore = credentialStore
         self.pinHasher = pinHasher
@@ -337,14 +332,20 @@ actor LocalAccountSetupService: LocalSetupServicing {
             }
             // A newer build migrated this database. This build ignores what it doesn't know, so it must not run on it or touch the backup.
             guard !(try queue.read { try migrator.hasBeenSuperseded($0) }) else { throw LocalSetupError.shellNewerThanApp }
-            // A release adds migrations: keep a checked last-good copy first. If it can't be taken, nothing is migrated.
-            // A marker left by an earlier attempt means the backup already holds the copy from before that attempt; keep it.
+            let marker = backup.readMarker()
             migrating = !(try queue.read { try migrator.hasCompletedMigrations($0) })
             if migrating {
-                if backup.readMarker() == nil || !FileManager.default.fileExists(atPath: backup.backupURL.path) {
+                // A release adds migrations: keep a checked last-good copy first. If it can't be taken, nothing is migrated.
+                // Only a finished migration (`migrated`) may be replaced by a fresh copy. After an unresolved or unreadable one,
+                // the existing backup is from before that attempt and is the last good copy, so it is kept.
+                if marker == .finished || !FileManager.default.fileExists(atPath: backup.backupURL.path) {
                     try backup.take(from: queue)
                 }
-                try backup.writeMarker(.init(state: .migrating, launchID: launchID))
+                try backup.writeMarker(.migrating)
+            } else if marker == .unresolved || marker == .unreadable {
+                // Every step committed earlier but the result was never confirmed (for example, it failed its check): check again before use.
+                guard try backup.checkIntegrity(queue) else { throw LocalSetupError.shellMigrationFailed }
+                try backup.writeMarker(.migrated)
             }
         }
         // First setup may meet a file a crash left empty, and finishing its migration there is safe because nothing else has used it yet.
@@ -357,12 +358,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
             throw migrating ? LocalSetupError.shellMigrationFailed : error
         }
         guard try Self.hasMetadata(of: account, in: queue) else { throw LocalSetupError.damagedWorkspace }
-        if migrating {
-            try? backup.writeMarker(.init(state: .migrated, launchID: launchID))
-        } else if !allowCreation, let marker = backup.readMarker(), marker.launchID != launchID {
-            // A later launch opened the workspace with nothing left to migrate: the backup has done its job.
-            try? backup.retire()
-        }
+        // The backup is kept until the next release's migration replaces it: one small extra copy, never deleted automatically.
+        if migrating { try? backup.writeMarker(.migrated) }
         try protectExistingFiles(in: directory)
     }
 

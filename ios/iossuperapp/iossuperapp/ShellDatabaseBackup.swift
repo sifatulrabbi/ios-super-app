@@ -23,27 +23,29 @@ nonisolated struct ShellDatabaseBackup {
     var temporaryURL: URL { databaseURL.deletingLastPathComponent().appendingPathComponent("shell.backup.sqlite.tmp") }
     var markerURL: URL { databaseURL.deletingLastPathComponent().appendingPathComponent("shell.migration.json") }
 
-    /// What happened to the backup's migration. While a marker exists the backup is the last good copy and is never replaced:
-    /// a failed or partly applied migration leaves `migrating`, so a later attempt reuses the original backup.
-    struct Marker: Codable, Equatable {
-        enum State: String, Codable { case migrating, migrated }
-        var state: State
-        /// The app launch that wrote this state. The backup is discarded only by a clean open in a later launch.
-        var launchID: String
+    /// What the backup's migration reached. A failed, partly applied, or unchecked migration leaves `migrating`; only
+    /// `migrated` lets the next release replace the backup with a fresh copy.
+    enum MarkerState: String, Codable { case migrating, migrated }
+
+    enum MarkerReading: Equatable {
+        case absent
+        /// A migration started and was never confirmed: the backup is from before it.
+        case unresolved
+        case finished
+        /// The marker exists but can't be read. Treated like `unresolved`, so the backup is kept rather than replaced.
+        case unreadable
     }
 
-    func readMarker() -> Marker? {
-        (try? Data(contentsOf: markerURL)).flatMap { try? JSONDecoder().decode(Marker.self, from: $0) }
+    private struct MarkerFile: Codable { var state: MarkerState }
+
+    func readMarker() -> MarkerReading {
+        guard FileManager.default.fileExists(atPath: markerURL.path) else { return .absent }
+        guard let data = try? Data(contentsOf: markerURL), let file = try? JSONDecoder().decode(MarkerFile.self, from: data) else { return .unreadable }
+        return file.state == .migrated ? .finished : .unresolved
     }
 
-    func writeMarker(_ marker: Marker) throws {
-        try JSONEncoder().encode(marker).write(to: markerURL, options: [.atomic, .completeFileProtection])
-    }
-
-    /// Removes the backup and its marker once a later launch opened the workspace with nothing left to migrate.
-    func retire() throws {
-        try discard()
-        if FileManager.default.fileExists(atPath: markerURL.path) { try FileManager.default.removeItem(at: markerURL) }
+    func writeMarker(_ state: MarkerState) throws {
+        try JSONEncoder().encode(MarkerFile(state: state)).write(to: markerURL, options: [.atomic, .completeFileProtection])
     }
 
     /// Takes a checked backup, replacing any earlier one. Throws `shellBackupFailed`, leaving no temporary file, if it can't.
@@ -72,7 +74,7 @@ nonisolated struct ShellDatabaseBackup {
         }
     }
 
-    /// Removes the backup once the workspace has started successfully after the migration it protected.
+    /// Removes the backup. Only account removal uses it; the backup is otherwise kept until a later release replaces it.
     func discard() throws {
         if FileManager.default.fileExists(atPath: backupURL.path) {
             try FileManager.default.removeItem(at: backupURL)

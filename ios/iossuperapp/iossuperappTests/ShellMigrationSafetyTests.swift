@@ -14,9 +14,13 @@ struct ShellMigrationSafetyTests {
         try await service.createPIN(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
     }
 
-    private func service(root: URL, extra: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [], launch: String = "launch-1", configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }) -> LocalAccountSetupService {
-        LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials(), nowMilliseconds: { 1_900_000_000_000 }, extraWorkspaceMigrations: extra, configureBackup: configureBackup, launchID: launch)
+    private func service(root: URL, extra: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [], configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }) -> LocalAccountSetupService {
+        LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials(), nowMilliseconds: { 1_900_000_000_000 }, extraWorkspaceMigrations: extra, configureBackup: configureBackup)
     }
+
+    private static let addMore: (identifier: String, migrate: @Sendable (Database) throws -> Void) = ("test-v100-more", { db in
+        try db.execute(sql: "CREATE TABLE more_notes (text TEXT)")
+    })
 
     private func paths(_ root: URL) -> (database: URL, backup: URL) {
         let folder = root.appendingPathComponent("Accounts/\(Self.workspaceID)")
@@ -87,19 +91,56 @@ struct ShellMigrationSafetyTests {
         #expect(try !SQL.tables(paths(root).database).contains("release_notes"))
     }
 
-    /// Found in the ISA-21 data-safety review: "the next open" used to count, even an unlock later in the same launch.
-    @Test func theBackupLastsTheRestOfTheMigratingLaunchAndGoesAtTheNextLaunchsCleanOpen() async throws {
+    /// Decided after the ISA-21 data-safety review: no automatic "good start" retires the backup, because a crash loop on
+    /// the migrated schema is exactly when it is needed. It stays until a later release's migration replaces it.
+    @Test func theBackupStaysUntilTheNextReleaseReplacesItWithACopyOfTheMigratedDatabase() async throws {
         let root = newRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         try await readyWorkspace(root: root)
-        let migratingLaunch = service(root: root, extra: [Self.addNotes], launch: "launch-1")
-        try await migratingLaunch.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
-        try await migratingLaunch.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
-        #expect(FileManager.default.fileExists(atPath: paths(root).backup.path), "Kept through every open in the launch that migrated")
+        let firstRelease = service(root: root, extra: [Self.addNotes])
+        try await firstRelease.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        try await firstRelease.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        #expect(FileManager.default.fileExists(atPath: paths(root).backup.path), "Clean opens never delete it")
 
-        try await service(root: root, extra: [Self.addNotes], launch: "launch-2").openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        try await service(root: root, extra: [Self.addNotes, Self.addMore]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
 
-        #expect(!FileManager.default.fileExists(atPath: paths(root).backup.path))
+        #expect(try SQL.tables(paths(root).backup).contains("release_notes"), "The new backup is the database the finished migration produced")
+        #expect(try !SQL.tables(paths(root).backup).contains("more_notes"))
+    }
+
+    /// Found in the second ISA-21 data-safety review: a migration whose result failed its check used to lose its backup on the next launch.
+    @Test func aMigrationThatFailedItsCheckKeepsItsBackupAndIsCheckedAgainOnTheNextOpen() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        await #expect(throws: LocalSetupError.shellMigrationFailed) {
+            try await service(root: root, extra: [Self.addNotes]) { $0.checkIntegrity = { _ in false } }
+                .openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+
+        await #expect(throws: LocalSetupError.shellMigrationFailed) {
+            try await service(root: root, extra: [Self.addNotes]) { $0.checkIntegrity = { _ in false } }
+                .openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+        #expect(try !SQL.tables(paths(root).backup).contains("release_notes"), "Still the copy from before the release")
+
+        try await service(root: root, extra: [Self.addNotes]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        #expect(try !SQL.tables(paths(root).backup).contains("release_notes"), "A passing recheck confirms the migration but keeps the backup")
+    }
+
+    /// Found in the second ISA-21 data-safety review: an unreadable marker used to read as "no marker", letting a new backup replace the good one.
+    @Test func anUnreadableMarkerKeepsTheExistingBackup() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        let release = service(root: root, extra: [Self.addNotes, Self.failing])
+        await #expect(throws: LocalSetupError.shellMigrationFailed) { try await release.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID) }
+        let marker = paths(root).database.deletingLastPathComponent().appendingPathComponent("shell.migration.json")
+        try Data("{ truncated".utf8).write(to: marker)
+
+        await #expect(throws: LocalSetupError.shellMigrationFailed) { try await release.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID) }
+
+        #expect(try !SQL.tables(paths(root).backup).contains("release_notes"))
     }
 
     /// Found in the ISA-21 data-safety review: GRDB rolls back only the failing step, so the reopen after a partial
@@ -113,7 +154,7 @@ struct ShellMigrationSafetyTests {
         #expect(try SQL.tables(paths(root).database).contains("release_notes"), "The first step stayed applied")
 
         await #expect(throws: LocalSetupError.shellMigrationFailed) {
-            try await service(root: root, extra: [Self.addNotes, Self.failing], launch: "launch-2").openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+            try await service(root: root, extra: [Self.addNotes, Self.failing]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
         }
 
         #expect(try !SQL.tables(paths(root).backup).contains("release_notes"), "The backup is still the database from before the release")
@@ -127,10 +168,11 @@ struct ShellMigrationSafetyTests {
         try await service(root: root, extra: [Self.addNotes]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
 
         await #expect(throws: LocalSetupError.shellNewerThanApp) {
-            try await service(root: root, launch: "launch-2").openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+            try await service(root: root).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
         }
 
         #expect(FileManager.default.fileExists(atPath: paths(root).backup.path))
+        #expect(try SQL.tables(paths(root).database).contains("release_notes"), "The newer build's database is left as it was")
     }
 
     @Test func aMigrationThatLeavesTheDatabaseFailingItsIntegrityCheckIsReported() async throws {
