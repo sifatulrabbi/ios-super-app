@@ -35,9 +35,9 @@ import ModuleHost
     /// Starts a module that ignores cancellation, then stops everything and lets stopAll give up waiting for it.
     private func abandonStuckStart(_ host: ModuleHost, in workspace: any ModuleWorkspace) async {
         await host.start(in: workspace)
-        await eventually { timer.requested.count == 1 }
+        await eventually { timer.limitRequests == 1 }
         let stopping = Task { await host.stopAll() }
-        await eventually { timer.requested.count == 2 }
+        await eventually { timer.limitRequests == 2 }
         timer.fire()
         await stopping.value
     }
@@ -98,7 +98,7 @@ import ModuleHost
 
         // Timer 1 was the module's own startup limit; timer 2 is stopAll's bounded wait.
         let stopping = Task { await host.stopAll() }
-        await eventually { timer.requested.count == 2 }
+        await eventually { timer.limitRequests == 2 }
         timer.fire()
         await stopping.value
         await host.start(in: workspace)
@@ -120,7 +120,7 @@ import ModuleHost
         await host.start(in: workspace)
 
         let secondStop = Task { await host.stopAll() }
-        await eventually { timer.requested.count == 3 }
+        await eventually { timer.limitRequests == 3 }
         timer.fire()
         await secondStop.value
         #expect(host.tiles.isEmpty)

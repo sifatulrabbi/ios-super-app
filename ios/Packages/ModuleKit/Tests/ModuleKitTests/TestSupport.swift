@@ -27,8 +27,14 @@ final class ModuleLog: Sendable {
         /// Instances built and not yet returned from `stop()`, per module ID.
         var live: [String: Int] = [:]
         var violations: [String] = []
+        /// The accounts each module was ever built for.
+        var accounts: [String: Set<String>] = [:]
+        /// `start()` calls that have not returned yet, per module ID.
+        var startsRunning: [String: Int] = [:]
     }
     private let state = Mutex(State())
+
+    func accounts(_ id: String) -> Set<String> { state.withLock { $0.accounts[id] ?? [] } }
 
     func made(_ id: String) -> Int { state.withLock { $0.made[id, default: 0] } }
     func stopped(_ id: String) -> Int { state.withLock { $0.stopped[id, default: 0] } }
@@ -40,14 +46,21 @@ final class ModuleLog: Sendable {
         let id = context.moduleID.rawValue
         state.withLock {
             if $0.live[id, default: 0] > 0 { $0.violations.append("\(id): instance \($0.made[id, default: 0] + 1) built while \($0.live[id]!) earlier instance(s) still live") }
+            if $0.startsRunning[id, default: 0] > 0 { $0.violations.append("\(id): instance \($0.made[id, default: 0] + 1) built while an earlier start() was still running") }
             $0.made[id, default: 0] += 1
             $0.live[id, default: 0] += 1
             $0.contexts[id] = context
+            $0.accounts[id, default: []].insert(context.account.workosUserID)
         }
     }
 
+    fileprivate func recordStartBegan(_ id: String) { state.withLock { $0.startsRunning[id, default: 0] += 1 } }
+    fileprivate func recordStartEnded(_ id: String) { state.withLock { $0.startsRunning[id, default: 0] -= 1 } }
+
     fileprivate func recordStopped(_ id: String) {
         state.withLock {
+            // stop() must never overlap the instance's own start(), or the next instance could be built beside it.
+            if $0.startsRunning[id, default: 0] > 0 { $0.violations.append("\(id): stop() returned while a start() was still running") }
             $0.stopped[id, default: 0] += 1
             $0.live[id, default: 0] -= 1
             if $0.live[id, default: 0] < 0 { $0.violations.append("\(id): stopped more often than built") }
@@ -70,6 +83,8 @@ final class ScriptedModule: ShellModule {
     }
 
     func start() async throws {
+        log.recordStartBegan(id)
+        defer { log.recordStartEnded(id) }
         switch script {
         case .succeed: return
         case .fail: throw ScriptError()
@@ -95,13 +110,15 @@ extension ModuleEntry {
         enabledByDefault: Bool = true,
         log: ModuleLog = ModuleLog(),
         stopGate: Gate? = nil,
-        script: @escaping @Sendable () -> StartScript = { .succeed }
+        script: @escaping @Sendable () -> StartScript = { .succeed },
+        // After `script`, so existing trailing closures keep binding to `script`.
+        makeStopGate: @escaping @Sendable () -> Gate? = { nil }
     ) -> ModuleEntry {
         let descriptor = ModuleDescriptor(
             id: ModuleID(id), displayName: name, systemImage: "square", releaseVersion: "1.0.0",
             storageSchemaVersion: storageSchemaVersion, settingsSchemaVersion: 1, enabledByDefault: enabledByDefault
         )
-        return ModuleEntry(descriptor: descriptor) { ScriptedModule(context: $0, script: script(), log: log, stopGate: stopGate) }
+        return ModuleEntry(descriptor: descriptor) { ScriptedModule(context: $0, script: script(), log: log, stopGate: stopGate ?? makeStopGate()) }
     }
 }
 
@@ -143,6 +160,8 @@ final class ManualTimer: Sendable {
     private let state = Mutex<(requested: [Duration], waiters: [Int: CheckedContinuation<Void, Error>], next: Int)>(([], [:], 0))
 
     var requested: [Duration] { state.withLock { $0.requested } }
+    /// How many 30 s sleeps were requested: module startup limits and stopAll waits, leaving out the 10 s enabled-list read.
+    var limitRequests: Int { requested.filter { $0 == .seconds(30) }.count }
 
     var sleep: @Sendable (Duration) async throws -> Void {
         { [self] duration in try await self.wait(duration) }
@@ -189,6 +208,7 @@ final class FakeWorkspace: ModuleWorkspace {
 
     var enabledReads: Int { state.withLock { $0.enabledReads } }
     func setEnabled(_ enabled: Set<String>?) { state.withLock { $0.enabled = enabled } }
+    func setFailingStorage(_ ids: Set<String>) { state.withLock { $0.failingStorage = ids } }
 
     func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> {
         let enabled = state.withLock { s -> Set<String>? in s.enabledReads += 1; return s.enabled }

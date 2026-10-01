@@ -4,7 +4,8 @@ import Testing
 import ModuleKit
 import ModuleHost
 
-/// Small deterministic generator, so a failing seed replays exactly.
+/// Small deterministic generator. A failing seed replays the same choices; the exact timing between them still depends on
+/// the scheduler, so a rare failure may need a few reruns of that seed.
 struct SplitMix64: RandomNumberGenerator {
     private var state: UInt64
     init(seed: UInt64) { state = seed }
@@ -62,23 +63,40 @@ struct SplitMix64: RandomNumberGenerator {
             default: return .ignoreCancellationUntil(gates.make())
             }
         }
+        // About a third of instances get a stop() that blocks until its gate opens.
+        let stopGate: @Sendable () -> Gate? = { scriptSeeds.withLock { $0.next() % 3 == 0 } ? gates.make() : nil }
         let ids = ["dev.alpha", "dev.beta"]
-        let host = ModuleHost(registry: try ModuleRegistry(ids.map { .scripted(id: $0, name: $0, log: log, script: script) }), sleep: timer.sleep)
-        let workspaces = [FakeWorkspace(enabled: Set(ids)), FakeWorkspace(enabled: Set(ids), account: AccountContext(workosUserID: "user_02", workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ"))]
+        let host = ModuleHost(registry: try ModuleRegistry(ids.map { .scripted(id: $0, name: $0, log: log, script: script, makeStopGate: stopGate) }), sleep: timer.sleep)
+        // Account B has beta disabled, so beta must never be built for B.
+        let workspaces = [
+            FakeWorkspace(enabled: Set(ids)),
+            FakeWorkspace(enabled: ["dev.alpha"], account: AccountContext(workosUserID: "user_02", workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ")),
+        ]
+        let enabledSets: [Set<String>] = [Set(ids), ["dev.alpha"]]
         let pending = Pending()
 
-        for _ in 0..<30 {
-            switch Int(random.next() % 7) {
-            case 0, 1:
-                let workspace = workspaces[Int(random.next() % 2)]
-                pending.run { await host.start(in: workspace) }
+        for _ in 0..<40 {
+            let workspace = Int(random.next() % 2)
+            switch Int(random.next() % 10) {
+            case 0, 1: pending.run { await host.start(in: workspaces[workspace]) }
             case 2: pending.run { await host.stopAll() }
             case 3: host.retry(ModuleID(ids[Int(random.next() % 2)]))
-            case 4: pending.run { await host.reload() }
-            case 5: timer.fire()
+            case 4:
+                // Aim Retry at a tile that shows a failure, the only state it acts on.
+                if let failed = host.tiles.first(where: { if case .failed = $0.health { true } else { false } }) { host.retry(failed.id) }
+            case 5: pending.run { await host.reload() }
+            case 6:
+                // Make this workspace's enabled-list read fail, or recover, so reload has something to do.
+                workspaces[workspace].setEnabled(random.next() % 2 == 0 ? nil : enabledSets[workspace])
+            case 7: workspaces[workspace].setFailingStorage(random.next() % 3 == 0 ? [ids[Int(random.next() % 2)]] : [])
+            case 8: timer.fire()
             default: gates.openRandom(Int(random.next() % 64))
             }
             try await Task.sleep(for: .microseconds(Int(random.next() % 1_500)))
+        }
+        for (workspace, enabled) in zip(workspaces, enabledSets) {
+            workspace.setEnabled(enabled)
+            workspace.setFailingStorage([])
         }
 
         try await settle(until: { pending.isEmpty }, gates: gates, timer: timer)
@@ -86,6 +104,7 @@ struct SplitMix64: RandomNumberGenerator {
         try await settle(until: { pending.isEmpty && ids.allSatisfy { log.live($0) == 0 } }, gates: gates, timer: timer)
 
         #expect(log.violations.isEmpty, "seed \(seed): \(log.violations)")
+        #expect(!log.accounts("dev.beta").contains("user_02"), "seed \(seed): beta is disabled for account B and must never be built for it")
         #expect(host.tiles.isEmpty, "seed \(seed)")
         for id in ids { #expect(log.live(id) == 0, "seed \(seed): \(id) still has \(log.live(id)) live instance(s)") }
     }

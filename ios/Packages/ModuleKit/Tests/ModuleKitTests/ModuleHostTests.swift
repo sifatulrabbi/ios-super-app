@@ -65,9 +65,9 @@ import ModuleHost
         let gate = Gate()
         let host = try host([.scripted(id: "dev.hang", name: "Hang", log: log) { .waitFor(gate) }])
         await host.start(in: FakeWorkspace(enabled: ["dev.hang"]))
-        await eventually { timer.requested.count == 1 }
+        await eventually { timer.limitRequests == 1 }
 
-        #expect(timer.requested == [.seconds(30)])
+        #expect(timer.requested == [.seconds(10), .seconds(30)], "The enabled-list read, then the module's 30 s startup limit")
         timer.fire()
         await eventually { host.health(ModuleID("dev.hang")) == .failed(ModuleFailure(.startupTimeout)) }
         #expect(log.stopped("dev.hang") == 1)
@@ -82,7 +82,7 @@ import ModuleHost
         }])
         let id = ModuleID("dev.stuck")
         await host.start(in: FakeWorkspace(enabled: ["dev.stuck"]))
-        await eventually { timer.requested.count == 1 }
+        await eventually { timer.limitRequests == 1 }
         timer.fire()
 
         await eventually { host.health(id) == .stopping(ModuleFailure(.startupTimeout)) }
@@ -200,10 +200,10 @@ import ModuleHost
         let stuck = Gate()
         let host = try host([.scripted(id: "dev.stuck", name: "Stuck", log: log) { .ignoreCancellationUntil(stuck) }])
         await host.start(in: FakeWorkspace(enabled: ["dev.stuck"]))
-        await eventually { timer.requested.count == 1 }
+        await eventually { timer.limitRequests == 1 }
 
         let stopping = Task { await host.stopAll() }
-        await eventually { timer.requested.count == 2 }
+        await eventually { timer.limitRequests == 2 }
         #expect(timer.requested.last == .seconds(30), "stopAll waits at most the startup limit")
         timer.fire()
         await stopping.value
@@ -223,5 +223,58 @@ import ModuleHost
         await eventually { host.health(ModuleID("dev.one")) == .ready }
         #expect(log.made("dev.one") == 1)
         #expect(workspace.enabledReads == 1)
+    }
+
+    // MARK: Found in the review of the lane rewrite
+
+    @Test func aFailedStartShowsStoppingWhileItsStopRunsAndRetryWaits() async throws {
+        let stopHeld = Gate()
+        let host = try host([.scripted(id: "dev.broken", name: "Broken", log: log, stopGate: stopHeld) { .fail }])
+        let id = ModuleID("dev.broken")
+        await host.start(in: FakeWorkspace(enabled: ["dev.broken"]))
+
+        await eventually { host.health(id) == .stopping(ModuleFailure(.startupFailed)) }
+        host.retry(id)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(log.made("dev.broken") == 1)
+
+        stopHeld.open()
+        await eventually { host.health(id) == .failed(ModuleFailure(.startupFailed)) }
+    }
+
+    @Test func aStartThatFinishesAsTheLimitRunsOutCountsAsReady() async throws {
+        // A sleep that ignores cancellation, so the limit always "runs out" a moment after the instant start has finished.
+        let host = ModuleHost(registry: try ModuleRegistry([.scripted(id: "dev.quick", name: "Quick", log: log)]), sleep: { duration in
+            await Task.detached { try? await Task.sleep(for: .milliseconds(20)) }.value
+        })
+        await host.start(in: FakeWorkspace(enabled: ["dev.quick"]))
+
+        await eventually { host.health(ModuleID("dev.quick")) == .ready }
+        #expect(log.stopped("dev.quick") == 0)
+    }
+
+    @Test func aStalledEnabledListReadIsBoundedAndStopAllStillReturns() async throws {
+        final class StalledWorkspace: ModuleWorkspace {
+            let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            let gate = Gate()
+            func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> {
+                await gate.waitIgnoringCancellation()
+                return Set(descriptors.map(\.id))
+            }
+            func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { FileManager.default.temporaryDirectory }
+        }
+        let workspace = StalledWorkspace()
+        let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
+
+        let starting = Task { await host.start(in: workspace) }
+        await eventually { timer.requested.contains(.seconds(10)) }
+        timer.fire()
+        await starting.value
+        #expect(host.loadFailure == ModuleFailure(.stateUnavailable))
+
+        await host.stopAll()
+        workspace.gate.open()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(log.made("dev.one") == 0)
     }
 }

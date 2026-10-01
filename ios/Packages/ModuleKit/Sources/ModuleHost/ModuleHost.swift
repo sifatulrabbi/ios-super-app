@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import ModuleKit
 
 /// Why a module is not running. Two failures are equal when their codes match; the message is diagnostic text that never holds module data.
@@ -46,6 +47,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 @MainActor @Observable public final class ModuleHost {
     private let registry: ModuleRegistry
     private let startupLimit: Duration
+    /// How long reading the account's enabled modules may take. It is a small local database read.
+    private let stateReadLimit: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let loggerSubsystem: String
     /// One lane per module, created on first use and kept for the life of the host, so ordering spans workspaces.
@@ -65,11 +68,13 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     public init(
         registry: ModuleRegistry,
         startupLimit: Duration = .seconds(30),
+        stateReadLimit: Duration = .seconds(10),
         loggerSubsystem: String = "ModuleHost",
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.registry = registry
         self.startupLimit = startupLimit
+        self.stateReadLimit = stateReadLimit
         self.loggerSubsystem = loggerSubsystem
         self.sleep = sleep
     }
@@ -138,16 +143,30 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     private func load() async {
         guard let workspace else { return }
+        // Bounded, so a stalled read can't hold up stopAll or the next start behind it in the session chain.
+        let descriptors = registry.descriptors
+        let reading = Task { try await workspace.enabledModules(among: descriptors) }
+        let finished = await waitAtMost(stateReadLimit) { _ = await reading.result }
+        guard !Task.isCancelled else {
+            reading.cancel()
+            return
+        }
+        guard finished else {
+            reading.cancel()
+            loadFailure = ModuleFailure(.stateUnavailable, message: "Reading enabled modules took longer than \(stateReadLimit)")
+            publish()
+            return
+        }
         let enabled: Set<ModuleID>
-        do {
-            enabled = try await workspace.enabledModules(among: registry.descriptors)
-        } catch {
-            guard !Task.isCancelled else { return }
+        switch await reading.result {
+        case .success(let value):
+            enabled = value
+        case .failure(let error):
             loadFailure = ModuleFailure(.stateUnavailable, message: String(describing: type(of: error)))
             publish()
             return
         }
-        guard !Task.isCancelled, self.workspace?.account == workspace.account else { return }
+        guard self.workspace?.account == workspace.account else { return }
         loadFailure = nil
         active = registry.entries.map(\.descriptor.id).filter { enabled.contains($0) }
         for id in active { lane(for: id).enqueueStart(in: workspace) }
@@ -165,15 +184,25 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         await waitAtMost(startupLimit) { for stop in stops { await stop.value } }
     }
 
-    /// Runs `work` and returns when it finishes or when `limit` passes, whichever comes first. `work` keeps running afterwards.
-    private func waitAtMost(_ limit: Duration, for work: @escaping @Sendable () async -> Void) async {
+    /// Runs `work` and returns when it finishes, when `limit` passes, or when the caller is cancelled, whichever comes first.
+    /// Returns false when the limit ran out. `work` keeps running afterwards.
+    @discardableResult
+    private func waitAtMost(_ limit: Duration, for work: @escaping @Sendable () async -> Void) async -> Bool {
         let sleep = sleep
         let timer = Task { try await sleep(limit) }
+        let finished = Mutex(false)
         Task {
             await work()
+            finished.withLock { $0 = true }
             timer.cancel()
         }
-        _ = await timer.result
+        _ = await withTaskCancellationHandler {
+            await timer.result
+        } onCancel: {
+            timer.cancel()
+        }
+        // Work that finished as the limit ran out counts as finished.
+        return finished.withLock { $0 }
     }
 
     private func lane(for id: ModuleID) -> ModuleLane {
@@ -312,13 +341,16 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         let sleep = sleep
         let limit = startupLimit
         let timer = Task.detached { try await sleep(limit) }
+        let workFinished = Mutex(false)
         Task.detached {
             _ = await work.result
+            workFinished.withLock { $0 = true }
             timer.cancel()
         }
         running = (work, timer)
         // The timer ends early when the start finishes or a stop is requested, and runs out only on a timeout.
-        let timedOut = (try? await timer.value) != nil
+        // A start that finished as the timer ran out counts as finished, not as a timeout.
+        let timedOut = (try? await timer.value) != nil && !workFinished.withLock { $0 }
         running = nil
 
         let stopRequested = stopEpoch != epoch
@@ -336,8 +368,11 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         case .success:
             set(.ready(module))
         case .failure(let error):
+            let failure = ModuleFailure(.startupFailed, message: String(describing: type(of: error)))
+            // Like a timeout: Home shows the failure while stop() runs, and Retry waits until it returns.
+            set(.stopping(failure))
             await module.stop()
-            set(.idle, failure: ModuleFailure(.startupFailed, message: String(describing: type(of: error))))
+            set(.idle, failure: failure)
         }
     }
 
