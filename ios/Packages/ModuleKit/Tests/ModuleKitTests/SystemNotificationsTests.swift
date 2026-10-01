@@ -60,6 +60,26 @@ import ModuleKit
         #expect(inbox.records.map(\.id) == [id])
     }
 
+    /// Found in the ISA-25 review: the run was checked only before saving, so a module stopped (or a lock) during the save
+    /// still raised an iOS alert.
+    @Test func aModuleStoppedWhileItsEntryIsSavedGetsNoIOSAlert() async throws {
+        let system = FakeSystemNotifications(status: .granted)
+        let inbox = MemoryNotificationInbox()
+        let held = Gate()
+        inbox.holdNextAdd(until: held)
+        let run = ModuleRun(moduleID: ModuleID("dev.one"))
+        let notifications = context(system, inbox: inbox, run: run).notifications
+
+        let posting = Task { try await notifications.post(ModuleNotification(title: "Late", body: "", alsoDeliverToSystem: true)) }
+        await eventually { inbox.records.count == 1 }
+        run.markClosed()
+        held.open()
+        _ = try await posting.value
+
+        #expect(system.scheduled.isEmpty)
+        #expect(inbox.records.count == 1, "The in-app entry asked for while running is kept")
+    }
+
     @Test func aModuleAskingInContextPromptsOnceAndThenSeesTheAnswer() async throws {
         let system = FakeSystemNotifications(status: .notDetermined, answer: .denied)
         let permissions = context(system, inbox: MemoryNotificationInbox()).permissions

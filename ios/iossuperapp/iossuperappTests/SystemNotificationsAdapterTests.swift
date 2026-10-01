@@ -16,6 +16,21 @@ struct SystemNotificationsAdapterTests {
         #expect(UserNotificationsAdapter.status(of: authorization) == expected)
     }
 
+    /// Found in the ISA-25 review: a banner over the PIN screen would show a module's title and body before unlocking.
+    @Test func noBannerWhileLockedButTheAlertStillGoesToTheList() {
+        #expect(NotificationPresenter.options(unlocked: false) == [.list])
+        #expect(NotificationPresenter.options(unlocked: true) == [.banner, .list])
+    }
+
+    @Test func thePresenterStartsLockedAndFollowsTheShell() {
+        let presenter = NotificationPresenter()
+        #expect(presenter.isUnlocked == false, "Locked until the shell says Home is showing")
+        presenter.setUnlocked(true)
+        #expect(presenter.isUnlocked)
+        presenter.setUnlocked(false)
+        #expect(presenter.isUnlocked == false)
+    }
+
     @Test func everyStatusHasAPlainLabel() {
         #expect(PermissionsView.label(.granted) == "Allowed")
         #expect(PermissionsView.label(.denied) == "Not allowed")

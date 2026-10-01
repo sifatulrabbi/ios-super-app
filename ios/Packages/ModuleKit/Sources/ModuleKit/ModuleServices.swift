@@ -134,7 +134,9 @@ public enum PermissionError: Error, Equatable {
     case runClosed
 }
 
-/// The shell owns system permission prompts; modules ask through this service, only when a real action needs it.
+/// The shell owns system permission prompts; modules ask through this service, only when a real action needs it. The shell
+/// refuses a stopped module but can't tell a user's tap from a call in `start()`, so asking in context is each module's
+/// duty: call `request` from the action that needs the permission, never on launch.
 public protocol ModulePermissionService: Sendable {
     func status(of permission: SystemPermission) async -> PermissionStatus
     func request(_ permission: SystemPermission) async throws -> PermissionStatus

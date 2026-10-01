@@ -154,7 +154,7 @@ struct CapabilityRouterTests {
     }
 
     @Test func withoutAnInboxOrIOSDeliveryTheServicesSaySoInsteadOfPretending() async throws {
-        let noInbox = RunNotificationService(run: ModuleRun(moduleID: a), inbox: nil, workspaceID: "w", onPosted: {})
+        let noInbox = RunNotificationService(run: ModuleRun(moduleID: a), inbox: nil, workspaceID: "w", system: NoSystemNotifications(), onPosted: {})
         await #expect(throws: ShellServiceError.notAvailableYet) { try await noInbox.post(.init(title: "t", body: "b")) }
         let noSystem = RunPermissionService(run: ModuleRun(moduleID: a), system: NoSystemNotifications())
         await #expect(throws: ShellServiceError.notAvailableYet) { try await noSystem.request(.notifications) }

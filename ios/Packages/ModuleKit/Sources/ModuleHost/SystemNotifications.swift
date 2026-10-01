@@ -37,8 +37,8 @@ struct RunPermissionService: ModulePermissionService {
     }
 }
 
-/// The iOS request for one Notification Center entry. The ID starts with the workspace ID, so one account's pending
-/// requests can be found and cancelled together; `userInfo` carries identifiers only, never content.
+/// The iOS request for one Notification Center entry. The ID starts with the workspace ID so that logout (ISA-6) can remove
+/// one account's delivered and pending alerts together; nothing removes them yet. `userInfo` carries identifiers only.
 enum SystemNotificationRequest {
     static func id(workspaceID: String, notificationID: String) -> String { "\(workspaceID).\(notificationID)" }
     static func userInfo(workspaceID: String, notificationID: String) -> [String: String] {

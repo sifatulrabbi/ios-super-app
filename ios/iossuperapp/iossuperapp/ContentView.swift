@@ -42,6 +42,9 @@ struct ContentView: View {
         .task(id: coordinator.state) {
             await coordinator.waitOutLockout { try await Task.sleep(for: .seconds($0)) }
         }
+        .onChange(of: coordinator.state, initial: true) { _, state in
+            if case .home = state { NotificationPresenter.shared.setUnlocked(true) } else { NotificationPresenter.shared.setUnlocked(false) }
+        }
         .onChange(of: scenePhase) { _, phase in
             // A normal trip to the background proves running modules really used their storage; a crash never gets here.
             if phase == .background { Task { await host.confirmRunningModules() } }

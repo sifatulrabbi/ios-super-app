@@ -447,6 +447,16 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testGrantedPermissionShowsAllowedWithNoHintOrSettingsButton() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-notification-permission", "granted"])
+        openPermissions(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["permissionStatus.notifications"], "Allowed"))
+        XCTAssertFalse(app.buttons["permissionOpenSettings.notifications"].exists)
+        XCTAssertFalse(app.staticTexts["A module will ask when it needs it."].exists)
+    }
+
+    @MainActor
     private func openPermissions(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["settingsPermissions"]

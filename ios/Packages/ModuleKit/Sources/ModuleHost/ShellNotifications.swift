@@ -125,11 +125,12 @@ struct RunNotificationService: ModuleNotificationService {
     let run: ModuleRun
     let inbox: (any NotificationInbox)?
     let workspaceID: String
-    var system: any SystemNotifications = NoSystemNotifications()
+    let system: any SystemNotifications
     let onPosted: @MainActor @Sendable () -> Void
 
     /// Saves the in-app entry first, always. iOS delivery is extra: only when the module opted in and permission was already
-    /// granted, and its failure never fails the post. Posting never prompts.
+    /// granted, and its failure never fails the post. Posting never prompts. A module that stopped (or a workspace that
+    /// locked) while the entry was being saved gets no iOS alert: the run is checked again right before scheduling.
     @discardableResult
     func post(_ notification: ModuleNotification) async throws -> String {
         guard !run.isClosed else { throw NotificationError.runClosed }
@@ -137,7 +138,7 @@ struct RunNotificationService: ModuleNotificationService {
         guard let inbox else { throw ShellServiceError.notAvailableYet }
         let record = try await inbox.add(notification, from: run.moduleID)
         await onPosted()
-        if notification.alsoDeliverToSystem, await system.status() == .granted {
+        if notification.alsoDeliverToSystem, await system.status() == .granted, !run.isClosed {
             try? await system.schedule(
                 requestID: SystemNotificationRequest.id(workspaceID: workspaceID, notificationID: record.id),
                 title: record.title,

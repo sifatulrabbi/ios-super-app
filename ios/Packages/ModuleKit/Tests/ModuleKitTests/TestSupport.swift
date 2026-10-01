@@ -428,7 +428,9 @@ final class FakeSystemNotifications: SystemNotifications {
 
 /// An account's Notification Center in memory. `holdNextRead` lets a test hold one read open to reorder refreshes.
 final class MemoryNotificationInbox: NotificationInbox {
-    private let state = Mutex<(records: [NotificationRecord], next: Int, failing: Bool, heldRead: Gate?)>(([], 0, false, nil))
+    private let state = Mutex<(records: [NotificationRecord], next: Int, failing: Bool, heldRead: Gate?, heldAdd: Gate?)>(([], 0, false, nil, nil))
+    /// The next `add` stores its entry, then waits for `gate` before returning.
+    func holdNextAdd(until gate: Gate) { state.withLock { $0.heldAdd = gate } }
     var records: [NotificationRecord] { state.withLock { $0.records } }
     func setFailing(_ failing: Bool) { state.withLock { $0.failing = failing } }
     /// The next `recent` call takes its snapshot, then waits for `gate` before returning it.
@@ -437,13 +439,16 @@ final class MemoryNotificationInbox: NotificationInbox {
     var heldReadStarted: Bool { state.withLock { $0.heldRead == nil } }
 
     func add(_ notification: ModuleNotification, from moduleID: ModuleID) async throws -> NotificationRecord {
-        try state.withLock { s in
+        let (record, gate) = try state.withLock { s in
             if s.failing { throw ScriptError() }
             s.next += 1
             let record = NotificationRecord(id: String(format: "N%04d", s.next), moduleID: moduleID, title: notification.title, body: notification.body, destination: notification.destination, createdAtMilliseconds: Int64(s.next), readAtMilliseconds: nil)
             s.records.append(record)
-            return record
+            defer { s.heldAdd = nil }
+            return (record, s.heldAdd)
         }
+        await gate?.waitIgnoringCancellation()
+        return record
     }
 
     func snapshot(limit: Int) async throws -> NotificationSnapshot {

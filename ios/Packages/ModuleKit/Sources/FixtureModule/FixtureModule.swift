@@ -174,6 +174,7 @@ struct FixtureCounter: Sendable {
     func allowAlerts() async {
         do {
             alertsStatus = try await context.permissions.request(.notifications)
+            problem = nil
         } catch {
             problem = "Could not ask for alerts."
         }

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import ModuleKit
 import ModuleHost
 import UserNotifications
@@ -38,7 +39,18 @@ nonisolated struct UserNotificationsAdapter: SystemNotifications {
 final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationPresenter()
 
+    /// Set by the root view: true only on Home, after the PIN.
+    nonisolated private let unlocked = Mutex(false)
+
+    nonisolated func setUnlocked(_ value: Bool) { unlocked.withLock { $0 = value } }
+    nonisolated var isUnlocked: Bool { unlocked.withLock { $0 } }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list]
+        Self.options(unlocked: isUnlocked)
+    }
+
+    /// No banner over the PIN screen: a module's title and body would show before the user unlocked. It still goes to the list.
+    nonisolated static func options(unlocked: Bool) -> UNNotificationPresentationOptions {
+        unlocked ? [.banner, .list] : [.list]
     }
 }
