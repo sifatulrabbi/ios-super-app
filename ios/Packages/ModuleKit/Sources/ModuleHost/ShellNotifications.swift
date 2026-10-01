@@ -26,12 +26,24 @@ public struct NotificationRecord: Sendable, Equatable, Identifiable {
 }
 
 /// The account's persisted Notification Center. There is no delete in V1: entries are kept, only their read state changes.
+/// Each workspace hands out its own inbox holding only that account's entries, so isolation comes from the workspace, and
+/// the port takes no account. Entry IDs are canonical uppercase ULIDs.
 public protocol NotificationInbox: Sendable {
     func add(_ notification: ModuleNotification, from moduleID: ModuleID) async throws -> NotificationRecord
-    /// Newest first.
-    func recent(limit: Int) async throws -> [NotificationRecord]
+    /// The newest `limit` entries and the unread count across all entries, read together so they always agree.
+    func snapshot(limit: Int) async throws -> NotificationSnapshot
     func setRead(_ read: Bool, id: String) async throws
-    func unreadCount() async throws -> Int
+}
+
+public struct NotificationSnapshot: Sendable, Equatable {
+    /// Newest first.
+    public let entries: [NotificationRecord]
+    public let unreadCount: Int
+
+    public init(entries: [NotificationRecord], unreadCount: Int) {
+        self.entries = entries
+        self.unreadCount = unreadCount
+    }
 }
 
 /// What the Notifications screen and the fixed Home item show for the open workspace.
@@ -48,15 +60,20 @@ public protocol NotificationInbox: Sendable {
     private var account: AccountContext?
     /// Only the newest refresh may publish, so a slow older read can't overwrite a newer one.
     private var generation = 0
+    /// The latest background refresh, so tests can wait for it instead of sleeping.
+    private(set) var refreshing: Task<Void, Never>?
 
     public init() {}
 
     public func setRead(_ read: Bool, id: String) async {
         guard let inbox else { return }
+        let account = account
         do {
             try await inbox.setRead(read, id: id)
             await refresh()
         } catch {
+            // A lock or account switch during the write must not show this on the next account's screen.
+            guard account == self.account else { return }
             problem = "Could not update that notification."
         }
     }
@@ -66,7 +83,7 @@ public protocol NotificationInbox: Sendable {
         detach()
         self.inbox = inbox
         self.account = account
-        Task { await refresh() }
+        refreshing = Task { await refresh() }
     }
 
     func detach() {
@@ -78,10 +95,10 @@ public protocol NotificationInbox: Sendable {
         problem = nil
     }
 
-    /// A module posted into `account`'s inbox. Ignored once another account (or none) is open.
-    func didPost(for account: AccountContext) async {
-        guard account == self.account else { return }
-        await refresh()
+    /// A module posted. Refreshes in the background, so posting never waits for the screen. A post that finished after an
+    /// account switch just refreshes the current account's inbox, which is harmless.
+    func didPost() {
+        refreshing = Task { await refresh() }
     }
 
     func refresh() async {
@@ -89,11 +106,10 @@ public protocol NotificationInbox: Sendable {
         generation += 1
         let mine = generation
         do {
-            let entries = try await inbox.recent(limit: Self.shownLimit)
-            let unread = try await inbox.unreadCount()
+            let snapshot = try await inbox.snapshot(limit: Self.shownLimit)
             guard mine == generation else { return }
-            self.entries = entries
-            unreadCount = unread
+            entries = snapshot.entries
+            unreadCount = snapshot.unreadCount
             problem = nil
         } catch {
             guard mine == generation else { return }
@@ -102,20 +118,21 @@ public protocol NotificationInbox: Sendable {
     }
 }
 
-/// The notification service a module sees: it posts in the name of its own run only, into the account it started in.
+/// The notification service a module sees: it posts in the name of its own run only, into the inbox of the account it
+/// started in. A post made after the run closed is refused; one already in flight when it closes still lands, because
+/// it was asked for while the module ran and V1 has no delete to undo it.
 struct RunNotificationService: ModuleNotificationService {
     let run: ModuleRun
     let inbox: (any NotificationInbox)?
-    let account: AccountContext
-    let onPosted: @MainActor @Sendable (AccountContext) async -> Void
+    let onPosted: @MainActor @Sendable () -> Void
 
     @discardableResult
     func post(_ notification: ModuleNotification) async throws -> String {
-        try notification.validate()
         guard !run.isClosed else { throw NotificationError.runClosed }
+        try notification.validate()
         guard let inbox else { throw ShellServiceError.notAvailableYet }
         let record = try await inbox.add(notification, from: run.moduleID)
-        await onPosted(account)
+        await onPosted()
         return record.id
     }
 }

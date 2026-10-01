@@ -535,7 +535,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             },
             onActivityTitle: { [weak self] id, title in self?.setActivityTitle(title, for: id) },
             onFullScreen: { [weak self] id, on in self?.requestFullScreen(on, for: id) },
-            onNotificationPosted: { [weak self] account in await self?.notifications.didPost(for: account) }
+            onNotificationPosted: { [weak self] in self?.notifications.didPost() }
         )
         lanes[id] = lane
         return lane
@@ -566,7 +566,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private let onReturnHome: @MainActor (ModuleID) -> Void
     private let onActivityTitle: @MainActor (ModuleID, String?) -> Void
     private let onFullScreen: @MainActor (ModuleID, Bool) -> Void
-    private let onNotificationPosted: @MainActor @Sendable (AccountContext) async -> Void
+    private let onNotificationPosted: @MainActor @Sendable () -> Void
 
     /// The open run: from building the instance until it is closed, right before `stop()`.
     private var run: ModuleRun?
@@ -595,7 +595,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         onReturnHome: @escaping @MainActor (ModuleID) -> Void,
         onActivityTitle: @escaping @MainActor (ModuleID, String?) -> Void,
         onFullScreen: @escaping @MainActor (ModuleID, Bool) -> Void,
-        onNotificationPosted: @escaping @MainActor @Sendable (AccountContext) async -> Void
+        onNotificationPosted: @escaping @MainActor @Sendable () -> Void
     ) {
         self.entry = entry
         self.startupLimit = startupLimit
@@ -723,7 +723,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
                     self.onFullScreen(descriptor.id, on)
                 }
             ),
-            notifications: RunNotificationService(run: run, inbox: workspace.notificationInbox, account: workspace.account, onPosted: onNotificationPosted),
+            notifications: RunNotificationService(run: run, inbox: workspace.notificationInbox, onPosted: onNotificationPosted),
             permissions: UnavailablePermissionService()
         ))
         let work = Task.detached { try await module.start() }

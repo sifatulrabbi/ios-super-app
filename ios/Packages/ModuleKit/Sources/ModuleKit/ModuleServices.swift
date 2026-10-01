@@ -87,6 +87,7 @@ public struct ModuleNotification: Sendable, Equatable {
     /// Where a tap should take the user inside the module. Opaque to the shell; the module validates it when opened.
     public let destination: String?
     /// Also show it as an iOS notification when permission was already granted. The shell never prompts for this.
+    /// Not acted on yet: iOS delivery arrives in ISA-10's second slice; until then only the in-app entry is made.
     public let alsoDeliverToSystem: Bool
 
     public init(title: String, body: String, destination: String? = nil, alsoDeliverToSystem: Bool = false) {

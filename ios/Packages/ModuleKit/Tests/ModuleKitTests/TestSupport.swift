@@ -386,7 +386,7 @@ extension ModuleContext {
             settings: ModuleSettings(storage: settings),
             capabilities: RunCapabilityBus(router: router, run: run),
             shell: shell.interaction,
-            notifications: RunNotificationService(run: run, inbox: inbox, account: account, onPosted: { _ in }),
+            notifications: RunNotificationService(run: run, inbox: inbox, onPosted: {}),
             permissions: UnavailablePermissionService()
         )
     }
@@ -412,11 +412,12 @@ final class MemoryNotificationInbox: NotificationInbox {
         }
     }
 
-    func recent(limit: Int) async throws -> [NotificationRecord] {
+    func snapshot(limit: Int) async throws -> NotificationSnapshot {
         let (snapshot, gate) = try state.withLock { s in
             if s.failing { throw ScriptError() }
             defer { s.heldRead = nil }
-            return (Array(s.records.reversed().prefix(limit)), s.heldRead)
+            let snapshot = NotificationSnapshot(entries: Array(s.records.reversed().prefix(limit)), unreadCount: s.records.filter { !$0.isRead }.count)
+            return (snapshot, s.heldRead)
         }
         await gate?.waitIgnoringCancellation()
         return snapshot
@@ -427,13 +428,6 @@ final class MemoryNotificationInbox: NotificationInbox {
             if s.failing { throw ScriptError() }
             guard let index = s.records.firstIndex(where: { $0.id == id }) else { return }
             s.records[index].readAtMilliseconds = read ? 1 : nil
-        }
-    }
-
-    func unreadCount() async throws -> Int {
-        try state.withLock { s in
-            if s.failing { throw ScriptError() }
-            return s.records.filter { !$0.isRead }.count
         }
     }
 }

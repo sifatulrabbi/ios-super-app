@@ -112,12 +112,12 @@ import ModuleKit
         #expect(host.notifications.unreadCount == 0)
 
         await host.start(in: second)
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(host.notifications.entries.isEmpty, "Account isolation: the second workspace has its own inbox")
+        await host.notifications.refreshing?.value
+        #expect(host.notifications.entries.isEmpty, "The second workspace reads only its own inbox")
+        #expect(host.notifications.problem == nil)
     }
 
-    /// A module that posted just before a lock must not make the next account's center show the old account's count.
-    @Test func aLatePostForAnAccountThatIsNoLongerOpenIsIgnored() async throws {
+    @Test func aModulesServiceIsRefusedOnceTheWorkspaceIsLocked() async throws {
         let first = FakeWorkspace(enabled: ["dev.poster"])
         let poster = PosterModule.Box()
         let host = try host([PosterModule.entry(id: "dev.poster", box: poster)])
@@ -145,8 +145,59 @@ import ModuleKit
         #expect(host.notifications.entries.map(\.title) == ["New"])
 
         held.open()
-        try await Task.sleep(for: .milliseconds(20))
+        await host.notifications.refreshing?.value
         #expect(host.notifications.entries.map(\.title) == ["New"], "The held, older snapshot was dropped")
+    }
+
+    @Test func theUnreadCountCoversEntriesBeyondTheShownList() async throws {
+        let workspace = FakeWorkspace(enabled: [])
+        for index in 0...ShellNotifications.shownLimit { _ = try await workspace.inbox.add(ModuleNotification(title: "N\(index)", body: ""), from: ModuleID("dev.a")) }
+        let host = try host([.scripted(id: "dev.a", name: "A", log: log)])
+        await host.start(in: workspace)
+        await host.notifications.refreshing?.value
+
+        #expect(host.notifications.entries.count == ShellNotifications.shownLimit)
+        #expect(host.notifications.unreadCount == ShellNotifications.shownLimit + 1)
+    }
+
+    @Test func aFailedPostReachesTheModuleAndChangesNothing() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.poster"])
+        let poster = PosterModule.Box()
+        let host = try host([PosterModule.entry(id: "dev.poster", box: poster)])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.poster")) == .ready }
+        workspace.inbox.setFailing(true)
+
+        await #expect(throws: ScriptError.self) { try await poster.post(ModuleNotification(title: "Lost", body: "")) }
+        #expect(host.notifications.unreadCount == 0)
+    }
+
+    @Test func twoModulesPostsAreEachAttributedToTheirOwnModule() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.one", "dev.two"])
+        let one = PosterModule.Box()
+        let two = PosterModule.Box()
+        let host = try host([PosterModule.entry(id: "dev.one", box: one), PosterModule.entry(id: "dev.two", box: two)])
+        await host.start(in: workspace)
+        await eventually { host.tiles.allSatisfy { $0.health == .ready } }
+
+        try await one.post(ModuleNotification(title: "From one", body: ""))
+        try await two.post(ModuleNotification(title: "From two", body: ""))
+
+        await eventually { host.notifications.entries.count == 2 }
+        #expect(Set(host.notifications.entries.map { "\($0.moduleID.rawValue):\($0.title)" }) == ["dev.one:From one", "dev.two:From two"])
+    }
+
+    @Test func aFailedReadStateChangeIsReported() async throws {
+        let workspace = FakeWorkspace(enabled: [])
+        let entry = try await workspace.inbox.add(ModuleNotification(title: "One", body: ""), from: ModuleID("dev.a"))
+        let host = try host([.scripted(id: "dev.a", name: "A", log: log)])
+        await host.start(in: workspace)
+        await host.notifications.refreshing?.value
+        workspace.inbox.setFailing(true)
+
+        await host.notifications.setRead(true, id: entry.id)
+
+        #expect(host.notifications.problem == "Could not update that notification.")
     }
 
     @Test func anUnreadableInboxIsReportedAndTheNextSuccessClearsIt() async throws {

@@ -154,7 +154,7 @@ struct CapabilityRouterTests {
     }
 
     @Test func placeholdersSayTheServiceIsNotAvailableYet() async throws {
-        let noInbox = RunNotificationService(run: ModuleRun(moduleID: a), inbox: nil, account: AccountContext(workosUserID: "u", workspaceID: "w"), onPosted: { _ in })
+        let noInbox = RunNotificationService(run: ModuleRun(moduleID: a), inbox: nil, onPosted: {})
         await #expect(throws: ShellServiceError.notAvailableYet) { try await noInbox.post(.init(title: "t", body: "b")) }
         await #expect(throws: ShellServiceError.notAvailableYet) { try await UnavailablePermissionService().request(.notifications) }
         #expect(await UnavailablePermissionService().status(of: .notifications) == .notDetermined)

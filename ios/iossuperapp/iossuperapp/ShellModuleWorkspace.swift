@@ -37,6 +37,12 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         return ShellModuleSessionStore(open: { try Self.openShellDatabase(directory: directory, workspaceID: workspaceID) }, nowMilliseconds: nowMilliseconds, makeSessionID: makeSessionID)
     }
 
+    var notificationInbox: (any NotificationInbox)? {
+        let directory = workspaceDirectory
+        let workspaceID = account.workspaceID
+        return ShellNotificationInbox(open: { try Self.openShellDatabase(directory: directory, workspaceID: workspaceID) }, nowMilliseconds: nowMilliseconds, makeID: makeSessionID)
+    }
+
     func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> {
         let saved = try await Self.openShellDatabase(directory: workspaceDirectory, workspaceID: account.workspaceID, readonly: true).read { db in
             try Dictionary(Row.fetchAll(db, sql: "SELECT module_id, enabled FROM module_state").map { (ModuleID($0["module_id"] as String), ($0["enabled"] as Int) == 1) }, uniquingKeysWith: { first, _ in first })
@@ -212,6 +218,45 @@ nonisolated struct ShellModuleSettingsStorage: ModuleSettingsStorage {
                 INSERT INTO module_settings (module_id, schema_version, payload_json, updated_at_ms) VALUES (?, ?, ?, ?)
                 ON CONFLICT(module_id) DO UPDATE SET schema_version = excluded.schema_version, payload_json = excluded.payload_json, updated_at_ms = excluded.updated_at_ms
                 """, arguments: [moduleID.rawValue, settings.schemaVersion, json, now])
+        }
+    }
+}
+
+/// The account's `notifications` table. Rows are only added and marked read or unread; V1 never deletes them.
+nonisolated struct ShellNotificationInbox: NotificationInbox {
+    let open: @Sendable () throws -> DatabaseQueue
+    let nowMilliseconds: @Sendable () -> Int64
+    let makeID: @Sendable () throws -> String
+
+    func add(_ notification: ModuleNotification, from moduleID: ModuleID) async throws -> NotificationRecord {
+        try notification.validate()
+        let record = NotificationRecord(id: try makeID(), moduleID: moduleID, title: notification.title, body: notification.body, destination: notification.destination, createdAtMilliseconds: nowMilliseconds(), readAtMilliseconds: nil)
+        try await open().write { db in
+            try db.execute(sql: "INSERT INTO notifications (notification_id, module_id, title, body, destination, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)", arguments: [record.id, moduleID.rawValue, record.title, record.body, record.destination, record.createdAtMilliseconds])
+        }
+        return record
+    }
+
+    /// One read transaction, so the list and the count always agree.
+    func snapshot(limit: Int) async throws -> NotificationSnapshot {
+        try await open().read { db in
+            let entries = try Row.fetchAll(db, sql: "SELECT * FROM notifications ORDER BY created_at_ms DESC, notification_id DESC LIMIT ?", arguments: [limit]).map {
+                NotificationRecord(id: $0["notification_id"], moduleID: ModuleID($0["module_id"] as String), title: $0["title"], body: $0["body"], destination: $0["destination"], createdAtMilliseconds: $0["created_at_ms"], readAtMilliseconds: $0["read_at_ms"])
+            }
+            let unread = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM notifications WHERE read_at_ms IS NULL") ?? 0
+            return NotificationSnapshot(entries: entries, unreadCount: unread)
+        }
+    }
+
+    func setRead(_ read: Bool, id: String) async throws {
+        let now = nowMilliseconds()
+        try await open().write { db in
+            if read {
+                // Keeps the first read time when marked read twice.
+                try db.execute(sql: "UPDATE notifications SET read_at_ms = ? WHERE notification_id = ? AND read_at_ms IS NULL", arguments: [now, id])
+            } else {
+                try db.execute(sql: "UPDATE notifications SET read_at_ms = NULL WHERE notification_id = ?", arguments: [id])
+            }
         }
     }
 }
