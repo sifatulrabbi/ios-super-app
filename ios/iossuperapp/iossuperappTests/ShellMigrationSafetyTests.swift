@@ -14,8 +14,8 @@ struct ShellMigrationSafetyTests {
         try await service.createPIN(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
     }
 
-    private func service(root: URL, extra: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [], configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }) -> LocalAccountSetupService {
-        LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials(), nowMilliseconds: { 1_900_000_000_000 }, extraWorkspaceMigrations: extra, configureBackup: configureBackup)
+    private func service(root: URL, extra: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [], launch: String = "launch-1", configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }) -> LocalAccountSetupService {
+        LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials(), nowMilliseconds: { 1_900_000_000_000 }, extraWorkspaceMigrations: extra, configureBackup: configureBackup, launchID: launch)
     }
 
     private func paths(_ root: URL) -> (database: URL, backup: URL) {
@@ -87,17 +87,62 @@ struct ShellMigrationSafetyTests {
         #expect(try !SQL.tables(paths(root).database).contains("release_notes"))
     }
 
-    @Test func theBackupIsRemovedByTheNextGoodStartAfterTheMigration() async throws {
+    /// Found in the ISA-21 data-safety review: "the next open" used to count, even an unlock later in the same launch.
+    @Test func theBackupLastsTheRestOfTheMigratingLaunchAndGoesAtTheNextLaunchsCleanOpen() async throws {
         let root = newRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         try await readyWorkspace(root: root)
-        let upgraded = service(root: root, extra: [Self.addNotes])
-        try await upgraded.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
-        #expect(FileManager.default.fileExists(atPath: paths(root).backup.path), "Kept through the start that migrated")
+        let migratingLaunch = service(root: root, extra: [Self.addNotes], launch: "launch-1")
+        try await migratingLaunch.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        try await migratingLaunch.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        #expect(FileManager.default.fileExists(atPath: paths(root).backup.path), "Kept through every open in the launch that migrated")
 
-        try await upgraded.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        try await service(root: root, extra: [Self.addNotes], launch: "launch-2").openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
 
         #expect(!FileManager.default.fileExists(atPath: paths(root).backup.path))
+    }
+
+    /// Found in the ISA-21 data-safety review: GRDB rolls back only the failing step, so the reopen after a partial
+    /// migration used to replace the good backup with the half-migrated database.
+    @Test func aReopenAfterAPartlyAppliedMigrationKeepsTheOriginalBackup() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        let release = service(root: root, extra: [Self.addNotes, Self.failing])
+        await #expect(throws: LocalSetupError.shellMigrationFailed) { try await release.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID) }
+        #expect(try SQL.tables(paths(root).database).contains("release_notes"), "The first step stayed applied")
+
+        await #expect(throws: LocalSetupError.shellMigrationFailed) {
+            try await service(root: root, extra: [Self.addNotes, Self.failing], launch: "launch-2").openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+
+        #expect(try !SQL.tables(paths(root).backup).contains("release_notes"), "The backup is still the database from before the release")
+    }
+
+    /// Found in the ISA-21 data-safety review: an older build ignores migrations it doesn't know and used to discard the backup.
+    @Test func aDatabaseMigratedByANewerBuildIsRefusedAndTheBackupKept() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        try await service(root: root, extra: [Self.addNotes]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+
+        await #expect(throws: LocalSetupError.shellNewerThanApp) {
+            try await service(root: root, launch: "launch-2").openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+
+        #expect(FileManager.default.fileExists(atPath: paths(root).backup.path))
+    }
+
+    @Test func aMigrationThatLeavesTheDatabaseFailingItsIntegrityCheckIsReported() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+
+        await #expect(throws: LocalSetupError.shellMigrationFailed) {
+            try await service(root: root, extra: [Self.addNotes]) { $0.checkIntegrity = { _ in false } }
+                .openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+        #expect(FileManager.default.fileExists(atPath: paths(root).backup.path))
     }
 
     @Test func restorePutsTheLastGoodCopyBackForAReadyAccount() async throws {

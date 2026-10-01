@@ -19,6 +19,8 @@ nonisolated enum LocalSetupError: Error, Equatable {
     case shellBackupFailed
     /// A shell database migration failed; it rolled back and the last-good copy is kept.
     case shellMigrationFailed
+    /// A newer build migrated this account's shell database; this build refuses to run on it and keeps the backup.
+    case shellNewerThanApp
     case noShellBackup
 }
 
@@ -73,6 +75,9 @@ actor LocalAccountSetupService: LocalSetupServicing {
     private let extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)]
     /// Shapes the backup a migration takes. Tests use it to simulate low free space or a kill midway.
     private let configureBackup: @Sendable (inout ShellDatabaseBackup) -> Void
+    /// Identifies this app launch, so a migration's backup is kept for the rest of the launch that migrated.
+    private let launchID: String
+    static let currentLaunchID = UUID().uuidString
 
     init(
         rootURL: URL,
@@ -82,8 +87,10 @@ actor LocalAccountSetupService: LocalSetupServicing {
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
         bootClock: BootClock = .system,
         extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [],
-        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }
+        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in },
+        launchID: String = LocalAccountSetupService.currentLaunchID
     ) {
+        self.launchID = launchID
         self.rootURL = rootURL
         self.credentialStore = credentialStore
         self.pinHasher = pinHasher
@@ -95,7 +102,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
     }
 
     /// Puts the last-good copy of a ready account's `shell.sqlite` back, moving the current files aside. Never automatic:
-    /// only the recovery screen calls it, after the user chooses to.
+    /// only the recovery screen calls it, after the user chooses to. The caller must have stopped the module host first:
+    /// a connection still open on the old file would keep writing to the copy that was moved aside.
     func restoreShellBackup(accountID: String, workspaceID: String) throws {
         _ = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
         try ShellDatabaseBackup(databaseURL: shellDatabaseURL(workspaceID)).restore(stamp: String(nowMilliseconds()))
@@ -327,21 +335,34 @@ actor LocalAccountSetupService: LocalSetupServicing {
                   try Self.hasMetadata(of: account, in: queue) else {
                 throw LocalSetupError.damagedWorkspace
             }
+            // A newer build migrated this database. This build ignores what it doesn't know, so it must not run on it or touch the backup.
+            guard !(try queue.read { try migrator.hasBeenSuperseded($0) }) else { throw LocalSetupError.shellNewerThanApp }
             // A release adds migrations: keep a checked last-good copy first. If it can't be taken, nothing is migrated.
+            // A marker left by an earlier attempt means the backup already holds the copy from before that attempt; keep it.
             migrating = !(try queue.read { try migrator.hasCompletedMigrations($0) })
-            if migrating { try backup.take(from: queue) }
+            if migrating {
+                if backup.readMarker() == nil || !FileManager.default.fileExists(atPath: backup.backupURL.path) {
+                    try backup.take(from: queue)
+                }
+                try backup.writeMarker(.init(state: .migrating, launchID: launchID))
+            }
         }
         // First setup may meet a file a crash left empty, and finishing its migration there is safe because nothing else has used it yet.
         do {
             try migrator.migrate(queue)
-            if migrating, try queue.read({ try String.fetchOne($0, sql: "PRAGMA quick_check") }) != "ok" { throw LocalSetupError.shellMigrationFailed }
+            if migrating, try !backup.checkIntegrity(queue) { throw LocalSetupError.shellMigrationFailed }
         } catch {
-            // GRDB rolls a failing migration back; the backup taken above stays as the last good copy.
+            // GRDB rolls back only the failing step; earlier steps stay applied. The marker stays `migrating`, so the backup
+            // from before this release is never replaced by the partly migrated database.
             throw migrating ? LocalSetupError.shellMigrationFailed : error
         }
         guard try Self.hasMetadata(of: account, in: queue) else { throw LocalSetupError.damagedWorkspace }
-        // The open after a migration's open is its "next good start": the backup has done its job.
-        if !allowCreation, !migrating { try? backup.discard() }
+        if migrating {
+            try? backup.writeMarker(.init(state: .migrated, launchID: launchID))
+        } else if !allowCreation, let marker = backup.readMarker(), marker.launchID != launchID {
+            // A later launch opened the workspace with nothing left to migrate: the backup has done its job.
+            try? backup.retire()
+        }
         try protectExistingFiles(in: directory)
     }
 

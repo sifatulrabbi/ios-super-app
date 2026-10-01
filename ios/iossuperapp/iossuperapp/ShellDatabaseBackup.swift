@@ -14,9 +14,37 @@ nonisolated struct ShellDatabaseBackup {
     }
     /// Runs between the checked copy and the rename. Tests use it to stand in for the app being killed there.
     var afterCopy: () throws -> Void = {}
+    /// Checks a database after a migration. Replaceable in tests, to reach the failed-check path.
+    var checkIntegrity: (any DatabaseReader) throws -> Bool = { database in
+        try database.read { try String.fetchOne($0, sql: "PRAGMA quick_check") } == "ok"
+    }
 
     var backupURL: URL { databaseURL.deletingLastPathComponent().appendingPathComponent("shell.backup.sqlite") }
     var temporaryURL: URL { databaseURL.deletingLastPathComponent().appendingPathComponent("shell.backup.sqlite.tmp") }
+    var markerURL: URL { databaseURL.deletingLastPathComponent().appendingPathComponent("shell.migration.json") }
+
+    /// What happened to the backup's migration. While a marker exists the backup is the last good copy and is never replaced:
+    /// a failed or partly applied migration leaves `migrating`, so a later attempt reuses the original backup.
+    struct Marker: Codable, Equatable {
+        enum State: String, Codable { case migrating, migrated }
+        var state: State
+        /// The app launch that wrote this state. The backup is discarded only by a clean open in a later launch.
+        var launchID: String
+    }
+
+    func readMarker() -> Marker? {
+        (try? Data(contentsOf: markerURL)).flatMap { try? JSONDecoder().decode(Marker.self, from: $0) }
+    }
+
+    func writeMarker(_ marker: Marker) throws {
+        try JSONEncoder().encode(marker).write(to: markerURL, options: [.atomic, .completeFileProtection])
+    }
+
+    /// Removes the backup and its marker once a later launch opened the workspace with nothing left to migrate.
+    func retire() throws {
+        try discard()
+        if FileManager.default.fileExists(atPath: markerURL.path) { try FileManager.default.removeItem(at: markerURL) }
+    }
 
     /// Takes a checked backup, replacing any earlier one. Throws `shellBackupFailed`, leaving no temporary file, if it can't.
     func take(from source: any DatabaseReader) throws {
@@ -66,8 +94,12 @@ nonisolated struct ShellDatabaseBackup {
                 try files.moveItem(at: file, to: aside.appendingPathComponent(file.lastPathComponent))
             }
         }
-        try files.copyItem(at: backupURL, to: databaseURL)
-        try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: databaseURL.path)
+        // Copy under a temporary name first, so a failed copy never leaves a partial file under the live name.
+        let incoming = URL(fileURLWithPath: databaseURL.path + ".restoring")
+        try? files.removeItem(at: incoming)
+        try files.copyItem(at: backupURL, to: incoming)
+        try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: incoming.path)
+        try files.moveItem(at: incoming, to: databaseURL)
         return aside
     }
 
