@@ -48,6 +48,11 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         try await migrator(for: descriptor, migration: migration).prepare()
     }
 
+    func storageConfirmed(for descriptor: ModuleDescriptor) async {
+        // Best effort: an unconfirmed migration only keeps its old copy a little longer.
+        try? migrator(for: descriptor, migration: nil).confirm()
+    }
+
     func storageStarted(for descriptor: ModuleDescriptor) async {
         // Best effort: if removing the old copy fails, the next start finds both folders, paired by the journal, and tries again.
         try? migrator(for: descriptor, migration: nil).finishAfterStart()

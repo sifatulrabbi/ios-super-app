@@ -435,7 +435,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
                     started_at_ms INTEGER NOT NULL,
                     finished_at_ms INTEGER,
                     error_code TEXT,
-                    switched_launch TEXT
+                    switched_launch TEXT,
+                    confirmed_launch TEXT
                 )
                 """)
         }

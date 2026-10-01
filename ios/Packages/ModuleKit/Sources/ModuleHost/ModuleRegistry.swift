@@ -60,6 +60,8 @@ public protocol ModuleWorkspace: Sendable {
     func prepareStorage(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?) async throws -> URL
     /// Called once the module has started on its storage, so a migration's old copy can finally be removed.
     func storageStarted(for descriptor: ModuleDescriptor) async
+    /// Called when the app goes to the background normally while the module is running: its storage has been used for real.
+    func storageConfirmed(for descriptor: ModuleDescriptor) async
 }
 
 extension ModuleWorkspace {
@@ -69,6 +71,8 @@ extension ModuleWorkspace {
     }
 
     public func storageStarted(for descriptor: ModuleDescriptor) async {}
+
+    public func storageConfirmed(for descriptor: ModuleDescriptor) async {}
 }
 
 /// A module session as the shell stores it.

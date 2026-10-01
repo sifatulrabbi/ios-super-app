@@ -10,14 +10,18 @@ nonisolated struct ModuleMigrationRow: Equatable, Sendable {
     let fromVersion: Int
     let toVersion: Int
     let state: State
-    /// The app launch that switched to the migrated copy. The old copy goes only after a start in a later launch.
+    /// The app launch that switched to the migrated copy.
     let switchedLaunch: String?
+    /// The app launch that went to the background normally with the module running on the migrated copy.
+    /// The old copy goes only after a start in a launch after this one.
+    let confirmedLaunch: String?
 }
 
 nonisolated protocol ModuleMigrationJournal: Sendable {
     func rows(for moduleID: ModuleID) throws -> [ModuleMigrationRow]
     func insertStarted(id: String, moduleID: ModuleID, from: Int, to: Int) throws
     func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?, launch: String?) throws
+    func markConfirmed(id: String, launch: String) throws
 }
 
 extension ModuleMigrationJournal {
@@ -106,19 +110,29 @@ nonisolated struct ModuleDataMigrator {
         }
     }
 
-    /// After the module has started on `data-vN`: remove the old copy a switched migration left, and complete its row.
-    /// Only in a launch after the one that switched, so the module has run on the migrated data for a full launch first;
-    /// a start returning says little about the data, and the old copy is the only other one.
+    /// The app went to the background normally while the module was running on `data-vN`: the migrated copy has been used
+    /// for real. A crash loop or a kill never gets here, so it never confirms.
+    func confirm() throws {
+        for row in try journal.rows(for: moduleID) where row.state == .switched && row.confirmedLaunch == nil && belongsToThisBuild(row) {
+            try journal.markConfirmed(id: row.id, launch: launchID)
+        }
+    }
+
+    /// After the module has started on `data-vN`: remove the old copy a confirmed migration left, and complete its row.
+    /// Only in a launch after the confirmation; a start returning says little about the data, and the old copy is the only other one.
     func finishAfterStart() throws {
         let files = FileManager.default
-        for row in try journal.rows(for: moduleID) where row.state == .switched {
-            // Only a row that names this build's folder, which exists, and an old folder that isn't it.
-            guard row.toVersion == currentVersion, row.fromVersion != currentVersion, files.fileExists(atPath: folder(currentVersion).path) else { continue }
-            guard let switched = row.switchedLaunch, switched != launchID else { continue }
+        for row in try journal.rows(for: moduleID) where row.state == .switched && belongsToThisBuild(row) {
+            guard let confirmed = row.confirmedLaunch, confirmed != launchID else { continue }
             let old = folder(row.fromVersion)
             if files.fileExists(atPath: old.path) { try files.removeItem(at: old) }
-            try journal.update(id: row.id, to: .completed, errorCode: nil, launch: switched)
+            try journal.update(id: row.id, to: .completed, errorCode: nil)
         }
+    }
+
+    /// Only a row that names this build's folder, which exists, and an old folder that isn't it.
+    private func belongsToThisBuild(_ row: ModuleMigrationRow) -> Bool {
+        row.toVersion == currentVersion && row.fromVersion != currentVersion && FileManager.default.fileExists(atPath: folder(currentVersion).path)
     }
 
     private func migrate(from k: Int, using migration: ModuleStorageMigration) async throws -> URL {
@@ -167,8 +181,8 @@ nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
 
     func rows(for moduleID: ModuleID) throws -> [ModuleMigrationRow] {
         try open().read { db in
-            try Row.fetchAll(db, sql: "SELECT migration_id, from_schema, to_schema, state, switched_launch FROM module_migrations WHERE module_id = ? ORDER BY started_at_ms, migration_id", arguments: [moduleID.rawValue]).map {
-                ModuleMigrationRow(id: $0["migration_id"], fromVersion: $0["from_schema"], toVersion: $0["to_schema"], state: ModuleMigrationRow.State(rawValue: $0["state"]) ?? .failed, switchedLaunch: $0["switched_launch"])
+            try Row.fetchAll(db, sql: "SELECT migration_id, from_schema, to_schema, state, switched_launch, confirmed_launch FROM module_migrations WHERE module_id = ? ORDER BY started_at_ms, migration_id", arguments: [moduleID.rawValue]).map {
+                ModuleMigrationRow(id: $0["migration_id"], fromVersion: $0["from_schema"], toVersion: $0["to_schema"], state: ModuleMigrationRow.State(rawValue: $0["state"]) ?? .failed, switchedLaunch: $0["switched_launch"], confirmedLaunch: $0["confirmed_launch"])
             }
         }
     }
@@ -185,6 +199,12 @@ nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
         let finished: Int64? = (state == .completed || state == .failed) ? now : nil
         try open().write { db in
             try db.execute(sql: "UPDATE module_migrations SET state = ?, error_code = ?, finished_at_ms = COALESCE(?, finished_at_ms), switched_launch = COALESCE(?, switched_launch) WHERE migration_id = ?", arguments: [state.rawValue, errorCode, finished, launch, id])
+        }
+    }
+
+    func markConfirmed(id: String, launch: String) throws {
+        try open().write { db in
+            try db.execute(sql: "UPDATE module_migrations SET confirmed_launch = ? WHERE migration_id = ? AND confirmed_launch IS NULL", arguments: [launch, id])
         }
     }
 }

@@ -5,6 +5,7 @@ struct ContentView: View {
     @State private var pinInput = ""
     @State private var coordinator: RootCoordinator
     @State private var host: ModuleHost
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         #if DEBUG
@@ -40,6 +41,10 @@ struct ContentView: View {
         .task { await coordinator.restore() }
         .task(id: coordinator.state) {
             await coordinator.waitOutLockout { try await Task.sleep(for: .seconds($0)) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // A normal trip to the background proves running modules really used their storage; a crash never gets here.
+            if phase == .background { Task { await host.confirmRunningModules() } }
         }
     }
 

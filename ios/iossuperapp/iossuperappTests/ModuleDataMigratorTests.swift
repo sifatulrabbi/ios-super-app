@@ -88,17 +88,67 @@ struct ModuleDataMigratorTests {
         #expect(try entries(root) == ["data-v1", "data-v3"])
         #expect(try states(root) == ["switched:1->3"])
 
-        // A start in the launch that migrated proves little about the data, so the original stays...
+        // A start proves little about the data, so the original stays...
         await workspace.storageStarted(for: descriptor(3))
         #expect(try entries(root) == ["data-v1", "data-v3"])
 
-        // ...until a module start in a later launch.
+        // ...until the app went to the background normally with the module running on the copy...
+        await workspace.storageConfirmed(for: descriptor(3))
+        await workspace.storageStarted(for: descriptor(3))
+        #expect(try entries(root) == ["data-v1", "data-v3"], "Not in the launch that confirmed it")
+
+        // ...and the module starts in a later launch.
         let later = try await self.workspace(root, launch: "launch-2")
         _ = try await later.prepareStorage(for: descriptor(3), migration: Self.migration())
         await later.storageStarted(for: descriptor(3))
 
         #expect(try entries(root) == ["data-v3"])
         #expect(try states(root) == ["completed:1->3"])
+    }
+
+    /// Found in the third ISA-22 review: a crash after every start used to delete the old copy on the second launch.
+    @Test func aCrashLoopNeverConfirmsSoTheOldCopyStays() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try await workspace(root, launch: "launch-1")
+        try seed(root, version: 1)
+        _ = try await first.prepareStorage(for: descriptor(2), migration: Self.migration())
+        await first.storageStarted(for: descriptor(2))
+
+        // Launches 2 and 3 each start the module and crash before ever going to the background.
+        for launch in ["launch-2", "launch-3"] {
+            let crashing = try await workspace(root, launch: launch)
+            _ = try await crashing.prepareStorage(for: descriptor(2), migration: Self.migration())
+            await crashing.storageStarted(for: descriptor(2))
+        }
+
+        #expect(value(root, version: 1) == "v1")
+    }
+
+    @Test func aSwitchedRowWhoseTargetFolderIsMissingNeverDeletesAnything() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root, launch: "launch-2")
+        try seed(root, version: 1)
+        // Claims 1 -> 2 was switched and confirmed, but data-v2 is gone. Only data-v1 holds data.
+        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms, switched_launch, confirmed_launch) VALUES ('01J0000000000000000000000A', 'dev.fixture', 1, 2, 'switched', 1, 'launch-1', 'launch-1')")
+
+        await workspace.storageStarted(for: descriptor(2))
+
+        #expect(value(root, version: 1) == "v1", "No folder is removed when the copy it was replaced by is missing")
+    }
+
+    @Test func aSwitchedRowWithNoLaunchRecordedNeverCleansUp() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root, launch: "launch-2")
+        try seed(root, version: 1)
+        try seed(root, version: 2)
+        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms) VALUES ('01J0000000000000000000000A', 'dev.fixture', 1, 2, 'switched', 1)")
+
+        await workspace.storageStarted(for: descriptor(2))
+
+        #expect(try entries(root) == ["data-v1", "data-v2"])
     }
 
     /// Found in the ISA-22 data-safety review: a stale switched row could have made the cleanup delete the folder in use.
@@ -124,13 +174,14 @@ struct ModuleDataMigratorTests {
         let workspace = try await workspace(root, launch: "launch-3")
         try seed(root, version: 1)
         try seed(root, version: 2)
-        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms, switched_launch) VALUES ('01J0000000000000000000000A', 'dev.fixture', 1, 2, 'completed', 1, 'launch-1')")
+        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms, switched_launch, confirmed_launch) VALUES ('01J0000000000000000000000A', 'dev.fixture', 1, 2, 'completed', 1, 'launch-1', 'launch-1')")
 
         let url = try await workspace.prepareStorage(for: descriptor(2), migration: Self.migration())
         await workspace.storageStarted(for: descriptor(2))
 
         #expect(url.lastPathComponent == "data-v2")
         #expect(try entries(root) == ["data-v2"])
+        #expect(try states(root) == ["completed:1->2"])
     }
 
     @Test func bothFoldersWithOnlyAFailedRowStayReportedAndKept() async throws {
@@ -283,7 +334,7 @@ struct ModuleDataMigratorTests {
         try seed(root, version: 1, workspaceID: Self.otherWorkspaceID)
 
         _ = try await first.prepareStorage(for: descriptor(2), migration: Self.migration())
-        await first.storageStarted(for: descriptor(2))
+        await first.storageConfirmed(for: descriptor(2))
         let firstLater = try await workspace(root, launch: "launch-2")
         await firstLater.storageStarted(for: descriptor(2))
 

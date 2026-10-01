@@ -171,6 +171,16 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// Closes whatever module screen is showing, without closing its session.
     public func closeScreen() { openModule = nil }
 
+    /// The app went to the background normally: every module running now has really used its storage, which lets a data
+    /// migration's old copy be removed later. A crash never calls this.
+    public func confirmRunningModules() async {
+        guard let workspace else { return }
+        for id in active where health(id) == .ready {
+            guard let descriptor = registry.entries.first(where: { $0.descriptor.id == id })?.descriptor else { continue }
+            await workspace.storageConfirmed(for: descriptor)
+        }
+    }
+
     /// The open session of a module, for building its screen.
     public func session(for id: ModuleID) -> ModuleSession? {
         sessionsByModule[id].map { ModuleSession(id: $0.id) }
