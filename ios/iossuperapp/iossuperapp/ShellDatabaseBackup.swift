@@ -74,7 +74,7 @@ nonisolated struct ShellDatabaseBackup {
         }
     }
 
-    /// Removes the backup. Only account removal uses it; the backup is otherwise kept until a later release replaces it.
+    /// Removes the backup. For account removal (ISA-6, not built yet); the backup is otherwise kept until a later release replaces it.
     func discard() throws {
         if FileManager.default.fileExists(atPath: backupURL.path) {
             try FileManager.default.removeItem(at: backupURL)

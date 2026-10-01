@@ -126,6 +126,41 @@ struct ShellMigrationSafetyTests {
 
         try await service(root: root, extra: [Self.addNotes]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
         #expect(try !SQL.tables(paths(root).backup).contains("release_notes"), "A passing recheck confirms the migration but keeps the backup")
+
+        // Confirmed, so the next release may replace the backup with a copy of this database.
+        try await service(root: root, extra: [Self.addNotes, Self.addMore]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        #expect(try SQL.tables(paths(root).backup).contains("release_notes"))
+    }
+
+    @Test func anUnreadableMarkerWithNothingPendingIsRecheckedThenConfirmed() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        try await service(root: root, extra: [Self.addNotes]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        let marker = paths(root).database.deletingLastPathComponent().appendingPathComponent("shell.migration.json")
+        try Data("{ truncated".utf8).write(to: marker)
+
+        await #expect(throws: LocalSetupError.shellMigrationFailed) {
+            try await service(root: root, extra: [Self.addNotes]) { $0.checkIntegrity = { _ in false } }
+                .openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+        try await service(root: root, extra: [Self.addNotes]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+
+        try await service(root: root, extra: [Self.addNotes, Self.addMore]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        #expect(try SQL.tables(paths(root).backup).contains("release_notes"), "Confirmed after the passing recheck, so the next release replaced it")
+    }
+
+    @Test func aBackupWithNoMarkerIsKeptRatherThanReplaced() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        let release = service(root: root, extra: [Self.addNotes, Self.failing])
+        await #expect(throws: LocalSetupError.shellMigrationFailed) { try await release.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID) }
+        try FileManager.default.removeItem(at: paths(root).database.deletingLastPathComponent().appendingPathComponent("shell.migration.json"))
+
+        await #expect(throws: LocalSetupError.shellMigrationFailed) { try await release.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID) }
+
+        #expect(try !SQL.tables(paths(root).backup).contains("release_notes"), "Without a marker, an existing backup may be the only good copy")
     }
 
     /// Found in the second ISA-21 data-safety review: an unreadable marker used to read as "no marker", letting a new backup replace the good one.
