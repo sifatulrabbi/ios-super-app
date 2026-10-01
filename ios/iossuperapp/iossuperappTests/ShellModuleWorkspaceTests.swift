@@ -93,6 +93,19 @@ struct ShellModuleWorkspaceTests {
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: moduleFolder.path)) == ["data-v1", "data-v2"])
     }
 
+    /// Found in the second review of PR #13: `data-v01` parsed as version 1 and was taken for the current folder.
+    @Test func aZeroPaddedSchemaFolderCountsAsAnotherFolder() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await readyWorkspace(root: root)
+        let moduleFolder = root.appendingPathComponent("Accounts/\(Self.workspaceID)/modules/dev.fixture", isDirectory: true)
+        try FileManager.default.createDirectory(at: moduleFolder.appendingPathComponent("data-v01", isDirectory: true), withIntermediateDirectories: true)
+
+        await #expect(throws: ModuleFailure(.storageUnavailable)) {
+            try await workspace.storageRoot(for: Self.descriptor("dev.fixture", storage: 1))
+        }
+    }
+
     @Test func namesThatOnlyLookLikeSchemaFoldersAreIgnored() async throws {
         let root = newRoot()
         defer { try? FileManager.default.removeItem(at: root) }

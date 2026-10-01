@@ -34,12 +34,12 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         let root = moduleFolder.appendingPathComponent(current, isDirectory: true)
         if files.fileExists(atPath: moduleFolder.path) {
             // Data in another schema folder needs a migration (ISA-8). Never start the module beside it, even when the current folder exists too.
+            // Compare names exactly, so a zero-padded `data-v01` counts as another folder rather than as `data-v1`.
             let others = try files.contentsOfDirectory(atPath: moduleFolder.path)
-                .compactMap { name in name.wholeMatch(of: /data-v([0-9]+)/).flatMap { Int($0.1) } }
-                .filter { $0 != descriptor.storageSchemaVersion }
-                .sorted()
+                .filter { $0.wholeMatch(of: /data-v[0-9]+/) != nil && $0 != current }
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             if let other = others.first {
-                throw ModuleFailure(.storageUnavailable, message: "Found data-v\(other); this build reads \(current)")
+                throw ModuleFailure(.storageUnavailable, message: "Found \(other); this build reads \(current)")
             }
         }
         for folder in [moduleFolder.deletingLastPathComponent(), moduleFolder, root] {
