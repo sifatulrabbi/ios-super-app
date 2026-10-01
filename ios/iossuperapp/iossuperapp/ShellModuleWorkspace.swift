@@ -10,18 +10,21 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     private let workspaceDirectory: URL
     private let nowMilliseconds: @Sendable () -> Int64
     private let makeSessionID: @Sendable () throws -> String
+    private let launchID: String
 
     init(
         rootURL: URL,
         accountID: String,
         workspaceID: String,
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
-        makeSessionID: @escaping @Sendable () throws -> String = { try ULID.new() }
+        makeSessionID: @escaping @Sendable () throws -> String = { try ULID.new() },
+        launchID: String = AppLaunch.id
     ) {
         account = AccountContext(workosUserID: accountID, workspaceID: workspaceID)
         workspaceDirectory = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
         self.nowMilliseconds = nowMilliseconds
         self.makeSessionID = makeSessionID
+        self.launchID = launchID
     }
 
     var sessions: any ModuleSessionStore {
@@ -64,7 +67,8 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
             currentVersion: descriptor.storageSchemaVersion,
             migration: migration,
             journal: ShellModuleMigrationJournal(open: { try Self.openShellDatabase(directory: directory, workspaceID: workspaceID) }, nowMilliseconds: nowMilliseconds),
-            makeID: { try ULID.new() }
+            makeID: { try ULID.new() },
+            launchID: launchID
         )
         migrator.fault = fault
         return migrator

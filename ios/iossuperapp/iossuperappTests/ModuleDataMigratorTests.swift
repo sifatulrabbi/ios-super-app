@@ -26,11 +26,13 @@ struct ModuleDataMigratorTests {
 
     private func root() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("isa22-\(UUID().uuidString)", isDirectory: true) }
 
-    private func workspace(_ root: URL, accountID: String = "user_server", workspaceID: String = workspaceID) async throws -> ShellModuleWorkspace {
+    private func workspace(_ root: URL, accountID: String = "user_server", workspaceID: String = workspaceID, launch: String = "launch-1") async throws -> ShellModuleWorkspace {
         let service = LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials(), makeWorkspaceID: { workspaceID })
-        _ = try await service.prepare(accountID: accountID)
-        try await service.createPIN(accountID: accountID, workspaceID: workspaceID, pin: "004286")
-        return ShellModuleWorkspace(rootURL: root, accountID: accountID, workspaceID: workspaceID)
+        if (try? await service.rememberedAccount(accountID: accountID)) == nil {
+            _ = try await service.prepare(accountID: accountID)
+            try await service.createPIN(accountID: accountID, workspaceID: workspaceID, pin: "004286")
+        }
+        return ShellModuleWorkspace(rootURL: root, accountID: accountID, workspaceID: workspaceID, launchID: launch)
     }
 
     private func descriptor(_ version: Int) -> ModuleDescriptor {
@@ -86,10 +88,61 @@ struct ModuleDataMigratorTests {
         #expect(try entries(root) == ["data-v1", "data-v3"])
         #expect(try states(root) == ["switched:1->3"])
 
+        // A start in the launch that migrated proves little about the data, so the original stays...
         await workspace.storageStarted(for: descriptor(3))
+        #expect(try entries(root) == ["data-v1", "data-v3"])
+
+        // ...until a module start in a later launch.
+        let later = try await self.workspace(root, launch: "launch-2")
+        _ = try await later.prepareStorage(for: descriptor(3), migration: Self.migration())
+        await later.storageStarted(for: descriptor(3))
 
         #expect(try entries(root) == ["data-v3"])
         #expect(try states(root) == ["completed:1->3"])
+    }
+
+    /// Found in the ISA-22 data-safety review: a stale switched row could have made the cleanup delete the folder in use.
+    @Test func aSwitchedRowForAnotherVersionNeverDeletesTheFolderInUse() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root, launch: "launch-2")
+        try seed(root, version: 2)
+        // Left by a newer build: 2 -> 3, whose data-v3 is gone. This build reads data-v2.
+        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms, switched_launch) VALUES ('01J0000000000000000000000A', 'dev.fixture', 2, 3, 'switched', 1, 'launch-1')")
+
+        _ = try await workspace.prepareStorage(for: descriptor(2), migration: Self.migration())
+        await workspace.storageStarted(for: descriptor(2))
+
+        #expect(value(root, version: 2) == "v2", "The folder in use is never deleted")
+        #expect(try states(root) == ["failed:2->3"], "The stale row is closed")
+    }
+
+    /// Power loss after `completed` was recorded but before the old folder went: the pair still resolves, and cleanup finishes.
+    @Test func bothFoldersWithACompletedRowResolveToTheNewOneAndFinishCleanup() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root, launch: "launch-3")
+        try seed(root, version: 1)
+        try seed(root, version: 2)
+        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms, switched_launch) VALUES ('01J0000000000000000000000A', 'dev.fixture', 1, 2, 'completed', 1, 'launch-1')")
+
+        let url = try await workspace.prepareStorage(for: descriptor(2), migration: Self.migration())
+        await workspace.storageStarted(for: descriptor(2))
+
+        #expect(url.lastPathComponent == "data-v2")
+        #expect(try entries(root) == ["data-v2"])
+    }
+
+    @Test func bothFoldersWithOnlyAFailedRowStayReportedAndKept() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root)
+        try seed(root, version: 1)
+        try seed(root, version: 2)
+        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms) VALUES ('01J0000000000000000000000A', 'dev.fixture', 1, 2, 'failed', 1)")
+
+        await #expect(throws: ModuleFailure(.storageUnsupported)) { try await workspace.prepareStorage(for: descriptor(2), migration: Self.migration()) }
+        #expect(try entries(root) == ["data-v1", "data-v2"])
     }
 
     /// A start that fails on the migrated copy must not cost the original: the next start still finds both.
@@ -231,13 +284,15 @@ struct ModuleDataMigratorTests {
 
         _ = try await first.prepareStorage(for: descriptor(2), migration: Self.migration())
         await first.storageStarted(for: descriptor(2))
+        let firstLater = try await workspace(root, launch: "launch-2")
+        await firstLater.storageStarted(for: descriptor(2))
 
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: moduleFolder(root, workspaceID: Self.otherWorkspaceID).path)) == ["data-v1"], "The other account's data is untouched")
         _ = try await second.prepareStorage(for: descriptor(2), migration: Self.migration())
         #expect((try? Data(contentsOf: moduleFolder(root, workspaceID: Self.otherWorkspaceID).appendingPathComponent("data-v2/value.txt"))) == Data("v2".utf8))
     }
 
-    @Test func tempAndDeletingFoldersAreNeverTakenForData() async throws {
+    @Test func tempFoldersAreNeverTakenForData() async throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = try await workspace(root)

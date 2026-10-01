@@ -434,7 +434,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
                     state TEXT NOT NULL CHECK (state IN ('started', 'switched', 'completed', 'failed')),
                     started_at_ms INTEGER NOT NULL,
                     finished_at_ms INTEGER,
-                    error_code TEXT
+                    error_code TEXT,
+                    switched_launch TEXT
                 )
                 """)
         }

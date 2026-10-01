@@ -10,12 +10,25 @@ nonisolated struct ModuleMigrationRow: Equatable, Sendable {
     let fromVersion: Int
     let toVersion: Int
     let state: State
+    /// The app launch that switched to the migrated copy. The old copy goes only after a start in a later launch.
+    let switchedLaunch: String?
 }
 
 nonisolated protocol ModuleMigrationJournal: Sendable {
     func rows(for moduleID: ModuleID) throws -> [ModuleMigrationRow]
     func insertStarted(id: String, moduleID: ModuleID, from: Int, to: Int) throws
-    func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?) throws
+    func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?, launch: String?) throws
+}
+
+extension ModuleMigrationJournal {
+    func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?) throws {
+        try update(id: id, to: state, errorCode: errorCode, launch: nil)
+    }
+}
+
+/// Identifies this app launch for the migration journal.
+nonisolated enum AppLaunch {
+    static let id = UUID().uuidString
 }
 
 /// Brings one module's private data in one account's workspace up to the current schema, following the ISA-8 decision table.
@@ -32,6 +45,7 @@ nonisolated struct ModuleDataMigrator {
     let migration: ModuleStorageMigration?
     let journal: any ModuleMigrationJournal
     let makeID: @Sendable () throws -> String
+    let launchID: String
     /// Runs at each step. Tests throw from it to stand in for a failure there; `afterRename` throws past the journal update,
     /// leaving the disk exactly as a kill right after the rename would.
     var fault: @Sendable (Step) throws -> Void = { _ in }
@@ -46,10 +60,15 @@ nonisolated struct ModuleDataMigrator {
         for name in try files.contentsOfDirectory(atPath: moduleFolder.path) where name.hasPrefix(".migrating-") {
             try files.removeItem(at: moduleFolder.appendingPathComponent(name))
         }
-        let rows = try journal.rows(for: moduleID)
-        for row in rows where row.state == .started && !files.fileExists(atPath: folder(row.toVersion).path) {
-            try journal.update(id: row.id, to: .failed, errorCode: "interrupted")
+        for row in try journal.rows(for: moduleID) {
+            if row.state == .started && !files.fileExists(atPath: folder(row.toVersion).path) {
+                try journal.update(id: row.id, to: .failed, errorCode: "interrupted")
+            } else if row.state == .switched && row.toVersion != currentVersion {
+                // From another build's migration (for example a newer one, before a downgrade). It must never drive cleanup here.
+                try journal.update(id: row.id, to: .failed, errorCode: "stale")
+            }
         }
+        let rows = try journal.rows(for: moduleID)
 
         let names = try files.contentsOfDirectory(atPath: moduleFolder.path).filter { $0.wholeMatch(of: /data-v[0-9]+/) != nil }
         // Only canonical names count; a name like data-v01 is unknown data and must not be guessed at.
@@ -74,11 +93,13 @@ nonisolated struct ModuleDataMigrator {
             return try await migrate(from: k, using: migration)
         case 2 where versions.contains(n):
             let k = versions.subtracting([n]).first!
-            // Both folders: the rename finished. If the journal pairs them, data-vN is active and data-vK waits for a good start.
-            guard let row = rows.last(where: { ($0.state == .started || $0.state == .switched) && $0.fromVersion == k && $0.toVersion == n }) else {
+            // Both folders: the rename finished. If the journal pairs them, data-vN is active and data-vK waits for cleanup.
+            // A `completed` pair means a power loss came between recording completion and removing data-vK: still paired.
+            guard let row = rows.last(where: { [.started, .switched, .completed].contains($0.state) && $0.fromVersion == k && $0.toVersion == n }) else {
                 throw Self.unsupported("Found data-v\(k) beside data-v\(n) with no migration that explains them")
             }
-            if row.state == .started { try journal.update(id: row.id, to: .switched, errorCode: nil) }
+            if row.state == .started { try journal.update(id: row.id, to: .switched, errorCode: nil, launch: launchID) }
+            if row.state == .completed { try journal.update(id: row.id, to: .switched, errorCode: nil, launch: row.switchedLaunch) }
             return folder(n)
         default:
             throw Self.unsupported("Found \(names.sorted().joined(separator: ", "))")
@@ -86,11 +107,17 @@ nonisolated struct ModuleDataMigrator {
     }
 
     /// After the module has started on `data-vN`: remove the old copy a switched migration left, and complete its row.
+    /// Only in a launch after the one that switched, so the module has run on the migrated data for a full launch first;
+    /// a start returning says little about the data, and the old copy is the only other one.
     func finishAfterStart() throws {
+        let files = FileManager.default
         for row in try journal.rows(for: moduleID) where row.state == .switched {
+            // Only a row that names this build's folder, which exists, and an old folder that isn't it.
+            guard row.toVersion == currentVersion, row.fromVersion != currentVersion, files.fileExists(atPath: folder(currentVersion).path) else { continue }
+            guard let switched = row.switchedLaunch, switched != launchID else { continue }
             let old = folder(row.fromVersion)
-            if FileManager.default.fileExists(atPath: old.path) { try FileManager.default.removeItem(at: old) }
-            try journal.update(id: row.id, to: .completed, errorCode: nil)
+            if files.fileExists(atPath: old.path) { try files.removeItem(at: old) }
+            try journal.update(id: row.id, to: .completed, errorCode: nil, launch: switched)
         }
     }
 
@@ -124,7 +151,7 @@ nonisolated struct ModuleDataMigrator {
         }
         try? files.removeItem(at: temp)
         try fault(.afterRename)
-        try journal.update(id: id, to: .switched, errorCode: nil)
+        try journal.update(id: id, to: .switched, errorCode: nil, launch: launchID)
         return folder(currentVersion)
     }
 
@@ -140,8 +167,8 @@ nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
 
     func rows(for moduleID: ModuleID) throws -> [ModuleMigrationRow] {
         try open().read { db in
-            try Row.fetchAll(db, sql: "SELECT migration_id, from_schema, to_schema, state FROM module_migrations WHERE module_id = ? ORDER BY started_at_ms, migration_id", arguments: [moduleID.rawValue]).map {
-                ModuleMigrationRow(id: $0["migration_id"], fromVersion: $0["from_schema"], toVersion: $0["to_schema"], state: ModuleMigrationRow.State(rawValue: $0["state"]) ?? .failed)
+            try Row.fetchAll(db, sql: "SELECT migration_id, from_schema, to_schema, state, switched_launch FROM module_migrations WHERE module_id = ? ORDER BY started_at_ms, migration_id", arguments: [moduleID.rawValue]).map {
+                ModuleMigrationRow(id: $0["migration_id"], fromVersion: $0["from_schema"], toVersion: $0["to_schema"], state: ModuleMigrationRow.State(rawValue: $0["state"]) ?? .failed, switchedLaunch: $0["switched_launch"])
             }
         }
     }
@@ -153,11 +180,11 @@ nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
         }
     }
 
-    func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?) throws {
+    func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?, launch: String?) throws {
         let now = nowMilliseconds()
         let finished: Int64? = (state == .completed || state == .failed) ? now : nil
         try open().write { db in
-            try db.execute(sql: "UPDATE module_migrations SET state = ?, error_code = ?, finished_at_ms = COALESCE(?, finished_at_ms) WHERE migration_id = ?", arguments: [state.rawValue, errorCode, finished, id])
+            try db.execute(sql: "UPDATE module_migrations SET state = ?, error_code = ?, finished_at_ms = COALESCE(?, finished_at_ms), switched_launch = COALESCE(?, switched_launch) WHERE migration_id = ?", arguments: [state.rawValue, errorCode, finished, launch, id])
         }
     }
 }
