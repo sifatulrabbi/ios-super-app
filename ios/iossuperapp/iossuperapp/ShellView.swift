@@ -16,20 +16,41 @@ struct ShellView: View {
         Group {
             switch tab {
             case .home: HomeView(host: host, destination: $destination)
-            case .recents: RecentsView()
+            case .recents:
+                RecentsView(host: host) { id in
+                    Task {
+                        await host.open(id)
+                        if host.openModule == id { tab = .home }
+                    }
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ShellBar(tab: tab) {
-                // Home leaves whatever is open, straight back to the grid.
-                host.openModule = nil
-                destination = nil
-                tab = .home
-            } onRecents: {
-                // Recents replaces Home's stack, so nothing stays "open" behind it.
-                host.openModule = nil
-                destination = nil
-                tab = .recents
+            if !host.isFullScreen {
+                ShellBar(tab: tab) {
+                    // Home leaves whatever is open, straight back to the grid.
+                    host.closeScreen()
+                    destination = nil
+                    tab = .home
+                } onRecents: {
+                    // Recents replaces Home's stack, so nothing stays "open" behind it.
+                    host.closeScreen()
+                    destination = nil
+                    tab = .recents
+                }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if host.isFullScreen {
+                // A module can hide the bar but never strand the user: this handle always brings it back.
+                Button { host.exitFullScreen() } label: {
+                    Label("Show controls", systemImage: "chevron.down.circle.fill")
+                        .labelStyle(.iconOnly)
+                        .font(.title)
+                        .padding(12)
+                }
+                .accessibilityLabel("Show shell controls")
+                .accessibilityIdentifier("shellExitFullScreen")
             }
         }
     }
@@ -137,12 +158,56 @@ struct NotificationsView: View {
     }
 }
 
-/// Placeholder until the Recents slice of ISA-9.
+/// Open module sessions, most recently used first. Closing one keeps the module enabled and its data intact.
 struct RecentsView: View {
+    let host: ModuleHost
+    let onOpen: (ModuleID) -> Void
+
     var body: some View {
         NavigationStack {
-            ContentUnavailableView("Nothing open", systemImage: "clock", description: Text("Modules you open will appear here."))
-                .navigationTitle("Recents")
+            Group {
+                if host.recents.isEmpty {
+                    ContentUnavailableView("Nothing open", systemImage: "clock", description: Text("Modules you open will appear here."))
+                } else {
+                    List(host.recents) { record in
+                        row(record)
+                    }
+                }
+            }
+            .navigationTitle("Recents")
+            .safeAreaInset(edge: .bottom) {
+                if let problem = host.sessionProblem {
+                    Text(problem).font(.footnote).foregroundStyle(.red).padding()
+                }
+            }
+        }
+    }
+
+    private func row(_ record: ModuleSessionRecord) -> some View {
+        let descriptor = host.availableModules.first { $0.id == record.moduleID }
+        return HStack {
+            Button { onOpen(record.moduleID) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: descriptor?.systemImage ?? "square").font(.title2)
+                    VStack(alignment: .leading) {
+                        Text(descriptor?.displayName ?? record.moduleID.rawValue).font(.headline)
+                        if let title = record.activityTitle {
+                            Text(title).font(.subheadline).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("recentTitle.\(record.moduleID.rawValue)")
+                        }
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("recentOpen.\(record.moduleID.rawValue)")
+            Button { Task { await host.closeSession(record.id) } } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Close \(descriptor?.displayName ?? "session")")
+            .accessibilityIdentifier("recentClose.\(record.moduleID.rawValue)")
         }
     }
 }

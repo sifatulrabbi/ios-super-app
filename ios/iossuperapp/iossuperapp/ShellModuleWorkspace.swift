@@ -9,11 +9,25 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     let account: AccountContext
     private let workspaceDirectory: URL
     private let nowMilliseconds: @Sendable () -> Int64
+    private let makeSessionID: @Sendable () throws -> String
 
-    init(rootURL: URL, accountID: String, workspaceID: String, nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }) {
+    init(
+        rootURL: URL,
+        accountID: String,
+        workspaceID: String,
+        nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
+        makeSessionID: @escaping @Sendable () throws -> String = { try ULID.new() }
+    ) {
         account = AccountContext(workosUserID: accountID, workspaceID: workspaceID)
         workspaceDirectory = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
         self.nowMilliseconds = nowMilliseconds
+        self.makeSessionID = makeSessionID
+    }
+
+    var sessions: any ModuleSessionStore {
+        let directory = workspaceDirectory
+        let workspaceID = account.workspaceID
+        return ShellModuleSessionStore(open: { try Self.openShellDatabase(directory: directory, workspaceID: workspaceID) }, nowMilliseconds: nowMilliseconds, makeSessionID: makeSessionID)
     }
 
     func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> {
@@ -94,5 +108,49 @@ nonisolated struct ShellModuleSettingsStorage: ModuleSettingsStorage {
                 ON CONFLICT(module_id) DO UPDATE SET schema_version = excluded.schema_version, payload_json = excluded.payload_json, updated_at_ms = excluded.updated_at_ms
                 """, arguments: [moduleID.rawValue, settings.schemaVersion, json, now])
         }
+    }
+}
+
+/// The account's `module_sessions` table. Closing marks a session closed rather than deleting it.
+nonisolated struct ShellModuleSessionStore: ModuleSessionStore {
+    let open: @Sendable () throws -> DatabaseQueue
+    let nowMilliseconds: @Sendable () -> Int64
+    let makeSessionID: @Sendable () throws -> String
+
+    func openSessions() async throws -> [ModuleSessionRecord] {
+        try await open().read { db in
+            try Row.fetchAll(db, sql: "SELECT session_id, module_id, activity_title, last_active_at_ms FROM module_sessions WHERE state = 'open'").map(Self.record)
+        }
+    }
+
+    func openOrReuse(for moduleID: ModuleID) async throws -> ModuleSessionRecord {
+        let now = nowMilliseconds()
+        let newID = try makeSessionID()
+        return try await open().write { db in
+            if let row = try Row.fetchOne(db, sql: "SELECT session_id, module_id, activity_title, last_active_at_ms FROM module_sessions WHERE module_id = ? AND state = 'open'", arguments: [moduleID.rawValue]) {
+                var existing = Self.record(row)
+                try db.execute(sql: "UPDATE module_sessions SET last_active_at_ms = ? WHERE session_id = ?", arguments: [now, existing.id])
+                existing.lastActiveAtMilliseconds = now
+                return existing
+            }
+            try db.execute(sql: "INSERT INTO module_sessions (session_id, module_id, created_at_ms, last_active_at_ms, state) VALUES (?, ?, ?, ?, 'open')", arguments: [newID, moduleID.rawValue, now, now])
+            return ModuleSessionRecord(id: newID, moduleID: moduleID, activityTitle: nil, lastActiveAtMilliseconds: now)
+        }
+    }
+
+    func close(_ sessionID: String) async throws {
+        try await open().write { db in
+            try db.execute(sql: "UPDATE module_sessions SET state = 'closed' WHERE session_id = ?", arguments: [sessionID])
+        }
+    }
+
+    func setActivityTitle(_ title: String?, for sessionID: String) async throws {
+        try await open().write { db in
+            try db.execute(sql: "UPDATE module_sessions SET activity_title = ? WHERE session_id = ? AND state = 'open'", arguments: [title, sessionID])
+        }
+    }
+
+    private static func record(_ row: Row) -> ModuleSessionRecord {
+        ModuleSessionRecord(id: row["session_id"], moduleID: ModuleID(row["module_id"] as String), activityTitle: row["activity_title"], lastActiveAtMilliseconds: row["last_active_at_ms"])
     }
 }

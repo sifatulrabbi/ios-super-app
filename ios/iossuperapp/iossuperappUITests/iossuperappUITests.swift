@@ -277,6 +277,63 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testRecentsShowsTheSessionTitleReopensItAndClosingKeepsTheModule() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"))
+
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["recentTitle.dev.fixture"], "Count: 1"))
+        app.buttons["recentOpen.dev.fixture"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"), "Recents reopens the module")
+
+        app.buttons["shellRecents"].tap()
+        app.buttons["recentClose.dev.fixture"].tap()
+        XCTAssertTrue(app.staticTexts["Nothing open"].waitForExistence(timeout: 5))
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"), "Closing the session keeps the module enabled")
+    }
+
+    @MainActor
+    func testRecentsComeBackAfterARelaunchAndUnlock() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixtureIncrement"].tap()
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 2"))
+
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline"]
+        app.launch()
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["recentTitle.dev.fixture"], "Count: 2"))
+    }
+
+    @MainActor
+    func testFullScreenHidesTheBarAndTheHandleBringsItBack() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(app.buttons["fixtureFullScreen"].waitForExistence(timeout: 5))
+
+        app.buttons["fixtureFullScreen"].tap()
+        XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["shellHome"].exists, "The bar is hidden")
+
+        app.buttons["shellExitFullScreen"].tap()
+        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5), "The handle always brings the bar back")
+        XCTAssertFalse(app.buttons["shellExitFullScreen"].exists)
+    }
+
+    @MainActor
     private func setFixtureCountByTen(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["moduleSettings.dev.fixture"]

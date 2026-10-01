@@ -357,6 +357,20 @@ actor LocalAccountSetupService: LocalSetupServicing {
                 )
                 """)
         }
+        migrator.registerMigration("workspace-v3-sessions") { db in
+            // Module sessions for Recents. Closed sessions are kept rather than deleted; V1 allows one open session per module.
+            try db.execute(sql: """
+                CREATE TABLE module_sessions (
+                    session_id TEXT NOT NULL PRIMARY KEY,
+                    module_id TEXT NOT NULL,
+                    activity_title TEXT,
+                    created_at_ms INTEGER NOT NULL,
+                    last_active_at_ms INTEGER NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN ('open', 'closed'))
+                )
+                """)
+            try db.execute(sql: "CREATE UNIQUE INDEX module_sessions_one_open_per_module ON module_sessions (module_id) WHERE state = 'open'")
+        }
         return migrator
     }
 
