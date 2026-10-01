@@ -32,13 +32,14 @@ struct BootstrapIdentity: Equatable {
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity
 }
 
-/// Runs after the workspace opens behind the PIN gate. Future module startup plugs in here and must not run anywhere else.
+/// Runs after the workspace opens behind the PIN gate. Module startup plugs in here and must not run anywhere else.
+/// It begins startup and returns without waiting for modules, so Home never waits on one.
 @MainActor protocol ModuleStartHook {
-    func startModules(workspaceID: String) async
+    func startModules(accountID: String, workspaceID: String) async
 }
 
 @MainActor struct NoModuleStartHook: ModuleStartHook {
-    func startModules(workspaceID: String) async {}
+    func startModules(accountID: String, workspaceID: String) async {}
 }
 
 @MainActor @Observable final class RootCoordinator {
@@ -227,7 +228,7 @@ struct BootstrapIdentity: Equatable {
             return
         }
         guard operation == operationGeneration else { return }
-        await modules.startModules(workspaceID: workspaceID)
+        await modules.startModules(accountID: accountID, workspaceID: workspaceID)
         if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
     }
 
