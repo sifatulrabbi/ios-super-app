@@ -94,6 +94,134 @@ import ModuleHost
         #expect(workspace.clearedIDs == ["dev.one"])
     }
 
+    /// Found by the Clear Data UI test: Settings read `health` straight from the lane, which isn't observable, so after a
+    /// clear it never saw the module come back to ready.
+    @Test func aViewReadingHealthAndModuleIsToldWhenTheModuleComesBack() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        let restartHeld = Gate()
+        let starts = Mutex(0)
+        let host = try host([.scripted(id: "dev.one", name: "One", log: log) {
+            starts.withLock { $0 += 1; return $0 } == 1 ? .succeed : .waitFor(restartHeld)
+        }])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        try await host.clearData(for: ModuleID("dev.one"))
+        await eventually { log.made("dev.one") == 2 }
+        #expect(host.health(ModuleID("dev.one")) == .starting)
+        #expect(host.module(ModuleID("dev.one")) == nil)
+
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = host.health(ModuleID("dev.one"))
+            _ = host.module(ModuleID("dev.one"))
+        } onChange: { changed.withLock { $0 = true } }
+        restartHeld.open()
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+
+        #expect(changed.withLock { $0 }, "An observer of health is told the module is ready again")
+        #expect(host.module(ModuleID("dev.one")) != nil)
+    }
+
+    /// Found while hardening Clear Data: Retry isn't in the session chain, so after the stop it could start a failed module
+    /// on data that was being deleted. The clear now runs in the module's lane, which Retry also has to queue behind.
+    @Test func retryDuringAClearWaitsUntilTheClearHasFinished() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.flaky"])
+        let starts = Mutex(0)
+        let host = try host([.scripted(id: "dev.flaky", name: "Flaky", log: log) {
+            starts.withLock { $0 += 1; return $0 } == 1 ? .fail : .succeed
+        }])
+        await host.start(in: workspace)
+        await eventually { if case .failed = host.health(ModuleID("dev.flaky")) { true } else { false } }
+        let clearHeld = Gate()
+        let inClear = Mutex(false)
+        workspace.onClear { inClear.withLock { $0 = true } }
+        workspace.holdClears(until: clearHeld)
+
+        let clearing = Task { try await host.clearData(for: ModuleID("dev.flaky")) }
+        await eventually { inClear.withLock { $0 } }
+        host.retry(ModuleID("dev.flaky"))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(log.made("dev.flaky") == 1, "No instance is made while the clear is running")
+
+        clearHeld.open()
+        try await clearing.value
+        await eventually { host.health(ModuleID("dev.flaky")) == .ready }
+        #expect(log.made("dev.flaky") == 2)
+        #expect(log.violations.isEmpty)
+    }
+
+    /// Found in the ISA-23 data-safety review: a time limit on the clear itself let the module restart while the clear was
+    /// still deleting, so the late delete could remove what the fresh instance wrote. Only the report back is limited now.
+    @Test func aSlowClearIsReportedButTheModuleOnlyRestartsOnceItHasFinished() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        let clearHeld = Gate()
+        let inClear = Mutex(false)
+        workspace.onClear { inClear.withLock { $0 = true } }
+        workspace.holdClears(until: clearHeld)
+
+        let requestsBefore = timer.limitRequests
+        let clearing = Task { try await host.clearData(for: ModuleID("dev.one")) }
+        // One limit for the stop, then one for the clear itself.
+        await eventually { inClear.withLock { $0 } && timer.limitRequests == requestsBefore + 2 }
+        timer.fire()
+        await #expect(throws: ModuleHost.ClearDataError.stillClearing) { try await clearing.value }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(log.made("dev.one") == 1, "No restart while the clear is still running")
+
+        clearHeld.open()
+        await eventually { log.made("dev.one") == 2 && host.health(ModuleID("dev.one")) == .ready }
+        #expect(workspace.clearedIDs == ["dev.one"])
+        #expect(log.violations.isEmpty)
+    }
+
+    /// Found in the ISA-23 data-safety review: locking waited behind a slow clear for up to a minute.
+    @Test func stopAllDoesNotWaitForAClearAndNothingRestartsAfterIt() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        let clearHeld = Gate()
+        let inClear = Mutex(false)
+        workspace.onClear { inClear.withLock { $0 = true } }
+        workspace.holdClears(until: clearHeld)
+
+        let clearing = Task { try await host.clearData(for: ModuleID("dev.one")) }
+        await eventually { inClear.withLock { $0 } }
+        let stopping = Task { await host.stopAll() }
+        await #expect(throws: ModuleHost.ClearDataError.stillClearing) { try await clearing.value }
+
+        clearHeld.open()
+        await stopping.value
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(workspace.clearedIDs == ["dev.one"], "A clear that had begun still finishes")
+        #expect(log.made("dev.one") == 1, "Nothing restarts after stopAll")
+        #expect(log.live("dev.one") == 0)
+    }
+
+    /// Found in the ISA-23 delta review: locking before the module had stopped gave no message, though nothing was cleared.
+    @Test func lockingBeforeTheModuleStoppedReportsThatNothingWasRemoved() async throws {
+        let stopHeld = Gate()
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        let host = try host([.scripted(id: "dev.one", name: "One", log: log, stopGate: stopHeld)])
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        let requestsBefore = timer.limitRequests
+
+        let clearing = Task { try await host.clearData(for: ModuleID("dev.one")) }
+        await eventually { timer.limitRequests == requestsBefore + 1 }
+        let stopping = Task { await host.stopAll() }
+        await #expect(throws: ModuleHost.ClearDataError.interrupted) { try await clearing.value }
+
+        stopHeld.open()
+        await stopping.value
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(workspace.clearedIDs.isEmpty, "The clear never runs once it was given up")
+        #expect(log.live("dev.one") == 0)
+    }
+
     @Test func clearingAnUnknownModuleOrWithNoWorkspaceIsRefused() async throws {
         let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
         await #expect(throws: ModuleHost.ClearDataError.noWorkspace) { try await host.clearData(for: ModuleID("dev.one")) }
