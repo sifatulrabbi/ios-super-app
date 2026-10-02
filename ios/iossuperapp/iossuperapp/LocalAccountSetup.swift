@@ -216,7 +216,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
         guard !accountID.isEmpty else { throw LocalSetupError.invalidIdentity }
         try prepareRoot()
         // Before the account lookup: an interrupted erase of this same account must not come back as a damaged workspace.
-        try finishErasures()
+        finishErasures()
         let globalURL = registryURL
         if !FileManager.default.fileExists(atPath: globalURL.path),
            let entries = try? FileManager.default.contentsOfDirectory(atPath: rootURL.appendingPathComponent("Accounts").path),
@@ -266,7 +266,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
 
     /// Every account set up on this iPhone, for the account picker. Identifiers and dates only.
     func rememberedAccounts() throws -> [RememberedAccountSummary] {
-        try finishErasures()
+        finishErasures()
         guard FileManager.default.fileExists(atPath: registryURL.path) else { return [] }
         return try openRegistry(at: registryURL).read { db in
             try Row.fetchAll(db, sql: "SELECT workspace_id, workos_user_id, created_at_ms FROM local_accounts WHERE setup_state = 'ready' ORDER BY last_used_at_ms DESC").compactMap { row in
@@ -305,21 +305,23 @@ actor LocalAccountSetupService: LocalSetupServicing {
         }
     }
 
-    /// Finishes erasures a crash interrupted. A `.erasing-<id>` folder only exists once the user chose to erase.
-    private func finishErasures() throws {
+    /// Finishes erasures a crash interrupted. A `.erasing-<id>` folder only exists once the user chose to erase. Best
+    /// effort, one leftover at a time: a leftover that can't be finished now is tried again next time, and never stops
+    /// any account from signing in or the picker from listing the others (ISA-31 review).
+    private func finishErasures() {
         let accounts = rootURL.appendingPathComponent("Accounts", isDirectory: true)
         let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: accounts.path)) ?? []).compactMap { name -> String? in
             guard name.hasPrefix(".erasing-") else { return nil }
             let workspaceID = String(name.dropFirst(".erasing-".count))
             return ULID.isCanonical(workspaceID) ? workspaceID : nil
         }
-        guard !leftovers.isEmpty, FileManager.default.fileExists(atPath: registryURL.path) else { return }
-        let registry = try openRegistry(at: registryURL)
-        for workspaceID in leftovers { try finishErasure(workspaceID: workspaceID, registry: registry) }
+        guard !leftovers.isEmpty, FileManager.default.fileExists(atPath: registryURL.path),
+              let registry = try? openRegistry(at: registryURL) else { return }
+        for workspaceID in leftovers { try? finishErasure(workspaceID: workspaceID, registry: registry) }
     }
 
     func rememberedAccount(accountID: String) throws -> RememberedAccount? {
-        try finishErasures()
+        finishErasures()
         guard FileManager.default.fileExists(atPath: registryURL.path) else { return nil }
         let registry = try openRegistry(at: registryURL)
         guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }) else { return nil }

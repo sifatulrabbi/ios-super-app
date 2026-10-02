@@ -69,6 +69,23 @@ struct AccountEraseTests {
         #expect(try await service.rememberedAccounts().map(\.workspaceID) == [Self.second])
     }
 
+    /// From the ISA-31 review: one leftover that couldn't be finished blocked sign-in for every account.
+    @Test func aLeftoverThatCannotBeFinishedNeverBlocksAnotherAccount() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (service, credentials) = try await twoAccounts(root)
+        credentials.failRemoving = [Self.first]
+        let folder = WorkspaceLayout.directory(root: root, workspaceID: Self.first)
+        try FileManager.default.moveItem(at: folder, to: folder.deletingLastPathComponent().appendingPathComponent(".erasing-\(Self.first)"))
+
+        #expect(try await service.rememberedAccount(accountID: "user_two")?.workspaceID == Self.second)
+        #expect(try await service.rememberedAccounts().map(\.workspaceID) == [Self.second])
+
+        credentials.failRemoving = []
+        _ = try await service.rememberedAccounts()
+        #expect(try credentials.load(workspaceID: Self.first) == nil, "Finished once it can be")
+    }
+
     @Test func anotherUserCannotEraseAnAccount() async throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }

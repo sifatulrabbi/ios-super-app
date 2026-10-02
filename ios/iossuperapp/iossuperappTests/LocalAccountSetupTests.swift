@@ -194,6 +194,8 @@ struct LocalAccountSetupTests {
 final class MemoryPINCredentials: PINCredentialStoring, @unchecked Sendable {
     private var values: [String: PINCredential] = [:]
     var throwAfterAdd = false
+    /// Workspaces whose verifier can't be removed, like a Keychain error.
+    var failRemoving: Set<String> = []
 
     func load(workspaceID: String) throws -> PINCredential? { values[workspaceID] }
 
@@ -203,5 +205,8 @@ final class MemoryPINCredentials: PINCredentialStoring, @unchecked Sendable {
         if throwAfterAdd { throw LocalSetupError.invalidCredential }
     }
 
-    func remove(workspaceID: String) throws { values[workspaceID] = nil }
+    func remove(workspaceID: String) throws {
+        if failRemoving.contains(workspaceID) { throw LocalSetupError.invalidCredential }
+        values[workspaceID] = nil
+    }
 }

@@ -331,15 +331,29 @@ extension RootCoordinatorTests {
         #expect(modules.signedOut.map(\.erased) == [true])
     }
 
-    @Test func aFailedEraseIsReportedAndTheSessionIsStillForgotten() async {
+    /// From the ISA-31 review: clearing the session last let a crash mid-erase reopen on a session the user had ended.
+    @Test func aFailedEraseHasAlreadyEndedTheSessionSoARelaunchIsSignedOut() async {
         let setup = StubLocalSetup()
         await setup.setEraseError(.damagedWorkspace)
-        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: ModuleStartSpy(setup: nil), setup: setup)
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: modules, setup: setup)
 
         await coordinator.signOut(eraseData: true)
 
         #expect(coordinator.state == .localSetupError)
         #expect(coordinator.setupFailure?.code == "damaged_workspace")
+        #expect(modules.signedOut.map(\.erased) == [false], "The log is kept when the account wasn't erased")
+        await coordinator.restore()
+        #expect(coordinator.state == .signedOut, "No session is left to reopen")
+    }
+
+    @Test func signingInAsADifferentAccountThanTheRowTappedSaysSo() async {
+        let setup = StubLocalSetup()
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+
+        await coordinator.signIn(expecting: RememberedAccountSummary(accountID: "user_other", workspaceID: Self.workspaceID, createdAtMilliseconds: 1))
+
+        #expect(coordinator.accountMismatchNotice != nil)
     }
 
     @Test func thePickersXErasesOneRememberedAccountWhileSignedOut() async throws {

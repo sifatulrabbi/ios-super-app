@@ -106,6 +106,10 @@ struct ContentView: View {
     /// Everything before Home: sign-in, PIN creation, the PIN gate, and setup errors.
     private var gate: some View {
         VStack(spacing: 20) {
+            if let notice = coordinator.accountMismatchNotice {
+                Text(notice).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("accountMismatchNotice")
+            }
             switch coordinator.state {
             case .signedOut:
                 AccountPickerView(coordinator: coordinator)

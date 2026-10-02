@@ -244,18 +244,25 @@ struct BootstrapIdentity: Equatable {
         state = .signingOut
         await stopping?.value
         await modules.stopModules()
-        await modules.accountSignedOut(workspaceID: workspaceID, erased: eraseData)
-        do {
-            if eraseData { try await setup.eraseAccount(accountID: accountID, workspaceID: workspaceID) }
-            try await sessions.clear()
-        } catch {
-            // An erase that stopped partway is finished on the next launch; the session is cleared regardless.
-            try? await sessions.clear()
-            activeAccountID = nil
-            failSetup(error)
-            return
-        }
+        // The session goes before any data does: a crash mid-erase must leave the user signed out, never signed in on a
+        // session they asked to end with the account half gone (ISA-31 review). A crash right here keeps the data and the
+        // account in the picker, where it can be erased again.
+        try? await sessions.clear()
         activeAccountID = nil
+        var erased = false
+        if eraseData {
+            do {
+                try await setup.eraseAccount(accountID: accountID, workspaceID: workspaceID)
+                erased = true
+            } catch {
+                // An erase that stopped after its rename is finished on the next launch.
+                await modules.accountSignedOut(workspaceID: workspaceID, erased: false)
+                failSetup(error)
+                return
+            }
+        }
+        // Alerts always go; the log entries only once the account really is gone.
+        await modules.accountSignedOut(workspaceID: workspaceID, erased: erased)
         firstPIN = nil
         backgroundedAt = nil
         autoLock = .defaultValue
@@ -268,11 +275,23 @@ struct BootstrapIdentity: Equatable {
     /// signed out, so no workspace is open.
     func eraseRememberedAccount(_ account: RememberedAccountSummary) async throws {
         guard case .signedOut = state else { return }
-        await modules.accountSignedOut(workspaceID: account.workspaceID, erased: true)
-        try await setup.eraseAccount(accountID: account.accountID, workspaceID: account.workspaceID)
-        // A session left bound to this account (sign-in finished, setup didn't) must not outlive it.
+        // A session left bound to this account (sign-in finished, setup didn't) goes first, as in signOut.
         if (try? await sessions.loadAccountID()) == account.accountID { try? await sessions.clear() }
+        try await setup.eraseAccount(accountID: account.accountID, workspaceID: account.workspaceID)
+        await modules.accountSignedOut(workspaceID: account.workspaceID, erased: true)
         await loadRememberedAccounts()
+    }
+
+    /// Set when a picker row was tapped: the sign-in that follows may turn out to be a different WorkOS user.
+    private var expectedAccountID: String?
+    /// Shown on the next screen when the person signed in as an account other than the row they tapped.
+    private(set) var accountMismatchNotice: String?
+
+    /// Signs in from a picker row. WorkOS decides who signs in; this only notices when it isn't the account tapped.
+    func signIn(expecting account: RememberedAccountSummary) async {
+        expectedAccountID = account.accountID
+        accountMismatchNotice = nil
+        await signIn()
     }
 
     /// Cold launch: a saved session plus a remembered ready account goes straight to the PIN gate with no network call.
@@ -413,7 +432,10 @@ struct BootstrapIdentity: Equatable {
         guard operation == operationGeneration else { return }
         autoLock = chosen
         await modules.startModules(accountID: accountID, workspaceID: workspaceID)
-        if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
+        if operation == operationGeneration {
+            accountMismatchNotice = nil
+            state = .home(workspaceID: workspaceID)
+        }
     }
 
     /// Shows the PIN gate, already closed if a persisted lockout is still running.
@@ -464,6 +486,12 @@ struct BootstrapIdentity: Equatable {
     }
 
     private func prepareLocalAccount(_ accountID: String, operation: Int) async {
+        if let expected = expectedAccountID {
+            expectedAccountID = nil
+            if expected != accountID {
+                accountMismatchNotice = "You signed in as a different account than the one you chose, so that account opens instead."
+            }
+        }
         do {
             let result = try await setup.prepare(accountID: accountID)
             guard operation == operationGeneration else { return }

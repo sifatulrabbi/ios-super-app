@@ -20,7 +20,7 @@ struct AccountPickerView: View {
                 ForEach(coordinator.rememberedAccounts) { account in
                     HStack {
                         Button {
-                            Task { await coordinator.signIn() }
+                            Task { await coordinator.signIn(expecting: account) }
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(account.label).font(.headline)
