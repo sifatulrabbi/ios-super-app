@@ -9,11 +9,14 @@ struct ContentView: View {
     @State private var diagnostics: DiagnosticsService
     @State private var navigations = ShellNavigationStore()
     @Environment(\.scenePhase) private var scenePhase
+    /// iOS's notification delegate, owned by the app's entry point; its route is the one Home takes taps from.
+    private let notifications: NotificationPresenter
 
-    init() {
+    init(notifications: NotificationPresenter) {
+        self.notifications = notifications
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-ui-test-pin-flow") {
-            let composition = UITestComposition.make()
+            let composition = UITestComposition.make(routes: notifications.routes)
             _coordinator = State(initialValue: composition.coordinator)
             _host = State(initialValue: composition.host)
             Self.logFailures(of: composition.host, to: composition.diagnostics.log)
@@ -51,7 +54,7 @@ struct ContentView: View {
             if case let .home(workspaceID) = coordinator.state {
                 // Only Home draws the shell; its navigation survives a lock in `navigations`, and the coordinator closes
                 // whatever it presented as the gate appears.
-                ShellView(host: host, workspaceID: workspaceID, navigation: navigations.navigation(for: coordinator.runningWorkspace))
+                ShellView(host: host, workspaceID: workspaceID, navigation: navigations.navigation(for: coordinator.runningWorkspace), routes: notifications.routes)
                     .environment(diagnostics)
                     .environment(coordinator)
             } else if let recovery = coordinator.pinRecovery {
@@ -67,7 +70,7 @@ struct ContentView: View {
             await coordinator.waitOutLockout { try await Task.sleep(for: .seconds($0)) }
         }
         .onChange(of: coordinator.state, initial: true) { _, state in
-            if case .home = state { NotificationPresenter.shared.setUnlocked(true) } else { NotificationPresenter.shared.setUnlocked(false) }
+            if case .home = state { notifications.setUnlocked(true) } else { notifications.setUnlocked(false) }
             if case .localSetupError = state {
                 let code = coordinator.setupFailure?.error.map(DiagnosticLog.Code.init) ?? .localSetupError
                 let workspaceID = coordinator.setupFailure?.workspaceID

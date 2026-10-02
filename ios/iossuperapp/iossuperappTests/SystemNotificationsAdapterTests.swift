@@ -22,8 +22,8 @@ struct SystemNotificationsAdapterTests {
         #expect(NotificationPresenter.options(unlocked: true) == [.banner, .list])
     }
 
-    @Test func thePresenterStartsLockedAndFollowsTheShell() {
-        let presenter = NotificationPresenter()
+    @MainActor @Test func thePresenterStartsLockedAndFollowsTheShell() {
+        let presenter = NotificationPresenter(routes: PendingNotificationRoute())
         #expect(presenter.isUnlocked == false, "Locked until the shell says Home is showing")
         presenter.setUnlocked(true)
         #expect(presenter.isUnlocked)

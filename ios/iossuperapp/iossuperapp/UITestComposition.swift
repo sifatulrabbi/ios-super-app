@@ -21,7 +21,8 @@ import FixtureModule
 /// start in the workspace, so the real migrator brings it to the current version on that start (ISA-46).
 /// Forgot PIN always uses `FixturePINRecovery`: the code 123456 verifies, any other is incorrect.
 @MainActor enum UITestComposition {
-    static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, diagnostics: DiagnosticsService) {
+    /// `routes` is the app's one notification route, so a tap held here is the one the shell's Home takes.
+    static func make(arguments: [String] = ProcessInfo.processInfo.arguments, routes: PendingNotificationRoute) -> (coordinator: RootCoordinator, host: ModuleHost, diagnostics: DiagnosticsService) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
         if arguments.contains("-ui-test-reset") { try? FileManager.default.removeItem(at: base) }
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -65,18 +66,18 @@ import FixtureModule
             sessionMonitor: SessionMonitor(authSession: authSession),
             log: diagnostics.log
         )
-        if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL) }
+        if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL, in: routes) }
         return (coordinator, host, diagnostics)
     }
 
     /// Reads the newest entry of the one UI-test workspace straight from disk, as an iOS tap would carry its IDs.
-    private static func holdLatestNotification(rootURL: URL) {
+    private static func holdLatestNotification(rootURL: URL, in routes: PendingNotificationRoute) {
         let accounts = rootURL.appendingPathComponent("Accounts", isDirectory: true)
         guard let workspaceID = (try? FileManager.default.contentsOfDirectory(atPath: accounts.path))?.first(where: ULID.isCanonical) else { return }
         let inbox = ShellModuleWorkspace(rootURL: rootURL, accountID: "ui-test-user", workspaceID: workspaceID).notificationInbox
         Task {
             guard let latest = try? await inbox?.snapshot(limit: 1).entries.first else { return }
-            PendingNotificationRoute.shared.hold(PendingNotification(workspaceID: workspaceID, notificationID: latest.id))
+            routes.hold(PendingNotification(workspaceID: workspaceID, notificationID: latest.id))
         }
     }
 
