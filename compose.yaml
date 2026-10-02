@@ -1,7 +1,21 @@
+# One image for every service. `make deploy` builds IMAGE_REPO:<git sha>, runs and health-checks it, and only
+# then retags the old :current as :previous and the new build as :current; leaving IMAGE_TAG unset means
+# :current, so api, migrate and admin never drift apart. IMAGE_REPO defaults to "<compose project>-api"
+# (ios-super-app-api for a checkout named ios-super-app), so a second project on the same host, such as a dry
+# run with COMPOSE_PROJECT_NAME set, never shares :current or :previous with the real one. API_PORT moves the
+# host port, still on 127.0.0.1 only.
+#
+# Running `docker compose build` or `up --build` directly bypasses all of that: it overwrites :current in place,
+# leaves :previous alone, and skips the backup and the migration. Use `make deploy`.
+x-image: &image ${IMAGE_REPO:-${COMPOSE_PROJECT_NAME}-api}:${IMAGE_TAG:-current}
+
 services:
   api:
-    build: .
-    image: ios-super-app-api:local
+    build:
+      context: .
+      args:
+        REVISION: ${IMAGE_TAG:-current}
+    image: *image
     environment:
       WORKOS_CLIENT_ID: ${WORKOS_CLIENT_ID:?Set WORKOS_CLIENT_ID in .env}
       WORKOS_API_KEY: ${WORKOS_API_KEY:?Set WORKOS_API_KEY in .env}
@@ -9,15 +23,29 @@ services:
       # api creates on first start and the admin service reads.
       RECOVERY_DELIVERY: ${RECOVERY_DELIVERY:-manual}
     ports:
-      - "127.0.0.1:8435:8435"
+      - "127.0.0.1:${API_PORT:-8435}:8435"
     volumes:
       - api_data:/data
     restart: unless-stopped
+    # The image has no curl or wget; the api binary probes its own /readyz. start_period covers the WorkOS
+    # discovery at startup.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/api", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     security_opt:
       - no-new-privileges:true
 
   migrate:
-    image: ios-super-app-api:local
+    image: *image
     entrypoint: ["/usr/local/bin/migrate"]
     volumes:
       - api_data:/data
@@ -26,7 +54,7 @@ services:
 
   # Operator commands, run on demand: docker compose run --rm admin recovery issue --user user_...
   admin:
-    image: ios-super-app-api:local
+    image: *image
     entrypoint: ["/usr/local/bin/admin"]
     volumes:
       - api_data:/data

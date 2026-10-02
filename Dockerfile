@@ -15,3 +15,6 @@ USER app
 ENV DATABASE_PATH=/data/app.sqlite LISTEN_ADDR=0.0.0.0:8435
 EXPOSE 8435
 ENTRYPOINT ["/usr/local/bin/api"]
+# Last, so a new revision reuses every cached layer above. `make status` reads it back from each tag.
+ARG REVISION=unknown
+LABEL org.opencontainers.image.revision=$REVISION

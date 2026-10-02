@@ -525,6 +525,32 @@ func TestUnknownPathIsNotCopiedIntoLogs(t *testing.T) {
 	}
 }
 
+// The request line names the route so an operator can tell a health probe from a bootstrap, but it logs only
+// paths the API serves, never the query string or an unmatched path someone typed.
+func TestRequestLogNamesTheRouteWithoutQueryOrUnknownPath(t *testing.T) {
+	app := newTestApp(t)
+	cases := []struct{ target, want string }{
+		{"/readyz?token=query-secret", "/readyz"},
+		{"/healthz", "/healthz"},
+		{"/v1/device/bootstrap?code=query-secret", "/v1/device/bootstrap"},
+		{"/private-path-secret?x=query-secret", "unmatched"},
+	}
+	for _, c := range cases {
+		app.logs.Reset()
+		app.handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, c.target, nil))
+		var line map[string]any
+		if err := json.Unmarshal(app.logs.Bytes(), &line); err != nil {
+			t.Fatalf("%s: %v in %q", c.target, err, app.logs.String())
+		}
+		if line["msg"] != "request" || line["path"] != c.want {
+			t.Errorf("%s: logged %v, want path %q", c.target, line, c.want)
+		}
+		if strings.Contains(app.logs.String(), "secret") {
+			t.Errorf("%s: query or unknown path leaked: %s", c.target, app.logs.String())
+		}
+	}
+}
+
 func TestForgedTokensDoNotTriggerRepeatedJWKSFetches(t *testing.T) {
 	app := newTestApp(t)
 	body := `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`

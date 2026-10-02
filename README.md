@@ -7,11 +7,111 @@ V1 is a native iPhone shell with a small Go backend. The canonical product contr
 Put the verified staging `WORKOS_CLIENT_ID` and `WORKOS_API_KEY` in the ignored `.env` file. Docker Compose reads that file automatically. The API discovers the application's exact token issuer and signing-key URL from WorkOS using the client ID, rather than trusting copied issuer/JWKS strings. The API key stays server-side and is needed only to rotate WorkOS refresh tokens and to read the signed-in user's email; never include it in iOS configuration. Then run:
 
 ```sh
-make up
+make deploy
 make health
 ```
 
-`make up` builds the Docker image, applies SQLite migrations to a persistent named volume, and starts the API at `127.0.0.1:8435`. `make health` checks both `/healthz` and `/readyz`. Point the Cloudflare Tunnel origin at `http://127.0.0.1:8435`. Use `make logs` to inspect API output and `make down` to stop it without deleting the database volume.
+`make deploy` (`make up` is the same) builds the Docker image, backs up the data volume, applies SQLite migrations to it, and starts the API at `127.0.0.1:8435`, waiting until its healthcheck passes. `make health` checks both `/healthz` and `/readyz`. Point the Cloudflare Tunnel origin at `http://127.0.0.1:8435`. Use `make logs` to inspect API output and `make down` to stop it without deleting the database volume. The [Server runbook](#server-runbook) covers running it on a server, backups, updates, and rollback.
+
+## Server runbook
+
+The API runs on one server with Docker Compose, bound to `127.0.0.1:8435` only, with a Cloudflare Tunnel (or any reverse proxy) in front. All state lives in the `api_data` Docker volume: `app.sqlite` and `recovery.key`.
+
+### Prerequisites on a fresh Linux server
+
+Install Docker Engine and the Compose v2 plugin from Docker's own apt repository, following [Install Docker Engine on Debian](https://docs.docker.com/engine/install/debian/) (or the [Ubuntu](https://docs.docker.com/engine/install/ubuntu/) page). Debian's and Ubuntu's own `docker.io` package does not include `docker compose` v2. On Debian:
+
+```sh
+sudo apt-get update && sudo apt-get install -y ca-certificates curl git make
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list
+sudo apt-get update && sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker "$USER"
+```
+
+Log out and back in so the `docker` group applies, then check `docker compose version`. The engine must be 25 or newer: the healthcheck uses `start_interval`, which older engines reject.
+
+From here on, run everything as that normal user, never with `sudo`: `make backup` writes folders owned by whoever runs it, so `sudo` leaves root-owned backups the user cannot copy, and git refuses a checkout owned by another user ("detected dubious ownership"). Membership in the `docker` group is equivalent to root on that machine, so give it only to the account that runs the API.
+
+Install `cloudflared` too if the server reaches the internet through a Cloudflare Tunnel.
+
+### First setup
+
+1. Clone the repository into your home folder, so the checkout is `~/ios-super-app` (the paths below assume it). It is private, so give the server a read-only deploy key: run `ssh-keygen -t ed25519 -f ~/.ssh/ios-super-app-deploy -N ''`, add `~/.ssh/ios-super-app-deploy.pub` under the repository's Settings → Deploy keys (leave write access off), then run `cd ~ && git clone -c core.sshCommand='ssh -i ~/.ssh/ios-super-app-deploy' git@github.com:sifatulrabbi/ios-super-app.git ~/ios-super-app && cd ~/ios-super-app`. The `-c` setting stays in the checkout's config, so a later `git pull` uses the same key.
+2. Create `.env` in the checkout (mode 0600; it is ignored by git and by the Docker build) with `COMPOSE_PROJECT_NAME=ios-super-app`, `WORKOS_CLIENT_ID=client_...` and `WORKOS_API_KEY=sk_...`. The project name pins the volume (`ios-super-app_api_data`) and the image names (`ios-super-app-api:*`), so renaming or moving the checkout folder cannot silently start a new, empty project. Set it in `.env` rather than as `name:` in `compose.yaml`, so a dry run can still pick another name. `RECOVERY_DELIVERY` defaults to `manual` (Forgot PIN on) and needs no line; set it empty only to turn Forgot PIN off. Nothing else is read: `APP_ENV`, `RECOVERY_EMAIL_SENDER`, `RECOVERY_CODE_KEY`, `WORKOS_ISSUER`, and `WORKOS_JWKS_URL` in an older `.env` are ignored by compose and can be deleted (leave `RECOVERY_CODE_KEY` out in particular: the key lives in the volume).
+3. Check that port 8435 is free (`ss -ltn | grep 8435`). If it is not, put `API_PORT=<port>` in `.env` and use that port everywhere below; it stays bound to `127.0.0.1`.
+4. Run `make deploy`. It builds `ios-super-app-api:<commit>`, migrates, starts the api, waits for the healthcheck, calls `make health`, and only then tags the build `:current`. On the first start the api creates `/data/recovery.key`.
+
+Image names follow the compose project, which is `COMPOSE_PROJECT_NAME` from `.env` or else the checkout folder's name: `ios-super-app` uses `ios-super-app-api:*`. A second project on the same host (another folder, or `COMPOSE_PROJECT_NAME=...`) gets its own `<project>-api:current` and `:previous`, so it cannot replace the real ones. Set `IMAGE_REPO` only to override that.
+
+### Moving from the MacBook
+
+This carries over every account, installation, pending challenge, and the Forgot PIN key. Skipping it is also safe (see Backups), but every iPhone then bootstraps again and pending codes stop working.
+
+1. On the server, finish First setup. Do not start its tunnel connector yet.
+2. On the Mac, in the existing checkout: `git pull`, to get this Makefile. Do not deploy there. The running api keeps its `ios-super-app-api:local` image, `make backup` runs its copy in that image when there is no `:current`, and `make restore` migrates on the server.
+3. On the Mac, stop serving: `make down`, then remove the Mac's tunnel connector with `sudo cloudflared service uninstall`. Only stopping it is not enough, because the launchd service starts it again at the next boot. From here the hostname is down until step 7, and nothing can write to the Mac's database anymore.
+4. On the Mac, take the final backup: `make backup` (the api is not running, so it is not restarted). Note the `backups/api-<stamp>` folder it prints.
+5. Copy it to the server with its permissions: on the server run `mkdir -p ~/ios-super-app/backups`, then on the Mac run `scp -rp backups/api-<stamp> <server>:ios-super-app/backups/`. Keep the Mac's copy too; it is your copy off the server.
+6. On the server: `make restore BACKUP=backups/api-<stamp>`.
+7. On the server, start the tunnel connector (next section), then run the off-network smoke test.
+
+#### Backing out
+
+If the server does not work and you want the Mac to serve again:
+
+1. On the server, stop the tunnel connector (`sudo systemctl stop cloudflared`, or `sudo cloudflared service uninstall`).
+2. On the Mac, start the api on the image it already has: `IMAGE_TAG=local make start` (plain `make start` needs a `:current` image, which the Mac does not have unless it was deployed), then `make health`.
+3. On the Mac, install the connector again: `sudo cloudflared service install <token>`.
+
+Anything written on the server since the move (new installations, sign-outs, Forgot PIN challenges) is lost, because the Mac still has the data from step 4. To keep it, run `make backup` on the server before step 1, copy that folder to the Mac, and `make restore` it there.
+
+### Tunnel and hostname
+
+Point the tunnel or reverse proxy at `http://127.0.0.1:8435`; TLS ends at Cloudflare or the proxy. With Cloudflare, install `cloudflared` on the server and run the tunnel there (for a dashboard-managed tunnel, `cloudflared service install <token>`). A tunnel with connectors on two machines splits traffic between them, which is why the Mac's connector is uninstalled first.
+
+The iOS app reads its API host from `ios/iossuperapp/Staging.xcconfig` (`API_HOSTNAME`), currently `local-isa-api.sifatulrabbi.com`. Either keep that name and route it to the server's tunnel, so installed builds keep working with no rebuild, or use a new hostname, change `API_HOSTNAME` in `Staging.xcconfig`, and ship a new build; older builds then keep calling the old name.
+
+### Backups
+
+`make backup` stops the api, copies the whole volume into `backups/api-<stamp>/` (mode 0700; set `BACKUP_ROOT` to put it elsewhere), and starts the api again if it was running before; the stop lasts a few seconds. If the copy fails or is interrupted, it removes the partial folder and still starts the api again. `make deploy` takes one before every migration. A backup on the server's own disk does not survive losing that disk, so keep a copy off the server (for example `scp -rp` to another machine) and treat it as a secret, because `recovery.key` is.
+
+- `app.sqlite` holds accounts, installations, and Forgot PIN challenges. No credential, PIN, or module data lives there. Losing it only makes every iPhone bootstrap again on its next request; nothing on the phones is lost.
+- `recovery.key` is the HMAC key for Forgot PIN codes. Losing it voids the codes of pending challenges (the person taps Request again); the api creates a new key on its next start.
+
+`make restore BACKUP=backups/api-<stamp>` stops the api once, saves the current volume to `backups/api-<stamp>-before-restore`, copies the backup into a staging folder inside the volume, checks that `app.sqlite` arrived, and only then swaps it in, migrates, and starts the api. A copy that fails leaves the volume as it was and starts the api again. If it stops during the swap itself, the swap may have finished, so it leaves the api stopped and asks you to check, then run `make migrate start`. If migrate or start fails after the swap, the api stays stopped; either fix the cause and run `make migrate start`, or put the old data back with `make restore BACKUP=backups/api-<stamp>-before-restore`. Every message names the `-before-restore` folder.
+
+### Issuing a Forgot PIN code
+
+Run `make recovery-pending` and `make recovery-code` (with `USER=` or `INSTALLATION=` when several are pending) from the checkout on the server, as described in [Issuing a code](#issuing-a-code).
+
+### Updating
+
+```sh
+git pull
+make deploy
+```
+
+`make deploy` builds first, so a failed build changes nothing. Then it backs up, migrates, starts the new build by its commit tag, and waits until it is healthy. Only then does the build become `:current` and the old `:current` become `:previous`. If the new build does not turn healthy, both tags stay as they were and the api goes back to `:current`. `make status` shows the containers and the commit behind `:current` and `:previous`. Each build also keeps its `ios-super-app-api:<commit>` tag; remove old ones now and then with `docker image rm ios-super-app-api:<commit>`.
+
+Always update through `make`. Running `docker compose build` or `docker compose up --build` directly overwrites `:current` in place, leaves `:previous` alone, and skips the backup and the migration.
+
+### Rollback
+
+`make rollback` swaps `:current` and `:previous` and restarts the api; running it again rolls forward. It does not run migrations. Rolling the code back after a migration is safe because every migration only adds tables, indexes, or nullable (or defaulted) columns, with unique indexes only on tables the same migration creates, a rule `TestEveryMigrationIsAdditive` enforces (see `internal/migrate/sql/README.md`). The older build checks only for the migrations it knows and ignores what newer ones added, and the next `make deploy` finds them already applied. Restore a backup only when the data itself is wrong.
+
+### Off-network smoke test
+
+After the first deploy and after a hostname change, with the MacBook off or off the network:
+
+1. From a phone on cellular or another network: `https://<hostname>/healthz` and `https://<hostname>/readyz` both answer `{"data":{"status":"ok"},...}`.
+2. On the iPhone: sign in with WorkOS; the app bootstraps and shows the account.
+3. Background and reopen the app; the session check passes with no new sign-in.
+4. Sign out, then sign in again.
+5. Forgot PIN: tap Request on the phone, run `make recovery-code` on the server, enter the code, and set a new PIN.
+6. On the server, `make logs` shows those requests by path, and `make status` shows the api as healthy.
 
 ## iOS app configuration
 

@@ -11,6 +11,10 @@ import (
 	"strings"
 )
 
+// Migrations must stay additive: CREATE TABLE, CREATE INDEX, CREATE UNIQUE INDEX on a table the same migration
+// creates, or ALTER TABLE ... ADD COLUMN that is nullable or has a DEFAULT; comments start their own line. `make rollback` runs the previous build on a database newer migrations already
+// changed, which is safe only under this rule; TestEveryMigrationIsAdditive enforces it (sql/README.md).
+//
 //go:embed sql/*.sql
 var migrations embed.FS
 
