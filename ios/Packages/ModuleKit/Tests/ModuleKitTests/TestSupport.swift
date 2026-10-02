@@ -374,7 +374,8 @@ extension ModuleContext {
         router: CapabilityRouter = CapabilityRouter(),
         run: ModuleRun? = nil,
         shell: ShellRecorder = ShellRecorder(),
-        inbox: MemoryNotificationInbox = MemoryNotificationInbox()
+        inbox: MemoryNotificationInbox = MemoryNotificationInbox(),
+        system: FakeSystemNotifications = FakeSystemNotifications()
     ) -> ModuleContext {
         let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
         let run = run ?? ModuleRun(moduleID: id)
@@ -386,15 +387,50 @@ extension ModuleContext {
             settings: ModuleSettings(storage: settings),
             capabilities: RunCapabilityBus(router: router, run: run),
             shell: shell.interaction,
-            notifications: RunNotificationService(run: run, inbox: inbox, onPosted: {}),
-            permissions: UnavailablePermissionService()
+            notifications: RunNotificationService(run: run, inbox: inbox, workspaceID: account.workspaceID, system: system, onPosted: {}),
+            permissions: RunPermissionService(run: run, system: system)
         )
+    }
+}
+
+/// iOS notifications as a test sets them up: a permission state, what was scheduled, and how often anything prompted.
+final class FakeSystemNotifications: SystemNotifications {
+    struct Scheduled: Equatable { let requestID: String; let title: String; let body: String; let userInfo: [String: String] }
+    private let state: Mutex<(status: PermissionStatus, answer: PermissionStatus, scheduled: [Scheduled], prompts: Int, failSchedule: Bool)>
+
+    /// `answer` is what the user picks if prompted while `status` is not determined.
+    init(status: PermissionStatus = .notDetermined, answer: PermissionStatus = .granted) {
+        state = Mutex((status, answer, [], 0, false))
+    }
+
+    var scheduled: [Scheduled] { state.withLock { $0.scheduled } }
+    var prompts: Int { state.withLock { $0.prompts } }
+    func setFailSchedule(_ failing: Bool) { state.withLock { $0.failSchedule = failing } }
+
+    func status() async -> PermissionStatus { state.withLock { $0.status } }
+
+    func requestAuthorization() async throws -> PermissionStatus {
+        state.withLock { s in
+            guard s.status == .notDetermined else { return s.status }
+            s.prompts += 1
+            s.status = s.answer
+            return s.status
+        }
+    }
+
+    func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws {
+        try state.withLock { s in
+            if s.failSchedule { throw ScriptError() }
+            s.scheduled.append(Scheduled(requestID: requestID, title: title, body: body, userInfo: userInfo))
+        }
     }
 }
 
 /// An account's Notification Center in memory. `holdNextRead` lets a test hold one read open to reorder refreshes.
 final class MemoryNotificationInbox: NotificationInbox {
-    private let state = Mutex<(records: [NotificationRecord], next: Int, failing: Bool, heldRead: Gate?)>(([], 0, false, nil))
+    private let state = Mutex<(records: [NotificationRecord], next: Int, failing: Bool, heldRead: Gate?, heldAdd: Gate?)>(([], 0, false, nil, nil))
+    /// The next `add` stores its entry, then waits for `gate` before returning.
+    func holdNextAdd(until gate: Gate) { state.withLock { $0.heldAdd = gate } }
     var records: [NotificationRecord] { state.withLock { $0.records } }
     func setFailing(_ failing: Bool) { state.withLock { $0.failing = failing } }
     /// The next `recent` call takes its snapshot, then waits for `gate` before returning it.
@@ -403,13 +439,16 @@ final class MemoryNotificationInbox: NotificationInbox {
     var heldReadStarted: Bool { state.withLock { $0.heldRead == nil } }
 
     func add(_ notification: ModuleNotification, from moduleID: ModuleID) async throws -> NotificationRecord {
-        try state.withLock { s in
+        let (record, gate) = try state.withLock { s in
             if s.failing { throw ScriptError() }
             s.next += 1
             let record = NotificationRecord(id: String(format: "N%04d", s.next), moduleID: moduleID, title: notification.title, body: notification.body, destination: notification.destination, createdAtMilliseconds: Int64(s.next), readAtMilliseconds: nil)
             s.records.append(record)
-            return record
+            defer { s.heldAdd = nil }
+            return (record, s.heldAdd)
         }
+        await gate?.waitIgnoringCancellation()
+        return record
     }
 
     func snapshot(limit: Int) async throws -> NotificationSnapshot {

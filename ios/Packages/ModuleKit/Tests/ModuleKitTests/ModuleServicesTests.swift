@@ -153,10 +153,11 @@ struct CapabilityRouterTests {
         }
     }
 
-    @Test func placeholdersSayTheServiceIsNotAvailableYet() async throws {
-        let noInbox = RunNotificationService(run: ModuleRun(moduleID: a), inbox: nil, onPosted: {})
+    @Test func withoutAnInboxOrIOSDeliveryTheServicesSaySoInsteadOfPretending() async throws {
+        let noInbox = RunNotificationService(run: ModuleRun(moduleID: a), inbox: nil, workspaceID: "w", system: NoSystemNotifications(), onPosted: {})
         await #expect(throws: ShellServiceError.notAvailableYet) { try await noInbox.post(.init(title: "t", body: "b")) }
-        await #expect(throws: ShellServiceError.notAvailableYet) { try await UnavailablePermissionService().request(.notifications) }
-        #expect(await UnavailablePermissionService().status(of: .notifications) == .notDetermined)
+        let noSystem = RunPermissionService(run: ModuleRun(moduleID: a), system: NoSystemNotifications())
+        await #expect(throws: ShellServiceError.notAvailableYet) { try await noSystem.request(.notifications) }
+        #expect(await noSystem.status(of: .notifications) == .notDetermined)
     }
 }

@@ -86,8 +86,8 @@ public struct ModuleNotification: Sendable, Equatable {
     public let body: String
     /// Where a tap should take the user inside the module. Opaque to the shell; the module validates it when opened.
     public let destination: String?
-    /// Also show it as an iOS notification when permission was already granted. The shell never prompts for this.
-    /// Not acted on yet: iOS delivery arrives in ISA-10's second slice; until then only the in-app entry is made.
+    /// Also show it as an iOS notification when permission was already granted. The shell never prompts for this; ask with
+    /// `ModulePermissionService.request(.notifications)` first, in context. The in-app entry is made either way.
     public let alsoDeliverToSystem: Bool
 
     public init(title: String, body: String, destination: String? = nil, alsoDeliverToSystem: Bool = false) {
@@ -129,7 +129,14 @@ public enum PermissionStatus: Sendable, Equatable {
     case denied
 }
 
-/// The shell owns system permission prompts; modules ask through this service.
+public enum PermissionError: Error, Equatable {
+    /// The module has stopped; a stopped instance can't prompt.
+    case runClosed
+}
+
+/// The shell owns system permission prompts; modules ask through this service, only when a real action needs it. The shell
+/// refuses a stopped module but can't tell a user's tap from a call in `start()`, so asking in context is each module's
+/// duty: call `request` from the action that needs the permission, never on launch.
 public protocol ModulePermissionService: Sendable {
     func status(of permission: SystemPermission) async -> PermissionStatus
     func request(_ permission: SystemPermission) async throws -> PermissionStatus

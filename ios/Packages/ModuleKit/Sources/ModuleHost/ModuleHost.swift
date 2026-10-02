@@ -90,18 +90,22 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private var sessionsByModule: [ModuleID: ModuleSessionRecord] = [:]
     /// The open workspace's Notification Center: the Notifications screen and the unread count on Home.
     public let notifications = ShellNotifications()
+    /// iOS notification permission and delivery, for the Permissions screen and the modules' services.
+    public let systemNotifications: any SystemNotifications
 
     public init(
         registry: ModuleRegistry,
         startupLimit: Duration = .seconds(30),
         stateReadLimit: Duration = .seconds(10),
         loggerSubsystem: String = "ModuleHost",
+        systemNotifications: any SystemNotifications = NoSystemNotifications(),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.registry = registry
         self.startupLimit = startupLimit
         self.stateReadLimit = stateReadLimit
         self.loggerSubsystem = loggerSubsystem
+        self.systemNotifications = systemNotifications
         self.sleep = sleep
     }
 
@@ -529,6 +533,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             sleep: sleep,
             loggerSubsystem: loggerSubsystem,
             router: router,
+            systemNotifications: systemNotifications,
             onChange: { [weak self] in self?.publish() },
             onReturnHome: { [weak self] id in
                 if self?.openModule == id { self?.openModule = nil }
@@ -562,6 +567,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private let sleep: @Sendable (Duration) async throws -> Void
     private let loggerSubsystem: String
     private let router: CapabilityRouter
+    private let systemNotifications: any SystemNotifications
     private let onChange: @MainActor () -> Void
     private let onReturnHome: @MainActor (ModuleID) -> Void
     private let onActivityTitle: @MainActor (ModuleID, String?) -> Void
@@ -591,6 +597,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         sleep: @escaping @Sendable (Duration) async throws -> Void,
         loggerSubsystem: String,
         router: CapabilityRouter,
+        systemNotifications: any SystemNotifications,
         onChange: @escaping @MainActor () -> Void,
         onReturnHome: @escaping @MainActor (ModuleID) -> Void,
         onActivityTitle: @escaping @MainActor (ModuleID, String?) -> Void,
@@ -602,6 +609,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         self.sleep = sleep
         self.loggerSubsystem = loggerSubsystem
         self.router = router
+        self.systemNotifications = systemNotifications
         self.onChange = onChange
         self.onReturnHome = onReturnHome
         self.onActivityTitle = onActivityTitle
@@ -723,8 +731,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
                     self.onFullScreen(descriptor.id, on)
                 }
             ),
-            notifications: RunNotificationService(run: run, inbox: workspace.notificationInbox, onPosted: onNotificationPosted),
-            permissions: UnavailablePermissionService()
+            notifications: RunNotificationService(run: run, inbox: workspace.notificationInbox, workspaceID: workspace.account.workspaceID, system: systemNotifications, onPosted: onNotificationPosted),
+            permissions: RunPermissionService(run: run, system: systemNotifications)
         ))
         let work = Task.detached { try await module.start() }
         let sleep = sleep
