@@ -59,13 +59,14 @@ nonisolated struct DiagnosticReport: Codable, Equatable, Sendable {
     var migrations: [Migration]
     /// Current problems as codes, such as "dev.fixture: startup_failed".
     var problems: [String]
-    /// The latest warnings and errors from the redacted log, newest first.
+    /// The latest warnings and errors from the diagnostic log (typed entries, no free text), newest first.
     var recentErrors: [DiagnosticLog.Entry] = []
     /// Set by export when entries were left out to stay under the size cap.
     var omittedEntries: Int?
 }
 
-/// One file for the share sheet, never larger than `cap`: the oldest log entries go first, then migration history.
+/// One file for the share sheet, never larger than `cap`: the oldest log entries go first, then migration history, and a
+/// report that still doesn't fit is refused (`TooLarge`).
 nonisolated enum DiagnosticExport {
     static let cap = 512 * 1_024
 

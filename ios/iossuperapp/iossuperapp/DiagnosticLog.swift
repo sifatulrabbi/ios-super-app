@@ -71,7 +71,10 @@ actor DiagnosticLog {
         try? files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         // Read-write: the last byte is checked below, and a write-only handle can't read it.
         guard let handle = try? FileHandle(forUpdating: current) else {
-            try? line.write(to: current, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // Only a missing file is created here; any other failure to open skips the entry rather than replacing history.
+            if !files.fileExists(atPath: current.path) {
+                try? line.write(to: current, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
             return
         }
         let size = (try? handle.seekToEnd()) ?? 0

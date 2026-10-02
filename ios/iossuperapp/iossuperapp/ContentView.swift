@@ -67,9 +67,8 @@ struct ContentView: View {
 
     /// What Diagnostics shows as recent errors: the host reports each failed start once, and it is logged as a code.
     private static func logFailures(of host: ModuleHost, to log: DiagnosticLog) {
-        host.onModuleFailure = { [weak host] id, failure in
-            let workspaceID = host?.account?.workspaceID
-            Task { await log.record(.error, .module, DiagnosticLog.Code(failure.code), moduleID: id, workspaceID: workspaceID) }
+        host.onModuleFailure = { id, failure, account in
+            Task { await log.record(.error, .module, DiagnosticLog.Code(failure.code), moduleID: id, workspaceID: account.workspaceID) }
         }
     }
 

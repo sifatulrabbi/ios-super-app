@@ -103,9 +103,10 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private var sessionsByModule: [ModuleID: ModuleSessionRecord] = [:]
     /// The open workspace's Notification Center: the Notifications screen and the unread count on Home.
     public let notifications = ShellNotifications()
-    /// Called once each time a module's start fails or times out, with its failure (its code is safe to log; its message
-    /// may hold paths). The app's diagnostic log listens here rather than diffing tiles, which can miss a quick repeat.
-    public var onModuleFailure: (@MainActor (ModuleID, ModuleFailure) -> Void)?
+    /// Called once each time a module's start fails or times out, as soon as it does, with its failure (its code is safe to
+    /// log; its message may hold paths) and the account the start ran in, which may no longer be the open one. The app's
+    /// diagnostic log listens here rather than diffing tiles, which can miss a quick repeat.
+    public var onModuleFailure: (@MainActor (ModuleID, ModuleFailure, AccountContext) -> Void)?
     /// iOS notification permission and delivery, for the Permissions screen and the modules' services.
     public let systemNotifications: any SystemNotifications
 
@@ -600,7 +601,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             onActivityTitle: { [weak self] id, title in self?.setActivityTitle(title, for: id) },
             onFullScreen: { [weak self] id, on in self?.requestFullScreen(on, for: id) },
             onNotificationPosted: { [weak self] in self?.notifications.didPost() },
-            onFailure: { [weak self] id, failure in self?.onModuleFailure?(id, failure) }
+            onFailure: { [weak self] id, failure, account in self?.onModuleFailure?(id, failure, account) }
         )
         lanes[id] = lane
         return lane
@@ -633,7 +634,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private let onActivityTitle: @MainActor (ModuleID, String?) -> Void
     private let onFullScreen: @MainActor (ModuleID, Bool) -> Void
     private let onNotificationPosted: @MainActor @Sendable () -> Void
-    private let onFailure: @MainActor (ModuleID, ModuleFailure) -> Void
+    private let onFailure: @MainActor (ModuleID, ModuleFailure, AccountContext) -> Void
 
     /// The open run: from building the instance until it is closed, right before `stop()`.
     private var run: ModuleRun?
@@ -664,7 +665,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         onActivityTitle: @escaping @MainActor (ModuleID, String?) -> Void,
         onFullScreen: @escaping @MainActor (ModuleID, Bool) -> Void,
         onNotificationPosted: @escaping @MainActor @Sendable () -> Void,
-        onFailure: @escaping @MainActor (ModuleID, ModuleFailure) -> Void
+        onFailure: @escaping @MainActor (ModuleID, ModuleFailure, AccountContext) -> Void
     ) {
         self.entry = entry
         self.startupLimit = startupLimit
@@ -743,14 +744,27 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         return task
     }
 
+    /// The account the current start runs in, and whether its failure was already reported. A failure is reported as
+    /// soon as it appears, which for a timeout is `.stopping(failure)`: a module that never returns from a cancelled start
+    /// would otherwise never be reported (ISA-28 review).
+    private var startAccount: AccountContext?
+    private var failureReported = false
+
     private func set(_ newState: State, failure: ModuleFailure? = nil) {
         lastFailure = failure
         state = newState
         onChange()
-        if let failure { onFailure(entry.descriptor.id, failure) }
+        var appeared = failure
+        if case .stopping(let stopping?) = newState { appeared = stopping }
+        if let appeared, !failureReported, let startAccount {
+            failureReported = true
+            onFailure(entry.descriptor.id, appeared, startAccount)
+        }
     }
 
     private func runStart(in workspace: any ModuleWorkspace, epoch: Int) async {
+        startAccount = workspace.account
+        failureReported = false
         set(.starting)
         let descriptor = entry.descriptor
         let root: URL

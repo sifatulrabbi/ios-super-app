@@ -95,6 +95,21 @@ struct DiagnosticLogTests {
         #expect(await log.recent(minimumLevel: .debug, limit: 10, workspaceID: nil).map(\.code) == ["session_problem", "local_setup_error"])
     }
 
+    /// From the ISA-28 review: any failure to open the current file used to replace it, losing its history.
+    @Test func aCurrentFileThatCannotBeOpenedIsLeftAlone() async throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // A directory where the file should be: it exists, but can't be opened for writing.
+        let blocked = directory.appendingPathComponent("log-0.jsonl/kept.txt")
+        try FileManager.default.createDirectory(at: blocked.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("history".utf8).write(to: blocked)
+        let log = DiagnosticLog(directory: directory)
+
+        await log.record(.error, .setup, .localSetupError)
+
+        #expect(try String(contentsOf: blocked, encoding: .utf8) == "history")
+    }
+
     @Test func theFirstWriteNeverRemovesAnOlderFile() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
