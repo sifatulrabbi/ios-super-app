@@ -424,6 +424,10 @@ final class FakeSystemNotifications: SystemNotifications {
             s.scheduled.append(Scheduled(requestID: requestID, title: title, body: body, userInfo: userInfo))
         }
     }
+
+    func removeAll(withPrefix prefix: String) async {
+        state.withLock { $0.scheduled.removeAll { $0.requestID.hasPrefix(prefix) } }
+    }
 }
 
 /// An account's Notification Center in memory. `holdNextRead` lets a test hold one read open to reorder refreshes.

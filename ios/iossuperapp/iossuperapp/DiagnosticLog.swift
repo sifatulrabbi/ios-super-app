@@ -97,6 +97,25 @@ actor DiagnosticLog {
         try? handle.write(contentsOf: line)
     }
 
+    /// Removes one account's entries, for erasing it: each file is rewritten without them. Lines that can't be read
+    /// can't be attributed to anyone, so they are dropped too rather than kept on the chance they were this account's.
+    func purge(workspaceID: String) {
+        let decoder = JSONDecoder()
+        for file in [previous, current] {
+            guard let data = try? Data(contentsOf: file) else { continue }
+            let kept = data.split(separator: 0x0A).filter { line in
+                guard let entry = try? decoder.decode(Entry.self, from: Data(line)) else { return false }
+                return entry.workspaceID != workspaceID
+            }
+            var rewritten = Data()
+            for line in kept {
+                rewritten.append(contentsOf: line)
+                rewritten.append(0x0A)
+            }
+            try? rewritten.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
     /// The newest entries at or above `minimumLevel` that are app-wide or belong to `workspaceID`, so one account's
     /// Diagnostics never shows another's. Unreadable lines are skipped, one at a time.
     func recent(minimumLevel: Level, limit: Int, workspaceID: String?) -> [Entry] {

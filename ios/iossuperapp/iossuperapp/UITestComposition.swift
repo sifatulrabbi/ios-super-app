@@ -16,7 +16,7 @@ import FixtureModule
 /// `-ui-test-open-latest-notification` holds the newest Notification Center entry as if its iOS alert was just tapped,
 /// before the PIN, standing in for the tap itself.
 @MainActor enum UITestComposition {
-    static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, rootURL: URL) {
+    static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, diagnostics: DiagnosticsService) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
         if arguments.contains("-ui-test-reset") { try? FileManager.default.removeItem(at: base) }
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -34,6 +34,7 @@ import FixtureModule
         default: .notDetermined
         }
         let host = ModuleHost(registry: AppModules.registry(options), startupLimit: limit, loggerSubsystem: "iossuperapp.uitest", systemNotifications: FixtureSystemNotifications(status: permission))
+        let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
         let coordinator = RootCoordinator(
             auth: FixtureAuth(),
             sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
@@ -44,12 +45,12 @@ import FixtureModule
                 credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json")),
                 extraWorkspaceMigrations: arguments.contains("-ui-test-shell-migration-fails") ? [(identifier: "ui-test-failing-migration", migrate: { _ in throw FailingMigration() })] : []
             ),
-            modules: ModuleHostStartHook(host: host, rootURL: rootURL) { workspace in
+            modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log) { workspace in
                 arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
             }
         )
         if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL) }
-        return (coordinator, host, rootURL)
+        return (coordinator, host, diagnostics)
     }
 
     /// Reads the newest entry of the one UI-test workspace straight from disk, as an iOS tap would carry its IDs.
@@ -101,6 +102,7 @@ private nonisolated final class FixtureSystemNotifications: SystemNotifications,
     }
 
     func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws {}
+    func removeAll(withPrefix prefix: String) async {}
 }
 
 @MainActor private struct FixtureAuth: AuthProvider {
@@ -121,6 +123,10 @@ private nonisolated final class FixtureSystemNotifications: SystemNotifications,
     }
     func loadAccountID() async throws -> String? {
         (try? Data(contentsOf: accountFile)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+    func clear() async throws {
+        try? FileManager.default.removeItem(at: accountFile)
+        try? FileManager.default.removeItem(at: file)
     }
 }
 
@@ -151,6 +157,14 @@ private nonisolated final class FixturePINCredentials: PINCredentialStoring, @un
             var values = stored()
             guard values[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
             values[credential.workspaceID] = credential
+            try JSONEncoder().encode(values).write(to: file)
+        }
+    }
+
+    func remove(workspaceID: String) throws {
+        try lock.withLock {
+            var values = stored()
+            values[workspaceID] = nil
             try JSONEncoder().encode(values).write(to: file)
         }
     }

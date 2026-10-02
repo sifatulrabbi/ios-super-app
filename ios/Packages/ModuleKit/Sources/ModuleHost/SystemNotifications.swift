@@ -8,6 +8,8 @@ public protocol SystemNotifications: Sendable {
     /// Shows the iOS prompt when the user hasn't decided yet. Only a module acting in context may cause this.
     func requestAuthorization() async throws -> PermissionStatus
     func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws
+    /// Removes delivered and pending alerts whose request ID starts with `prefix`: one account's, on sign-out.
+    func removeAll(withPrefix prefix: String) async
 }
 
 /// For hosts without iOS delivery, such as package tests: never granted, never prompts.
@@ -16,6 +18,7 @@ public struct NoSystemNotifications: SystemNotifications {
     public func status() async -> PermissionStatus { .notDetermined }
     public func requestAuthorization() async throws -> PermissionStatus { throw ShellServiceError.notAvailableYet }
     public func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws {}
+    public func removeAll(withPrefix prefix: String) async {}
 }
 
 /// The permission service a module sees. A module asking while it runs is the only way the shell ever prompts.
@@ -37,14 +40,17 @@ struct RunPermissionService: ModulePermissionService {
     }
 }
 
-/// The iOS request for one Notification Center entry. The ID starts with the workspace ID so that logout (ISA-6) can remove
-/// one account's delivered and pending alerts together; nothing removes them yet. `userInfo` carries identifiers only.
+/// The iOS request for one Notification Center entry. The ID starts with the workspace ID so that sign-out removes one
+/// account's delivered and pending alerts together. `userInfo` carries identifiers only.
 /// The app reads taps back with `parse`, so the format lives in one place.
 public enum SystemNotificationRequest {
     private static let workspaceKey = "workspaceID"
     private static let notificationKey = "notificationID"
 
     public static func id(workspaceID: String, notificationID: String) -> String { "\(workspaceID).\(notificationID)" }
+
+    /// Every alert of one account starts with this.
+    public static func accountPrefix(workspaceID: String) -> String { "\(workspaceID)." }
 
     public static func userInfo(workspaceID: String, notificationID: String) -> [String: String] {
         [workspaceKey: workspaceID, notificationKey: notificationID]

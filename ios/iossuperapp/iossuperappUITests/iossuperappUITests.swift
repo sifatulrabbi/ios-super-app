@@ -601,6 +601,60 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testSigningOutAndKeepingDataThenSigningInAgainAsksForTheSamePINAndKeepsTheData() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"))
+        app.buttons["shellHome"].tap()
+
+        signOut(app, keep: true)
+        let account = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "accountOpen.")).firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 10), "The account is remembered")
+        account.tap()
+
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"), "The data was kept")
+    }
+
+    @MainActor
+    func testErasingAnAccountFromThePickerStartsOverWithANewPIN() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        signOut(app, keep: true)
+
+        let erase = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "accountErase.")).firstMatch
+        XCTAssertTrue(erase.waitForExistence(timeout: 10))
+        erase.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.label.hasPrefix("Erase Account ending"), alert.label)
+        alert.buttons["Erase"].tap()
+
+        let signIn = app.buttons["Sign in or create account"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10), "No remembered accounts are left")
+        signIn.tap()
+        XCTAssertTrue(app.secureTextFields["pinEntry"].waitForExistence(timeout: 10), "A new PIN is created for the fresh account")
+    }
+
+    @MainActor
+    private func signOut(_ app: XCUIApplication, keep: Bool) {
+        app.buttons["shellSettings"].tap()
+        let signOut = app.buttons["settingsSignOut"]
+        for _ in 0..<4 where !signOut.isHittable { app.swipeUp() }
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
+        signOut.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons[keep ? "Sign out, keep data on this iPhone" : "Sign out and erase this account's data…"].tap()
+    }
+
+    @MainActor
     private func openPermissions(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["settingsPermissions"]

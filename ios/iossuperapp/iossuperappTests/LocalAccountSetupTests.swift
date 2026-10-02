@@ -202,4 +202,6 @@ final class MemoryPINCredentials: PINCredentialStoring, @unchecked Sendable {
         values[credential.workspaceID] = credential
         if throwAfterAdd { throw LocalSetupError.invalidCredential }
     }
+
+    func remove(workspaceID: String) throws { values[workspaceID] = nil }
 }

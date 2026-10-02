@@ -182,6 +182,18 @@ nonisolated struct KeychainPINCredentialStore: PINCredentialStoring {
         if status == errSecDuplicateItem { throw LocalSetupError.credentialAlreadyExists }
         guard status == errSecSuccess else { throw PINKeychainError(status: status) }
     }
+
+    /// Erasing an account only; a missing item is already gone.
+    func remove(workspaceID: String) throws {
+        guard ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "pin.\(workspaceID)"
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw PINKeychainError(status: status) }
+    }
 }
 
 private nonisolated struct PINKeychainError: Error { let status: OSStatus }

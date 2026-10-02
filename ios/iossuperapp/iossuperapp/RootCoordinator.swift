@@ -22,6 +22,8 @@ struct BootstrapIdentity: Equatable {
     /// The WorkOS user the Go API last confirmed for the saved session; nil until the server confirms one.
     func saveAccountID(_ accountID: String?) async throws
     func loadAccountID() async throws -> String?
+    /// Signing out: forgets the tokens and the account binding. Local data is untouched.
+    func clear() async throws
 }
 
 @MainActor protocol InstallationStore {
@@ -38,11 +40,15 @@ struct BootstrapIdentity: Equatable {
     func startModules(accountID: String, workspaceID: String) async
     /// Stops every module of the open workspace, before the PIN gate shows again.
     func stopModules() async
+    /// The account signed out (its modules already stopped): its iOS alerts go, and when its data was erased, its
+    /// diagnostic log entries too.
+    func accountSignedOut(workspaceID: String, erased: Bool) async
 }
 
 @MainActor struct NoModuleStartHook: ModuleStartHook {
     func startModules(accountID: String, workspaceID: String) async {}
     func stopModules() async {}
+    func accountSignedOut(workspaceID: String, erased: Bool) async {}
 }
 
 @MainActor @Observable final class RootCoordinator {
@@ -64,6 +70,7 @@ struct BootstrapIdentity: Equatable {
         case unlocking(workspaceID: String)
         case startingWorkspace(workspaceID: String)
         case home(workspaceID: String)
+        case signingOut
         case localSetupError
         case recoverableError
         case signInRequired
@@ -209,6 +216,63 @@ struct BootstrapIdentity: Equatable {
     var failedAccount: (accountID: String, workspaceID: String)? {
         guard let workspaceID = setupFailure?.workspaceID, let accountID = activeAccountID else { return nil }
         return (accountID, workspaceID)
+    }
+
+    // MARK: Signing out and remembered accounts
+
+    /// The accounts set up on this iPhone, for the signed-out screen's picker.
+    private(set) var rememberedAccounts: [RememberedAccountSummary] = []
+
+    /// How Settings names the signed-in account: the same non-identifying label as the picker.
+    var signedInLabel: String { activeAccountID.map { "Account ending \($0.suffix(4))" } ?? "this account" }
+
+    func loadRememberedAccounts() async {
+        rememberedAccounts = (try? await setup.rememberedAccounts()) ?? []
+    }
+
+    /// Signs out of the open (or locked) account. Its modules stop first and its iOS alerts go; then, when `eraseData`,
+    /// only that account's local data is removed; then the session is forgotten. Keeping the data keeps the workspace,
+    /// PIN, and lockout, so signing in again as the same user asks for the existing PIN.
+    func signOut(eraseData: Bool) async {
+        let workspaceID: String
+        switch state {
+        case let .home(id), let .locked(id, _): workspaceID = id
+        default: return
+        }
+        guard let accountID = activeAccountID else { return }
+        _ = nextOperation()
+        state = .signingOut
+        await stopping?.value
+        await modules.stopModules()
+        await modules.accountSignedOut(workspaceID: workspaceID, erased: eraseData)
+        do {
+            if eraseData { try await setup.eraseAccount(accountID: accountID, workspaceID: workspaceID) }
+            try await sessions.clear()
+        } catch {
+            // An erase that stopped partway is finished on the next launch; the session is cleared regardless.
+            try? await sessions.clear()
+            activeAccountID = nil
+            failSetup(error)
+            return
+        }
+        activeAccountID = nil
+        firstPIN = nil
+        backgroundedAt = nil
+        autoLock = .defaultValue
+        setupFailure = nil
+        await loadRememberedAccounts()
+        state = .signedOut
+    }
+
+    /// The picker's X: removes one remembered account's local data, after the user confirmed it by name. Only while
+    /// signed out, so no workspace is open.
+    func eraseRememberedAccount(_ account: RememberedAccountSummary) async throws {
+        guard case .signedOut = state else { return }
+        await modules.accountSignedOut(workspaceID: account.workspaceID, erased: true)
+        try await setup.eraseAccount(accountID: account.accountID, workspaceID: account.workspaceID)
+        // A session left bound to this account (sign-in finished, setup didn't) must not outlive it.
+        if (try? await sessions.loadAccountID()) == account.accountID { try? await sessions.clear() }
+        await loadRememberedAccounts()
     }
 
     /// Cold launch: a saved session plus a remembered ready account goes straight to the PIN gate with no network call.

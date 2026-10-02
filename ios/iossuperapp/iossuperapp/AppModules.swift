@@ -36,6 +36,7 @@ enum AppModules {
 @MainActor struct ModuleHostStartHook: ModuleStartHook {
     let host: ModuleHost
     let rootURL: URL
+    let log: DiagnosticLog
     /// Lets the UI-test composition wrap the real workspace; the app uses it as is.
     var adaptWorkspace: @MainActor (ShellModuleWorkspace) -> any ModuleWorkspace = { $0 }
 
@@ -45,5 +46,10 @@ enum AppModules {
 
     func stopModules() async {
         await host.stopAll()
+    }
+
+    func accountSignedOut(workspaceID: String, erased: Bool) async {
+        await host.systemNotifications.removeAll(withPrefix: SystemNotificationRequest.accountPrefix(workspaceID: workspaceID))
+        if erased { await log.purge(workspaceID: workspaceID) }
     }
 }

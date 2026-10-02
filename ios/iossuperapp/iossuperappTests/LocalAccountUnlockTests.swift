@@ -470,4 +470,6 @@ final class UnlockTestCredentials: PINCredentialStoring, @unchecked Sendable {
             if throwAfterAdd { throw LocalSetupError.invalidCredential }
         }
     }
+
+    func remove(workspaceID: String) throws { lock.withLock { values[workspaceID] = nil } }
 }

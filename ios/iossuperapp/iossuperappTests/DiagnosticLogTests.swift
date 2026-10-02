@@ -48,6 +48,24 @@ struct DiagnosticLogTests {
         #expect(await log.recent(minimumLevel: .debug, limit: 10, workspaceID: nil).map(\.code) == ["local_setup_error"])
     }
 
+    @Test func erasingAnAccountRemovesOnlyItsEntries() async {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = DiagnosticLog(directory: directory, maxFileBytes: 400)
+        for _ in 0..<6 {
+            await log.record(.error, .module, DiagnosticLog.Code(.startupFailed), workspaceID: Self.workspaceID)
+            await log.record(.error, .module, DiagnosticLog.Code(.startupTimeout), workspaceID: Self.otherWorkspaceID)
+        }
+        await log.record(.error, .setup, .localSetupError)
+
+        await log.purge(workspaceID: Self.workspaceID)
+
+        let left = await log.recent(minimumLevel: .debug, limit: 100, workspaceID: Self.otherWorkspaceID)
+        #expect(!left.isEmpty)
+        #expect(left.allSatisfy { $0.workspaceID != Self.workspaceID })
+        #expect(await log.recent(minimumLevel: .debug, limit: 100, workspaceID: Self.workspaceID).allSatisfy { $0.workspaceID == nil })
+    }
+
     @Test func anInvalidModuleOrWorkspaceIDIsDroppedNotWritten() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
