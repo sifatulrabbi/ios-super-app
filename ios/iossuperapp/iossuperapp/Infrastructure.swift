@@ -98,6 +98,32 @@ enum AppConfiguration {
     }
 }
 
+/// `POST /v1/auth/logout` (ISA-44). Called only through `AuthSession.endServerSession()`, which bounds how long a
+/// sign-out waits for it. Reads nothing from the body: a 200 is all it needs. Never logs the token.
+@MainActor struct HTTPServerLogoutClient: ServerLogoutClient {
+    typealias Send = (URLRequest) async throws -> (Data, URLResponse)
+
+    private let apiURL: URL
+    private let send: Send
+
+    init(apiURL: URL, send: @escaping Send = { try await URLSession.shared.data(for: $0) }) {
+        self.apiURL = apiURL
+        self.send = send
+    }
+
+    func logOut(accessToken: String, installationID: String) async throws {
+        var request = URLRequest(url: apiURL.appending(path: "v1/auth/logout"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONEncoder().encode(["installation_id": installationID.uppercased()])
+        let (_, response) = try await send(request)
+        guard let response = response as? HTTPURLResponse else { throw BootstrapError.unavailable }
+        if response.statusCode == 401 { throw ServerAuthError.unauthorized }
+        guard response.statusCode == 200 else { throw BootstrapError.unavailable }
+    }
+}
+
 private struct RefreshEnvelope: Decodable {
     struct Tokens: Decodable {
         let accessToken: String

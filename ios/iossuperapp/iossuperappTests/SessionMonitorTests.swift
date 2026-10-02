@@ -286,13 +286,14 @@ struct SessionCheckFlowTests {
         lazy var log = DiagnosticLog(directory: root.appendingPathComponent("Diagnostics", isDirectory: true))
         let presentations = CheckPresentations()
         let recovery = CheckRecoveryClient()
+        let serverLogout = RecordingServerLogout()
         private(set) var coordinator: RootCoordinator!
 
         init(monitor: Bool = true) { coordinator = makeCoordinator(monitor: monitor) }
 
         /// A fresh process over the same disk, Keychain, and server: what a relaunch sees.
         func makeCoordinator(monitor: Bool = true) -> RootCoordinator {
-            let session = AuthSession(auth: auth, sessions: sessions, installations: CheckInstallation(), bootstrap: bootstrap)
+            let session = AuthSession(auth: auth, sessions: sessions, installations: CheckInstallation(), bootstrap: bootstrap, serverLogout: serverLogout)
             let clock = clock
             let made = RootCoordinator(authSession: session, setup: setup, modules: modules, presentations: presentations, pinRecoveryServices: PINRecoveryServices(client: recovery, installations: CheckInstallation()), sessionMonitor: monitor ? SessionMonitor(authSession: session, now: { clock.now }) : nil, log: log, now: { clock.now })
             presentations.state = { [weak made] in made?.state }
@@ -510,6 +511,7 @@ struct SessionCheckFlowTests {
 
         await coordinator.signOut(eraseData: false)
         #expect(coordinator.state == .signedOut)
+        #expect(harness.serverLogout.callCount == 1, "A sign-out the person chose logs out on the server")
         harness.bootstrap.release()
         await coordinator.waitForSessionCheck()
 
@@ -579,6 +581,8 @@ struct SessionCheckFlowTests {
         // An alert or share sheet over Home is closed in the same update that leaves it, as a lock does (ISA-32), so
         // nothing stays over "Sign in again".
         #expect(harness.presentations.statesAtDismissal == [.signingOut])
+        // ISA-44: the session is already over, so no server logout (it would only spend a refresh).
+        #expect(harness.serverLogout.callCount == 0)
 
         // One typed entry for the account's Diagnostics, naming why; no account ID, email, or token in the file.
         let entries = await harness.log.recent(minimumLevel: .debug, limit: 10, workspaceID: workspaceID)

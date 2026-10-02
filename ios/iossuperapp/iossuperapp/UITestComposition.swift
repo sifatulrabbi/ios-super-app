@@ -45,7 +45,8 @@ import FixtureModule
             auth: FixtureAuth(rejection: rejection),
             sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
             installations: FixtureInstallation(),
-            bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline"), rejection: rejection)
+            bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline"), rejection: rejection),
+            serverLogout: FixtureServerLogout(offline: arguments.contains("-ui-test-offline"))
         )
         let coordinator = RootCoordinator(
             authSession: authSession,
@@ -200,6 +201,14 @@ private nonisolated final class FixtureSystemNotifications: SystemNotifications,
         if rejection.refusesBootstrap() { throw ServerAuthError.unauthorized }
         // The fixture email lets UI tests assert the picker and Settings name the account by it (ISA-38).
         return BootstrapIdentity(accountID: "ui-test-user", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: "fixture@example.com")
+    }
+}
+
+/// The server logout (ISA-44) without a server: succeeds, or fails like lost connectivity under `-ui-test-offline`.
+@MainActor private struct FixtureServerLogout: ServerLogoutClient {
+    let offline: Bool
+    func logOut(accessToken: String, installationID: String) async throws {
+        if offline { throw URLError(.notConnectedToInternet) }
     }
 }
 

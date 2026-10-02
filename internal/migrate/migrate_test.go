@@ -31,8 +31,8 @@ func TestMigrationsAreExplicitAndRepeatable(t *testing.T) {
 	if err := db.SQL().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 2 {
-		t.Fatalf("want two migration records, got %d", count)
+	if count != 3 {
+		t.Fatalf("want three migration records, got %d", count)
 	}
 }
 

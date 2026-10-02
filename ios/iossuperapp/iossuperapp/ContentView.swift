@@ -32,7 +32,8 @@ struct ContentView: View {
             auth: WorkOSAuthProvider(),
             sessions: KeychainSessionStore(),
             installations: installations,
-            bootstrap: HTTPBootstrapClient()
+            bootstrap: HTTPBootstrapClient(),
+            serverLogout: HTTPServerLogoutClient(apiURL: AppConfiguration.apiURL)
         )
         _coordinator = State(initialValue: RootCoordinator(
             authSession: authSession,

@@ -77,7 +77,7 @@ func (d *DB) Bootstrap(ctx context.Context, userID string, input bootstrap.Input
 		if err := tx.Where("workos_user_id = ? AND installation_id = ?", userID, input.InstallationID).First(&stored).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&stored).Updates(map[string]any{"platform": input.Device.Platform, "model": input.Device.Model, "os_version": input.Device.OSVersion, "app_version": input.Device.AppVersion, "app_build": input.Device.AppBuild, "last_seen_at": stamp}).Error; err != nil {
+		if err := tx.Model(&stored).Updates(map[string]any{"platform": input.Device.Platform, "model": input.Device.Model, "os_version": input.Device.OSVersion, "app_version": input.Device.AppVersion, "app_build": input.Device.AppBuild, "last_seen_at": stamp, "signed_out_at": nil}).Error; err != nil {
 			return err
 		}
 		deviceID = stored.DeviceID

@@ -297,6 +297,158 @@ struct AuthSessionTests {
         #expect(await session.confirmSavedSession() == .cancelled)
         #expect(sessions.writes.isEmpty)
     }
+
+    // MARK: Server logout (ISA-44)
+
+    @Test(.timeLimit(.minutes(1))) func serverLogoutSendsTheSavedTokenAndInstallationAndChangesNothingLocally() async {
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let logout = RecordingServerLogout()
+        let session = AuthSession(auth: ScriptedAuth(), sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout)
+
+        #expect(await session.endServerSession() == .done)
+
+        #expect(logout.accessTokens == ["access"])
+        #expect(logout.installationIDs == ["01ARZ3NDEKTSV4RRFFQ69G5FAV"])
+        #expect(sessions.saved == old, "Clearing the session stays the caller's step")
+        #expect(sessions.writes.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func serverLogoutRefreshesOnceOnA401AndRetries() async {
+        let auth = ScriptedAuth()
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let logout = RecordingServerLogout(.unauthorizedOnce)
+        let session = AuthSession(auth: auth, sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout)
+
+        #expect(await session.endServerSession() == .done)
+
+        #expect(auth.refreshCount == 1)
+        #expect(logout.accessTokens == ["access", "new-access"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFailingServerLogoutIsReportedNeverThrown() async {
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let logout = RecordingServerLogout(.fail)
+        let session = AuthSession(auth: ScriptedAuth(), sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout)
+
+        #expect(await session.endServerSession() == .failed)
+        #expect(logout.callCount == 1)
+        #expect(sessions.saved == old)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aHangingServerLogoutTimesOutEvenIfItIgnoresCancellation() async {
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let logout = RecordingServerLogout(.hang)
+        let session = AuthSession(auth: ScriptedAuth(), sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout, serverLogoutTimeout: .milliseconds(100))
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        let result = await session.endServerSession()
+
+        #expect(result == .timedOut)
+        #expect(clock.now - started < .seconds(2))
+        #expect(logout.callCount == 1)
+        logout.releaseHung()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func serverLogoutIsSkippedWithoutAClientOrASession() async {
+        let saved = RecordingSessions()
+        saved.saved = old
+        let noClient = AuthSession(auth: ScriptedAuth(), sessions: saved, installations: FixedInstallation(), bootstrap: ScriptedBootstrap())
+        #expect(await noClient.endServerSession() == .skipped)
+
+        let logout = RecordingServerLogout()
+        let noSession = AuthSession(auth: ScriptedAuth(), sessions: RecordingSessions(), installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout)
+        #expect(await noSession.endServerSession() == .skipped)
+        #expect(logout.callCount == 0)
+    }
+
+    /// Regression (ISA-44): a logout's refresh that hangs past the timeout is still the shared refresh in flight when the
+    /// sign-out clears the session. The next sign-in's 401 joined it, got `.noSession` from it, and showed signed out.
+    @Test(.timeLimit(.minutes(1))) func aRefreshLeftHangingBySignOutNeverAnswersTheNextSignIn() async throws {
+        let auth = ScriptedAuth()
+        auth.suspendRefresh = true
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let logout = RecordingServerLogout(.unauthorizedOnce)
+        let bootstrap = ScriptedBootstrap()
+        bootstrap.unauthorizedResponses = 1
+        let session = AuthSession(auth: auth, sessions: sessions, installations: FixedInstallation(), bootstrap: bootstrap, serverLogout: logout, serverLogoutTimeout: .milliseconds(100))
+
+        #expect(await session.endServerSession() == .timedOut)
+        #expect(auth.refreshCount == 1)
+        try await session.clear()
+        auth.suspendRefresh = false
+
+        let outcome = await session.signIn()
+
+        #expect(outcome == .confirmed(BootstrapIdentity(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")))
+        #expect(auth.refreshCount == 2, "The sign-in refreshed for itself")
+        #expect(sessions.saved == rotated)
+        // The old refresh finishing now saves nothing over the new session.
+        let writes = sessions.writes
+        auth.releaseRefreshes()
+        for _ in 0..<10 { await Task.yield() }
+        #expect(sessions.writes == writes)
+        #expect(sessions.accountID == "user_server")
+    }
+
+    /// Regression (ISA-44 review): a timed-out logout is cancelled but may still be out. When its 401 came back after the
+    /// next sign-in, it refreshed with that new session's saved tokens and retried, ending the session just started.
+    @Test(.timeLimit(.minutes(1))) func aTimedOutLogoutWhose401ComesBackAfterTheNextSignInLeavesThatSessionAlone() async throws {
+        let auth = ScriptedAuth()
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let logout = RecordingServerLogout(.hangThenUnauthorized)
+        let session = AuthSession(auth: auth, sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout, serverLogoutTimeout: .milliseconds(100))
+
+        #expect(await session.endServerSession() == .timedOut)
+        try await session.clear()
+        #expect(await session.signIn() == .confirmed(BootstrapIdentity(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")))
+        let writes = sessions.writes
+        logout.releaseHung()
+        for _ in 0..<50 { await Task.yield() }
+
+        #expect(logout.accessTokens == ["access"], "No retry with the new session")
+        #expect(auth.refreshCount == 0, "The new session's refresh token is not spent")
+        #expect(sessions.writes == writes)
+    }
+
+    /// The refresh a sign-out dropped may finish while a newer one is in flight; it must leave that one shared, so a third
+    /// caller joins it rather than spending the same refresh token a second time.
+    @Test(.timeLimit(.minutes(1))) func aDroppedRefreshFinishingLateKeepsTheNewerOneShared() async throws {
+        let auth = ScriptedAuth()
+        auth.suspendRefresh = true
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let session = AuthSession(auth: auth, sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap())
+        let refusesOldToken: (String) async throws -> String = { token in
+            if token == "access" { throw ServerAuthError.unauthorized }
+            return token
+        }
+
+        let dropped = Task { try await session.authorizedRequest(refusesOldToken) }
+        await auth.waitForRefreshCount(1)
+        try await session.clear()
+        // Signed in again; the stubs hand out the same token values.
+        sessions.saved = old
+        let newer = Task { try await session.authorizedRequest(refusesOldToken) }
+        await auth.waitForRefreshCount(2)
+        auth.releaseOldestRefresh()
+        await #expect(throws: AuthSessionError.noSession) { try await dropped.value }
+
+        auth.suspendRefresh = false
+        let third = Task { try await session.authorizedRequest(refusesOldToken) }
+        for _ in 0..<50 { await Task.yield() }
+        auth.releaseRefreshes()
+
+        #expect(try await newer.value == "new-access")
+        #expect(try await third.value == "new-access")
+        #expect(auth.refreshCount == 2, "The third caller shared the newer refresh")
+    }
 }
 
 // MARK: Stubs
@@ -341,6 +493,11 @@ struct AuthSessionTests {
         let gates = refreshGates
         refreshGates.removeAll()
         for gate in gates { gate.resume() }
+    }
+
+    func releaseOldestRefresh() {
+        guard !refreshGates.isEmpty else { return }
+        refreshGates.removeFirst().resume()
     }
 }
 

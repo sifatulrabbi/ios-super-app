@@ -13,6 +13,7 @@ import (
 
 	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
 	"github.com/sifatulrabbi/ios-super-app/internal/ids"
+	"github.com/sifatulrabbi/ios-super-app/internal/logout"
 	"github.com/sifatulrabbi/ios-super-app/internal/recovery"
 	"github.com/sifatulrabbi/ios-super-app/internal/workos"
 )
@@ -25,6 +26,7 @@ type API struct {
 	ready    func(context.Context) error
 	logger   *slog.Logger
 	recovery *recovery.Service
+	logout   *logout.Service
 }
 
 // Option adds an optional route group to the API.
@@ -185,6 +187,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeJSON(w, status, response{Data: result, Meta: meta{id}})
 		}
+	case "/v1/auth/logout":
+		status = a.serveLogout(w, r, id)
 	case "/v1/pin-recovery/start", "/v1/pin-recovery/verify":
 		status = a.serveRecovery(w, r, id)
 	default:

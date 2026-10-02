@@ -279,7 +279,8 @@ import Observation
 
     /// Signs out of the open (or locked) account. Its modules stop first (they run behind the gate too, so this covers a
     /// sign-out from a lock screen) and its iOS alerts go; then, when `eraseData`,
-    /// only that account's local data is removed; then the session is forgotten. Keeping the data keeps the workspace,
+    /// only that account's local data is removed; then the session is forgotten, after a best-effort server logout of at
+    /// most a few seconds (ISA-44) whose result changes nothing. Keeping the data keeps the workspace,
     /// PIN, and lockout, so signing in again as the same user asks for the existing PIN.
     func signOut(eraseData: Bool) async {
         await signOut(eraseData: eraseData, sessionEnded: false)
@@ -299,6 +300,10 @@ import Observation
         guard let accountID = activeAccountID else { return }
         _ = generations.next()
         let wasRunning = runningWorkspace != nil
+        // ISA-44: a sign-out the person chose also asks the server to end the session, while the tokens are still saved.
+        // Best effort, alongside the modules' stop, and bounded by AuthSession's timeout, so it never holds up or changes
+        // the sign-out. Not for an ended session (ISA-42): there is nothing left to end, and trying would spend a refresh.
+        let serverLogout: Task<Void, Never>? = sessionEnded ? nil : Task { [authSession] in await authSession.endServerSession() }
         // Leaving the workspace stops its modules, then removes its alerts.
         state = .signingOut
         // Nobody asked for this one, so whatever was open over Home (an erase alert, a module's alert, the diagnostics
@@ -310,7 +315,11 @@ import Observation
         if !wasRunning { await modules.accountSignedOut(workspaceID: workspaceID, erased: false) }
         // The session goes before any data does: a crash mid-erase must leave the user signed out, never signed in on a
         // session they asked to end with the account half gone. A session that can't be cleared stops the erase for the
-        // same reason. A crash right here keeps the data and the account in the picker.
+        // same reason. A crash right here keeps the data and the account in the picker. So does a kill during the wait for
+        // the server logout just below (up to its few-second timeout): the tokens are still saved, so the next launch opens
+        // the PIN gate as if no sign-out was asked for, and if the server did revoke the session, ISA-42's check on the
+        // next Home finds it ended and signs out then.
+        await serverLogout?.value
         do {
             try await authSession.clear()
         } catch {
