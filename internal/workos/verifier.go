@@ -47,34 +47,40 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 }
 
 func (v *Verifier) Verify(ctx context.Context, raw string) (string, error) {
+	subject, _, err := v.VerifySession(ctx, raw)
+	return subject, err
+}
+
+// VerifySession is Verify that also returns the token's WorkOS session ID (its `sid` claim), which logout revokes.
+func (v *Verifier) VerifySession(ctx context.Context, raw string) (string, string, error) {
 	if raw == "" || len(raw) > 16*1024 {
 		v.reject("token_missing_or_oversized")
-		return "", bootstrap.ErrUnauthorized
+		return "", "", bootstrap.ErrUnauthorized
 	}
 	set, err := v.keySet(ctx)
 	if err != nil {
-		return "", bootstrap.ErrVerificationUnavailable
+		return "", "", bootstrap.ErrVerificationUnavailable
 	}
 	token, err := v.parse(raw, set)
 	if err != nil {
 		v.reject(err.Error())
-		return "", bootstrap.ErrUnauthorized
+		return "", "", bootstrap.ErrUnauthorized
 	}
 	subject, ok := token.Subject()
 	if !ok || !strings.HasPrefix(subject, "user_") || len(subject) > 128 {
 		v.reject("subject_invalid")
-		return "", bootstrap.ErrUnauthorized
+		return "", "", bootstrap.ErrUnauthorized
 	}
 	var clientID, sessionID string
 	if token.Get("client_id", &clientID) != nil || clientID != v.cfg.ClientID {
 		v.reject("client_id_mismatch")
-		return "", bootstrap.ErrUnauthorized
+		return "", "", bootstrap.ErrUnauthorized
 	}
 	if token.Get("sid", &sessionID) != nil || !strings.HasPrefix(sessionID, "session_") {
 		v.reject("session_id_invalid")
-		return "", bootstrap.ErrUnauthorized
+		return "", "", bootstrap.ErrUnauthorized
 	}
-	return subject, nil
+	return subject, sessionID, nil
 }
 
 func (v *Verifier) reject(reason string) {
