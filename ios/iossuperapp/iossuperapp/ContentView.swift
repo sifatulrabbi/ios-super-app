@@ -27,16 +27,19 @@ struct ContentView: View {
         let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
         Self.logFailures(of: host, to: diagnostics.log)
         _diagnostics = State(initialValue: diagnostics)
+        let authSession = AuthSession(
+            auth: WorkOSAuthProvider(),
+            sessions: KeychainSessionStore(),
+            installations: KeychainInstallationStore(),
+            bootstrap: HTTPBootstrapClient()
+        )
         _coordinator = State(initialValue: RootCoordinator(
-            authSession: AuthSession(
-                auth: WorkOSAuthProvider(),
-                sessions: KeychainSessionStore(),
-                installations: KeychainInstallationStore(),
-                bootstrap: HTTPBootstrapClient()
-            ),
+            authSession: authSession,
             setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log),
-            presentations: UIKitPresentationDismissal()
+            presentations: UIKitPresentationDismissal(),
+            sessionMonitor: SessionMonitor(authSession: authSession),
+            log: diagnostics.log
         ))
     }
 
@@ -177,7 +180,11 @@ struct ContentView: View {
                 Button("Sign in again") { Task { await coordinator.signIn() } }
             case .signInRequired:
                 Text("Sign in again").font(.title.bold())
-                Text("Your session could not be verified.")
+                if let notice = coordinator.sessionEndedNotice {
+                    Text(notice).accessibilityIdentifier("sessionEndedNotice")
+                } else {
+                    Text("Your session could not be verified.")
+                }
                 Button("Sign in") { Task { await coordinator.signIn() } }
                     .buttonStyle(.borderedProminent)
             case .serverRejected:
