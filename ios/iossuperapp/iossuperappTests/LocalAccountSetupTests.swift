@@ -175,6 +175,48 @@ struct LocalAccountSetupTests {
         }
     }
 
+    // ISA-38: each successful bootstrap saves the email the server confirmed; one without an email keeps the saved one.
+    @Test func prepareSavesTheServerEmailAndLaterBootstrapsUpdateIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa38-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let credentials = MemoryPINCredentials()
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: credentials, makeWorkspaceID: { "01ARZ3NDEKTSV4RRFFQ69G5FAV" })
+        _ = try await service.prepare(accountID: "user_server", email: "first@example.com")
+        try await service.createPIN(accountID: "user_server", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", pin: "004286")
+        #expect(try await service.rememberedAccounts().map(\.email) == ["first@example.com"])
+        #expect(try await service.rememberedAccount(accountID: "user_server")?.email == "first@example.com")
+
+        _ = try await service.prepare(accountID: "user_server", email: "changed@example.com")
+        #expect(try await service.rememberedAccounts().map(\.label) == ["changed@example.com"])
+
+        _ = try await service.prepare(accountID: "user_server", email: nil)
+        #expect(try await service.rememberedAccounts().map(\.email) == ["changed@example.com"], "A failed server lookup keeps the saved email")
+        #expect(await service.savedEmail(accountID: "user_server") == "changed@example.com")
+        #expect(await service.savedEmail(accountID: "user_unknown") == nil)
+    }
+
+    @Test func registryFromBeforeTheEmailColumnMigratesWithNoEmailAndTheFallbackLabel() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa38-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let credentials = MemoryPINCredentials()
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: credentials, makeWorkspaceID: { "01ARZ3NDEKTSV4RRFFQ69G5FAV" })
+        _ = try await service.prepare(accountID: "user_server")
+        try await service.createPIN(accountID: "user_server", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", pin: "004286")
+        // Put the registry back to how a build before registry-v4 left it.
+        var connection: OpaquePointer?
+        #expect(sqlite3_open(root.appendingPathComponent("global.sqlite").path, &connection) == SQLITE_OK)
+        #expect(sqlite3_exec(connection, "ALTER TABLE local_accounts DROP COLUMN email; DELETE FROM grdb_migrations WHERE identifier = 'registry-v4-account-email'", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(connection)
+
+        let upgraded = LocalAccountSetupService(rootURL: root, credentialStore: credentials)
+        let accounts = try await upgraded.rememberedAccounts()
+
+        #expect(accounts.map(\.email) == [nil])
+        #expect(accounts.map(\.label) == ["Account ending rver"])
+        _ = try await upgraded.prepare(accountID: "user_server", email: "late@example.com")
+        #expect(try await upgraded.rememberedAccounts().map(\.label) == ["late@example.com"])
+    }
+
     @Test func malformedPersistedWorkspaceIDNeverBecomesAPath() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa15-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
