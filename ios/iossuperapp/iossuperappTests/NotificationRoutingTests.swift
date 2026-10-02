@@ -45,6 +45,24 @@ import ModuleHost
         #expect(routes.pending != nil)
     }
 
+    /// ISA-36: the route is injected, not a process-wide singleton, so a tap reaches only the presenter's own route.
+    @Test(.timeLimit(.minutes(1))) func aTapIsHeldOnlyByItsOwnPresentersRoute() async {
+        let routesA = PendingNotificationRoute()
+        let routesB = PendingNotificationRoute()
+        let presenterA = NotificationPresenter(routes: routesA)
+        let presenterB = NotificationPresenter(routes: routesB)
+        let userInfo = SystemNotificationRequest.userInfo(workspaceID: Self.workspaceID, notificationID: Self.notificationID)
+
+        await presenterA.receiveTap(userInfo: userInfo)
+
+        #expect(routesA.pending == PendingNotification(workspaceID: Self.workspaceID, notificationID: Self.notificationID))
+        #expect(routesB.pending == nil, "Another presenter's route never sees the tap")
+        await presenterB.receiveTap(userInfo: ["workspaceID": "not-a-ulid"])
+        #expect(routesB.pending == nil, "A malformed tap is ignored")
+        #expect(routesB.take(forHomeOf: Self.workspaceID) == .none)
+        #expect(routesA.take(forHomeOf: Self.workspaceID) == .route(notificationID: Self.notificationID))
+    }
+
     @Test func aNewerTapReplacesAnOlderOneStillWaiting() {
         let routes = PendingNotificationRoute()
         routes.hold(PendingNotification(workspaceID: Self.workspaceID, notificationID: Self.notificationID))

@@ -14,7 +14,8 @@ struct ShellView: View {
     let workspaceID: String
     /// Held outside this view so it survives a lock; see `ShellNavigation`.
     @Bindable var navigation: ShellNavigation
-    var routes = PendingNotificationRoute.shared
+    /// Where a tapped notification waits; Home takes it for this workspace.
+    let routes: PendingNotificationRoute
     @Environment(\.scenePhase) private var scenePhase
     @Environment(RootCoordinator.self) private var coordinator
 
