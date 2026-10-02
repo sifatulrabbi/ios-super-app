@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import ModuleKit
 import Testing
 @testable import iossuperapp
 
@@ -317,6 +318,65 @@ struct ShellMigrationSafetyTests {
 
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: aside.path)) == ["shell.sqlite", "shell.sqlite.1"], "Nothing overwritten")
         #expect(try SQL.tables(database).contains("t"))
+    }
+
+    /// ISA-36 fault table, row B2 (second half). A kill before the backup's rename leaves `shell.backup.sqlite.tmp`, here a
+    /// full, good copy. It never counts as a backup: none is offered, a restore refuses, and nothing live changes. Nothing
+    /// sweeps it at launch either; only the next `take` replaces it (accidental difference 3 in the ISA-36 design note).
+    @Test(.timeLimit(.minutes(1))) func aLeftoverTemporaryBackupNeverCountsAsABackup() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        let database = paths(root).database
+        let temporary = ShellDatabaseBackup(databaseURL: database).temporaryURL
+        try ShellDatabaseBackup(databaseURL: database).take(from: DatabaseQueue(path: database.path))
+        try FileManager.default.moveItem(at: paths(root).backup, to: temporary)
+        let live = try Data(contentsOf: database)
+
+        let relaunched = service(root: root)
+
+        #expect(await relaunched.hasShellBackup(accountID: "user_server", workspaceID: Self.workspaceID) == false)
+        await #expect(throws: LocalSetupError.noShellBackup) {
+            try await relaunched.restoreShellBackup(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+        try await relaunched.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        #expect(try Data(contentsOf: database) == live)
+        #expect(FileManager.default.fileExists(atPath: temporary.path), "Nothing sweeps it at launch")
+        #expect(!FileManager.default.fileExists(atPath: paths(root).backup.path))
+    }
+
+    /// ISA-36 fault table, row R9. What a restore moved aside is never deleted by any launch path: account checks, setup,
+    /// opening the workspace, and module storage all leave `shell.broken-<stamp>/` as it is. Only erasing the account removes it.
+    @Test(.timeLimit(.minutes(1))) func aMovedAsideDatabaseSurvivesEveryLaunchPathUntilTheAccountIsErased() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // One PIN store across launches, as the Keychain is, so the account checks reach the workspace.
+        let credentials = MemoryPINCredentials()
+        let first = LocalAccountSetupService(rootURL: root, credentialStore: credentials, makeWorkspaceID: { Self.workspaceID }, nowMilliseconds: { 1_800_000_000_000 })
+        _ = try await first.prepare(accountID: "user_server")
+        try await first.createPIN(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
+        try await LocalAccountSetupService(rootURL: root, credentialStore: credentials, extraWorkspaceMigrations: [Self.addNotes]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        try await LocalAccountSetupService(rootURL: root, credentialStore: credentials, nowMilliseconds: { 1_900_000_000_000 }).restoreShellBackup(accountID: "user_server", workspaceID: Self.workspaceID)
+        let aside = paths(root).database.deletingLastPathComponent().appendingPathComponent("shell.broken-1900000000000", isDirectory: true)
+        let movedAside = Set(try FileManager.default.contentsOfDirectory(atPath: aside.path))
+        #expect(movedAside.contains("shell.sqlite"))
+
+        for _ in 1...2 {
+            let relaunched = LocalAccountSetupService(rootURL: root, credentialStore: credentials)
+            #expect(try await relaunched.rememberedAccount(accountID: "user_server")?.workspaceID == Self.workspaceID)
+            #expect(try await relaunched.rememberedAccounts().map(\.workspaceID) == [Self.workspaceID])
+            #expect(try await relaunched.prepare(accountID: "user_server") == .existingPINRequired(workspaceID: Self.workspaceID))
+            try await relaunched.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+            let modules = ShellModuleWorkspace(rootURL: root, accountID: "user_server", workspaceID: Self.workspaceID)
+            let fixture = ModuleDescriptor(id: ModuleID("dev.fixture"), displayName: "Fixture", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, enabledByDefault: true)
+            _ = try await modules.storageRoot(for: fixture)
+            #expect(Set(try FileManager.default.contentsOfDirectory(atPath: aside.path)) == movedAside)
+        }
+
+        try await LocalAccountSetupService(rootURL: root, credentialStore: credentials).eraseAccount(accountID: "user_server", workspaceID: Self.workspaceID)
+
+        #expect(!FileManager.default.fileExists(atPath: aside.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Accounts").path).isEmpty)
     }
 
     @Test func restoreRefusesAnotherAccountsWorkspace() async throws {

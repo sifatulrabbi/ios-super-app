@@ -215,6 +215,53 @@ struct ShellDatabaseBackupTests {
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("shell.broken-B").path))
     }
 
+    /// ISA-36 fault table, row R2. Kill after `.restoring` was written, before the marker: nothing live changed, so the next
+    /// open finishes nothing. The stale copy stays until the next `restore`, which replaces it before using it.
+    @Test(.timeLimit(.minutes(1))) func aKillBeforeTheRestoreMarkerChangesNothingLiveAndTheNextRestoreStartsClean() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try brokenLiveWithGoodBackup(in: folder)
+        let backup = ShellDatabaseBackup(databaseURL: url)
+        // Half a copy, as a kill midway through writing it would leave.
+        try Data("half a copy".utf8).write(to: backup.restoringURL)
+
+        try ShellDatabaseBackup(databaseURL: url).finishInterruptedRestore()
+
+        #expect(try String(contentsOf: url, encoding: .utf8) == "current")
+        #expect(try String(contentsOf: URL(fileURLWithPath: url.path + "-wal"), encoding: .utf8) == "current wal")
+        #expect(FileManager.default.fileExists(atPath: backup.restoringURL.path), "Only the next restore removes it")
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.hasPrefix("shell.broken-") })
+
+        try ShellDatabaseBackup(databaseURL: url).restore(stamp: "2")
+
+        #expect(try notes(at: url) == ["good"], "The half copy was never promoted")
+        #expect(!FileManager.default.fileExists(atPath: backup.restoringURL.path))
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("shell.broken-2").path)) == ["shell.sqlite", "shell.sqlite-wal"])
+    }
+
+    /// ISA-36 fault table, row R6. Kill after the copy was renamed in, before the marker was removed: the next open only
+    /// removes the marker. The restored database stays live and nothing else moves.
+    @Test(.timeLimit(.minutes(1))) func aKillAfterTheRenameInBeforeTheMarkerIsRemovedOnlyRemovesTheMarker() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try brokenLiveWithGoodBackup(in: folder)
+        let backup = ShellDatabaseBackup(databaseURL: url)
+        try backup.restore(stamp: "7")
+        // The marker as `restore` wrote it, put back: the state a kill just before its removal leaves.
+        try Data(#"{"stamp":"7"}"#.utf8).write(to: backup.restoreMarkerURL)
+        let restored = try Data(contentsOf: url)
+
+        try ShellDatabaseBackup(databaseURL: url).finishInterruptedRestore()
+
+        #expect(!FileManager.default.fileExists(atPath: backup.restoreMarkerURL.path))
+        #expect(try Data(contentsOf: url) == restored, "The restored database stays live")
+        #expect(try notes(at: url) == ["good"])
+        let aside = folder.appendingPathComponent("shell.broken-7")
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: aside.path)) == ["shell.sqlite", "shell.sqlite-wal"], "Nothing more moved aside")
+        #expect(try String(contentsOf: aside.appendingPathComponent("shell.sqlite"), encoding: .utf8) == "current")
+        #expect(FileManager.default.fileExists(atPath: backup.backupURL.path))
+    }
+
     @Test func aCopyThatFailsItsCheckReportsTheSourceAsCorrupt() throws {
         let folder = try folder()
         defer { try? FileManager.default.removeItem(at: folder) }
