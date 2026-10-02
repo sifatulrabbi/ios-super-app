@@ -15,7 +15,7 @@ import FixtureModule
 /// `-ui-test-open-latest-notification` holds the newest Notification Center entry as if its iOS alert was just tapped,
 /// before the PIN, standing in for the tap itself.
 @MainActor enum UITestComposition {
-    static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost) {
+    static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, rootURL: URL) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
         if arguments.contains("-ui-test-reset") { try? FileManager.default.removeItem(at: base) }
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -47,7 +47,7 @@ import FixtureModule
             }
         )
         if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL) }
-        return (coordinator, host)
+        return (coordinator, host, rootURL)
     }
 
     /// Reads the newest entry of the one UI-test workspace straight from disk, as an iOS tap would carry its IDs.

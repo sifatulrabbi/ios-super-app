@@ -519,6 +519,38 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testAFailedModuleOffersDiagnosticsAndClearDataOnItsTile() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-fixture-start", "failOnce"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Could not start"))
+        XCTAssertTrue(app.buttons["moduleRetry.dev.fixture"].exists)
+        XCTAssertTrue(app.buttons["moduleClearData.dev.fixture"].exists)
+
+        app.buttons["moduleDiagnostics.dev.fixture"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "failed: startup_failed"))
+        XCTAssertTrue(app.staticTexts["dev.fixture: startup_failed"].exists)
+
+        app.buttons["shellHome"].tap()
+        app.buttons["moduleRetry.dev.fixture"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        XCTAssertFalse(app.buttons["moduleDiagnostics.dev.fixture"].exists, "A healthy tile has no recovery actions")
+    }
+
+    @MainActor
+    func testDiagnosticsFromSettingsShowsTheAccountAndHealthyModules() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        app.buttons["shellSettings"].tap()
+        let link = app.buttons["settingsDiagnostics"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+
+        XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "ready"))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "dev.fixture: ")).count, 0, "A healthy workspace lists no problems")
+    }
+
+    @MainActor
     private func openPermissions(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["settingsPermissions"]

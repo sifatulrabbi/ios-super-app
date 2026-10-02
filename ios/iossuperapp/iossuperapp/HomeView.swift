@@ -33,7 +33,7 @@ struct HomeView: View {
                     } else {
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(host.tiles) { tile in
-                                ModuleTileView(tile: tile, host: host)
+                                ModuleTileView(tile: tile, host: host) { destination = .diagnostics(focus: tile.descriptor.id) }
                             }
                         }
                     }
@@ -57,6 +57,7 @@ struct HomeView: View {
             .navigationDestination(item: $destination) { destination in
                 switch destination {
                 case .settings: SettingsView(host: host)
+                case .diagnostics(let focus): DiagnosticsView(focus: focus)
                 case .notifications: NotificationsView(center: host.notifications, moduleNames: Dictionary(host.availableModules.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }), onOpen: openNotification)
                 }
             }
@@ -104,6 +105,9 @@ private struct FixedItemTile: View {
 private struct ModuleTileView: View {
     let tile: ModuleTile
     let host: ModuleHost
+    /// Opens Diagnostics at this module.
+    let onDiagnostics: () -> Void
+    @State private var problem: String?
 
     var body: some View {
         let id = tile.descriptor.id.rawValue
@@ -115,9 +119,21 @@ private struct ModuleTileView: View {
                 .foregroundStyle(isFailed ? .red : .secondary)
                 .accessibilityIdentifier("moduleStatus.\(id)")
             if isFailed {
-                Button("Retry") { host.retry(tile.descriptor.id) }
-                    .buttonStyle(.bordered)
+                // An unhealthy module stays on Home with what can be done about it.
+                HStack {
+                    Button("Retry") {
+                        problem = nil
+                        host.retry(tile.descriptor.id)
+                    }
                     .accessibilityIdentifier("moduleRetry.\(id)")
+                    Button("Diagnostics", action: onDiagnostics)
+                        .accessibilityIdentifier("moduleDiagnostics.\(id)")
+                }
+                .buttonStyle(.bordered)
+                .font(.caption)
+                ClearModuleDataButton(host: host, descriptor: tile.descriptor, problem: $problem)
+                    .font(.caption)
+                if let problem { Text(problem).font(.caption2).foregroundStyle(.red).accessibilityIdentifier("moduleProblem.\(id)") }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 150)
