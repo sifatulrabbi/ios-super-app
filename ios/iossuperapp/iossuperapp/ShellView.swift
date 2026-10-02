@@ -12,42 +12,42 @@ struct ShellView: View {
     @Bindable var host: ModuleHost
     /// The unlocked workspace. This view exists only after the PIN, which is what makes notification taps route after unlock.
     let workspaceID: String
+    /// Held outside this view so it survives a lock; see `ShellNavigation`.
+    @Bindable var navigation: ShellNavigation
     var routes = PendingNotificationRoute.shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(RootCoordinator.self) private var coordinator
-    @State private var tab: Tab = .home
 
     private struct RouteTrigger: Equatable {
         var pending: PendingNotification?
         var ready: Bool
     }
-    @State private var destination: ShellDestination?
 
     var body: some View {
         Group {
-            switch tab {
-            case .home: HomeView(host: host, destination: $destination) { id in Task { await route(id) } }
+            switch navigation.tab {
+            case .home: HomeView(host: host, destination: $navigation.destination) { id in Task { await route(id) } }
             case .recents:
                 RecentsView(host: host) { id in
                     Task {
                         await host.open(id)
-                        if host.openModule == id { tab = .home }
+                        if host.openModule == id { navigation.showOpenedModule(isHome: isHome) }
                     }
                 }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !host.isFullScreen {
-                ShellBar(tab: tab) {
+                ShellBar(tab: navigation.tab) {
                     // Home leaves whatever is open, straight back to the grid.
                     host.closeScreen()
-                    destination = nil
-                    tab = .home
+                    navigation.destination = nil
+                    navigation.tab = .home
                 } onRecents: {
                     // Recents replaces Home's stack, so nothing stays "open" behind it.
                     host.closeScreen()
-                    destination = nil
-                    tab = .recents
+                    navigation.destination = nil
+                    navigation.tab = .recents
                 }
             }
         }
@@ -83,23 +83,66 @@ struct ShellView: View {
     private func route(_ notificationID: String) async {
         switch await host.openNotification(notificationID) {
         case .opened:
-            destination = nil
-            tab = .home
+            navigation.showOpenedModule(isHome: isHome)
         case .moduleUnavailable:
             showNotifications(notice: "That module isn't available right now, so its notification is shown here.")
         case .notFound:
             showNotifications(notice: "That notification is no longer here.")
         case .abandoned:
-            // The shell locked or switched accounts meanwhile; the screen now belongs to someone else's session.
+            // The account signed out or switched meanwhile (a lock keeps the workspace, so it never lands here); the screen
+            // now belongs to someone else's session.
             break
         }
     }
 
     private func showNotifications(notice: String) {
+        guard navigation.showNotifications(isHome: isHome) else { return }
         host.closeScreen()
         host.notifications.notice = notice
+    }
+
+    /// False while the PIN gate shows: a late result must not move navigation behind it.
+    private var isHome: Bool { coordinator.state == .home(workspaceID: workspaceID) }
+}
+
+/// The shell's navigation: the selected tab and the open shell screen. A lock takes ShellView off screen and closes
+/// what it presented; keeping this outside the view lets the unlock come back to where the user was (V1 spec). The open
+/// module's screen is the host's and survives on its own.
+@MainActor @Observable final class ShellNavigation {
+    var tab: ShellView.Tab = .home
+    var destination: ShellDestination?
+
+    /// Shows the module a route or a Recents row just opened. These arrive late, and a lock in between keeps the
+    /// workspace (the host still opens the module, seen after unlock), so navigation moves only while Home shows.
+    /// Returns whether it moved.
+    @discardableResult
+    func showOpenedModule(isHome: Bool) -> Bool {
+        guard isHome else { return false }
+        destination = nil
+        tab = .home
+        return true
+    }
+
+    /// Shows the Notification Center, under the same rule as `showOpenedModule`.
+    @discardableResult
+    func showNotifications(isHome: Bool) -> Bool {
+        guard isHome else { return false }
         tab = .home
         destination = .notifications
+        return true
+    }
+}
+
+/// Hands out one `ShellNavigation` per run of a workspace: the same one across locks, a fresh one after signing out
+/// and in again or for another account. Not observable on purpose: ContentView asks for it while drawing.
+@MainActor final class ShellNavigationStore {
+    private var current: (run: RootCoordinator.RunningWorkspace?, navigation: ShellNavigation)?
+
+    func navigation(for run: RootCoordinator.RunningWorkspace?) -> ShellNavigation {
+        if let current, current.run == run { return current.navigation }
+        let navigation = ShellNavigation()
+        current = (run, navigation)
+        return navigation
     }
 }
 

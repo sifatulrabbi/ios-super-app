@@ -580,24 +580,81 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["unlockPINEntry"].waitForExistence(timeout: 10), "Restoring goes back to the PIN, never straight in")
     }
 
+    /// ISA-32: Immediately is the default, and a lock only hides the workspace. The module host keeps its state, so the
+    /// fixture's screen is still open after unlock; a stop would have closed it and sent the tile back through Starting.
     @MainActor
-    func testAutoLockImmediatelyAsksForThePINAfterLeavingTheAppAndModulesComeBack() throws {
+    func testAutoLockImmediatelyIsTheDefaultAndUnlockReturnsToTheStillOpenModule() throws {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
         app.buttons["shellSettings"].tap()
         let picker = app.buttons["settingsAutoLock"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        picker.tap()
-        app.buttons["Immediately"].tap()
-        XCTAssertTrue(waitForLabel(picker, "Auto-lock, Immediately") || picker.label.contains("Immediately"), picker.label)
+        XCTAssertTrue(picker.label.contains("Immediately"), "Default: \(picker.label)")
+        app.buttons["shellHome"].tap()
 
+        openFixture(app)
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"))
+
+        lockAndReturn(app)
+        XCTAssertFalse(app.staticTexts["fixtureCount"].exists, "The gate hides the module")
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"), "The module's screen is still open after unlock")
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+    }
+
+    /// ISA-32: unlocking comes back to the same shell screen and tab, and an alert the shell was showing never stays
+    /// above the PIN gate.
+    @MainActor
+    func testALockKeepsTheShellScreenAndTabButClosesItsAlert() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        app.buttons["shellSettings"].tap()
+        let signOut = app.buttons["settingsSignOut"]
+        for _ in 0..<4 where !signOut.isHittable { app.swipeUp() }
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
+        signOut.tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+
+        lockAndReturn(app)
+        // Found here (ISA-32), older than it: the sign-out alert stayed above the gate, still tappable. A lock now closes it.
+        XCTAssertFalse(app.alerts.firstMatch.exists, "No alert over the PIN gate")
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(app.buttons["settingsAutoLock"].waitForExistence(timeout: 10), "Settings is still open")
+
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(app.navigationBars["Recents"].waitForExistence(timeout: 5))
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(app.navigationBars["Recents"].waitForExistence(timeout: 10), "Recents is still selected")
+    }
+
+    /// ISA-32: a lock doesn't restart modules, so one that failed to start is still failed after unlock (no silent
+    /// retry); its tile's Retry still recovers it.
+    @MainActor
+    func testAFailedModuleStaysFailedAcrossALockAndItsRetryStillWorks() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-fixture-start", "failOnce"])
+        let status = app.staticTexts["moduleStatus.dev.fixture"]
+        XCTAssertTrue(waitForLabel(status, "Could not start"))
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(status, "Could not start"), "Unlocking didn't start it again")
+
+        app.buttons["moduleRetry.dev.fixture"].tap()
+        XCTAssertTrue(waitForLabel(status, "Ready"))
+    }
+
+    /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
+    @MainActor
+    private func lockAndReturn(_ app: XCUIApplication) {
         XCUIDevice.shared.press(.home)
         app.activate()
-
         XCTAssertTrue(app.secureTextFields["unlockPINEntry"].waitForExistence(timeout: 10), "Leaving the app locked it")
-        enterUnlockPIN(app, "004286")
-        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"), "The modules start again after unlock")
     }
 
     @MainActor

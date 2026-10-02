@@ -273,12 +273,14 @@ extension RootCoordinatorTests {
     private static let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
     private static let remembered = RememberedAccount(accountID: "user_server", workspaceID: workspaceID)
 
-    private func rememberedCoordinator(setup: StubLocalSetup, bootstrap: StubBootstrap? = nil, modules: ModuleStartSpy? = nil) async -> RootCoordinator {
+    private func rememberedCoordinator(setup: StubLocalSetup, bootstrap: StubBootstrap? = nil, modules: ModuleStartSpy? = nil, clock: TestClock? = nil) async -> RootCoordinator {
         await setup.setRemembered(Self.remembered)
         let sessions = StubSessions()
         sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
         sessions.accountID = "user_server"
-        return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules ?? ModuleStartSpy(setup: setup))
+        var now: () -> Date = Date.init
+        if let clock { now = { clock.now } }
+        return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules ?? ModuleStartSpy(setup: setup), now: now)
     }
 
     // MARK: Signing out
@@ -456,21 +458,20 @@ extension RootCoordinatorTests {
 
     // `setup` is optional rather than defaulted: an actor built in a default argument made the compiler try to mark its
     // initializer nonisolated, and the whole test target failed to build.
-    private func unlockedCoordinator(autoLock: AutoLock?, clock: TestClock, modules: ModuleStartSpy, setup given: StubLocalSetup? = nil) async -> RootCoordinator {
+    private func unlockedCoordinator(autoLock: AutoLock?, clock: TestClock, modules: ModuleStartSpy, setup given: StubLocalSetup? = nil, presentations: PresentationSpy? = nil, sessions givenSessions: StubSessions? = nil, bootstrap: StubBootstrap? = nil, auth: StubAuth? = nil) async -> RootCoordinator {
         let setup = given ?? StubLocalSetup()
         await setup.setRemembered(Self.remembered)
         await setup.setStoredAutoLock(autoLock)
-        let sessions = StubSessions()
+        let sessions = givenSessions ?? StubSessions()
         sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
         sessions.accountID = "user_server"
-        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules, now: { clock.now })
-        modules.coordinator = coordinator
+        let coordinator = RootCoordinator(auth: auth ?? StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules, presentations: presentations, now: { clock.now })
         await coordinator.restore()
         await coordinator.submitUnlockPIN("004286")
         return coordinator
     }
 
-    @Test(arguments: ["immediate", "fiveMinutes", "thirtyMinutes", "oneHour"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["immediate", "fiveMinutes", "thirtyMinutes", "oneHour"])
     func eachChoiceLocksAfterItsTimeAndNotBefore(_ name: String) async throws {
         let choice = try #require(AutoLock(rawValue: name))
         let seconds = try #require(choice.seconds)
@@ -491,8 +492,7 @@ extension RootCoordinatorTests {
         coordinator.willEnterForeground()
 
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
-        await coordinator.stopping?.value
-        #expect(modules.stops == 1)
+        #expect(modules.stops == 0, "A lock keeps the modules running")
     }
 
     @Test func neverDoesNotLockWhileTheProcessLives() async {
@@ -508,41 +508,134 @@ extension RootCoordinatorTests {
         #expect(modules.stops == 0)
     }
 
-    /// From the ISA-30 review: deciding after awaiting the stop left Home (and Settings) visible and usable past the
-    /// limit. The gate now replaces it in the same update, and the modules stop after.
-    @Test func theGateShowsAtOnceThenTheModulesStopAndUnlockStartsThemAgain() async {
+    /// ISA-32: a lock hides the workspace but keeps it running (V1 spec), so unlocking returns to the same running
+    /// workspace: the PIN is checked, but the workspace is neither reopened nor started again.
+    @Test(.timeLimit(.minutes(1))) func anAutoLockKeepsTheModulesRunningAndUnlockReturnsToThem() async {
         let clock = TestClock()
+        let setup = StubLocalSetup()
         let modules = ModuleStartSpy(setup: nil)
-        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules, setup: setup)
         #expect(modules.startedWorkspaces.count == 1)
 
         coordinator.didEnterBackground()
         coordinator.willEnterForeground()
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "Locked before anything awaits")
-        await coordinator.stopping?.value
-        #expect(modules.stateDuringStop == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(modules.stops == 0)
 
         await coordinator.submitUnlockPIN("004286")
         #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
-        #expect(modules.startedWorkspaces.count == 2)
+        #expect(await setup.unlockRequests.count == 2, "The PIN is still checked")
+        #expect(await setup.openCount == 1, "The shell database isn't reopened under running modules")
+        #expect(modules.startedWorkspaces.count == 1)
+        #expect(modules.stops == 0)
     }
 
-    @Test func anUnlockRightAfterAnAutoLockStartsOnlyOnceTheStopHasFinished() async {
+    /// ISA-32: a lock that cancels a workspace open before any module was asked to start leaves nothing running, so the
+    /// next unlock opens and starts the workspace in full.
+    @Test(.timeLimit(.minutes(1))) func aLockWhileTheWorkspaceOpensIsFinishedByTheNextUnlock() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        await setup.setSuspendOpen(true)
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await rememberedCoordinator(setup: setup, modules: modules, clock: clock)
+        await coordinator.restore()
+        let unlocking = Task { await coordinator.submitUnlockPIN("004286") }
+        await setup.waitForOpenStart()
+        #expect(coordinator.state == .startingWorkspace(workspaceID: Self.workspaceID))
+
+        coordinator.didEnterBackground()
+        clock.advance(3_600)
+        coordinator.willEnterForeground()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        await setup.releaseOpen()
+        await unlocking.value
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "The cancelled open never reaches Home")
+        #expect(modules.startedWorkspaces.isEmpty)
+
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(await setup.openCount == 2)
+        #expect(modules.startedWorkspaces == [Self.workspaceID])
+    }
+
+    /// ISA-32: once the host was asked to start, a lock doesn't undo it, so the next unlock goes straight back to Home
+    /// instead of opening and starting the workspace a second time.
+    @Test(.timeLimit(.minutes(1))) func aLockWhileModulesStartIsNotFollowedByASecondStart() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        modules.holdStarts = true
+        let coordinator = await rememberedCoordinator(setup: setup, modules: modules, clock: clock)
+        await coordinator.restore()
+        let unlocking = Task { await coordinator.submitUnlockPIN("004286") }
+        await modules.waitForStart()
+
+        coordinator.didEnterBackground()
+        clock.advance(3_600)
+        coordinator.willEnterForeground()
+        modules.releaseStarts()
+        await unlocking.value
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(await setup.openCount == 1)
+        #expect(modules.startedWorkspaces == [Self.workspaceID])
+        #expect(modules.stops == 0)
+    }
+
+    /// ISA-32: the modules now run behind the gate, so "Use another account" there must stop them.
+    @Test(.timeLimit(.minutes(1))) func signingOutFromTheGateAfterAnAutoLockStopsTheRunningModules() async {
         let clock = TestClock()
         let modules = ModuleStartSpy(setup: nil)
         let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules)
-        modules.holdStops = true
         coordinator.didEnterBackground()
         coordinator.willEnterForeground()
 
-        let unlocking = Task { await coordinator.submitUnlockPIN("004286") }
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(modules.startedWorkspaces.count == 1, "The second start waits for the stop")
+        await coordinator.signOut(eraseData: false)
 
-        modules.releaseStops()
-        await unlocking.value
-        #expect(modules.startedWorkspaces.count == 2)
+        #expect(coordinator.state == .signedOut)
         #expect(modules.stops == 1)
+        #expect(modules.signedOut.map(\.workspaceID) == [Self.workspaceID])
+    }
+
+    /// Wrong PINs and a lockout on the gate after an auto-lock leave the running modules alone; signing out from the
+    /// locked-out gate still stops them.
+    @Test(.timeLimit(.minutes(1))) func wrongPINsAndALockoutAfterAnAutoLockKeepTheModulesRunning() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules, setup: setup)
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        await setup.queueUnlockResults([.wrongPIN, .lockedOut(retryAfterMilliseconds: 30_000)])
+
+        await coordinator.submitUnlockPIN("111111")
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .wrongPIN))
+        await coordinator.submitUnlockPIN("111111")
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: .lockedOut(retryAfterSeconds: 30)))
+        #expect(modules.stops == 0)
+
+        await coordinator.signOut(eraseData: false)
+        #expect(coordinator.state == .signedOut)
+        #expect(modules.stops == 1)
+    }
+
+    /// After signing out stopped the modules, the same account signing in again in this process starts them again.
+    @Test(.timeLimit(.minutes(1))) func signingInAgainAfterSigningOutStartsTheWorkspaceAgain() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules, setup: setup)
+        await coordinator.signOut(eraseData: false)
+        await setup.setStatus(.existingPINRequired(workspaceID: Self.workspaceID))
+
+        await coordinator.signIn()
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(await setup.openCount == 2)
+        #expect(modules.startedWorkspaces == [Self.workspaceID, Self.workspaceID])
     }
 
     /// Home holds notification routes from leaving until the return is decided, so a tap that wakes the app can't be
@@ -577,7 +670,7 @@ extension RootCoordinatorTests {
 
     /// From the ISA-30 review: leaving while the PIN was being checked let Home open in the background, and the return
     /// skipped the lock.
-    @Test func leavingWhileThePINIsCheckedStillLocksOnReturn() async {
+    @Test(.timeLimit(.minutes(1))) func leavingWhileThePINIsCheckedStillLocksOnReturn() async {
         let clock = TestClock()
         let setup = StubLocalSetup()
         await setup.setSuspendUnlock(true)
@@ -589,7 +682,7 @@ extension RootCoordinatorTests {
         sessions.accountID = "user_server"
         let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules, now: { clock.now })
         await coordinator.restore()
-        // The account's own choice is read only once its workspace opens, so the default (5 minutes) applies here.
+        // The account's own choice is read only once its workspace opens, so the default (Immediate) applies here.
         let unlocking = Task { await coordinator.submitUnlockPIN("004286") }
         await setup.waitForUnlockStart()
         #expect(coordinator.state == .unlocking(workspaceID: Self.workspaceID))
@@ -602,6 +695,13 @@ extension RootCoordinatorTests {
 
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "The cancelled unlock never reaches Home")
         #expect(modules.startedWorkspaces.isEmpty)
+
+        // ISA-32: nothing was started, so the next unlock opens and starts the workspace. Releasing resumes only the held
+        // check, so the stub must stop holding or this unlock waits forever (the hang found in the first ISA-32 run).
+        await setup.setSuspendUnlock(false)
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(modules.startedWorkspaces == [Self.workspaceID])
     }
 
     @Test func theWorkspaceIsCoveredWheneverTheAppIsNotInFront() {
@@ -612,9 +712,239 @@ extension RootCoordinatorTests {
         #expect(!ContentView.PrivacyCover.isShown(phase: .inactive, state: .locked(workspaceID: Self.workspaceID, feedback: nil)), "The gate shows nothing private")
     }
 
-    @Test func theDefaultIsFiveMinutesWhenNoChoiceWasMade() async {
+    /// ISA-32 (found by the lock UI test): a sign-out alert stayed above the PIN gate after a lock, still tappable. The
+    /// lock now closes every presentation as the gate appears, and only then.
+    @Test(.timeLimit(.minutes(1))) func aLockClosesEverythingPresentedAboveTheWorkspace() async {
+        let clock = TestClock()
+        let presentations = PresentationSpy()
+        let coordinator = await unlockedCoordinator(autoLock: .fiveMinutes, clock: clock, modules: ModuleStartSpy(setup: nil), presentations: presentations)
+
+        coordinator.didEnterBackground()
+        clock.advance(60)
+        coordinator.willEnterForeground()
+        #expect(presentations.dismissals == 0, "No lock, nothing closed")
+
+        coordinator.didEnterBackground()
+        clock.advance(300)
+        coordinator.willEnterForeground()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(presentations.dismissals == 1)
+    }
+
+    /// ISA-32: an erase confirmed in an alert that outlived a lock must not run; the gate itself offers only keep-data
+    /// sign-out, which still works.
+    @Test(.timeLimit(.minutes(1))) func anEraseSignOutFromTheLockedGateIsIgnored() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules, setup: setup)
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+
+        await coordinator.signOut(eraseData: true)
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(await setup.erased.isEmpty)
+        #expect(modules.stops == 0)
+        #expect(modules.signedOut.isEmpty)
+    }
+
+    /// ISA-32 review: a failed unlock left the workspace (to the recovery screen) with its modules still running, and a
+    /// sign-in as another account then started on top of them. Leaving the workspace by any route stops them first.
+    @Test(.timeLimit(.minutes(1))) func aFailedUnlockThenAnotherAccountsSignInStopsTheOldModulesFirst() async throws {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let bootstrap = StubBootstrap()
+        let auth = StubAuth()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules, setup: setup, bootstrap: bootstrap, auth: auth)
+        modules.holdStops = true
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        await setup.setFailUnlock(true)
+
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.state == .localSetupError)
+        #expect(coordinator.runningWorkspace == nil)
+
+        let other = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+        bootstrap.accountID = "user_other"
+        await setup.setStatus(.needsPIN(workspaceID: other))
+        let signingIn = Task { await coordinator.signIn() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(auth.signInCount == 0, "WorkOS sign-in waits for the old modules to stop")
+        modules.releaseStops()
+        await signingIn.value
+        #expect(auth.signInCount == 1)
+        await coordinator.submitPIN("135790")
+        await coordinator.submitPIN("135790")
+
+        #expect(coordinator.state == .home(workspaceID: other))
+        #expect(modules.events == ["start \(Self.workspaceID)", "stop", "alerts \(Self.workspaceID)", "start \(other)"])
+    }
+
+    /// ISA-32 review: Try again from the recovery screen can land signed out; nothing of the old workspace runs there.
+    @Test(.timeLimit(.minutes(1))) func tryAgainLandingSignedOutLeavesNothingRunning() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let sessions = StubSessions()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules, setup: setup, sessions: sessions)
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        await setup.setFailUnlock(true)
+        await coordinator.submitUnlockPIN("004286")
+        sessions.saved = nil
+
+        await coordinator.restore()
+        await coordinator.waitUntilLeft()
+
+        #expect(coordinator.state == .signedOut)
+        #expect(coordinator.runningWorkspace == nil)
+        #expect(modules.stops == 1)
+        #expect(modules.signedOut.map(\.workspaceID) == [Self.workspaceID])
+    }
+
+    /// ISA-32 review: the picker's erase must never remove a workspace whose modules are still stopping.
+    @Test(.timeLimit(.minutes(1))) func thePickersEraseWaitsUntilTheLeftWorkspaceHasStopped() async throws {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let sessions = StubSessions()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules, setup: setup, sessions: sessions)
+        modules.holdStops = true
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        await setup.setFailUnlock(true)
+        await coordinator.submitUnlockPIN("004286")
+        sessions.saved = nil
+        await coordinator.restore()
+        #expect(coordinator.state == .signedOut)
+
+        let erasing = Task { try await coordinator.eraseRememberedAccount(RememberedAccountSummary(accountID: "user_server", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await setup.erased.isEmpty, "Still stopping")
+
+        modules.releaseStops()
+        try await erasing.value
+        #expect(await setup.erased == [Self.workspaceID])
+    }
+
+    /// ISA-32 review: a lock during the open cancels the start, not the open; the next unlock joins that open instead
+    /// of opening the same database again at the same time.
+    @Test(.timeLimit(.minutes(1))) func anUnlockAfterALockDuringTheOpenJoinsTheOpenInFlight() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        await setup.setSuspendOpen(true)
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await rememberedCoordinator(setup: setup, modules: modules, clock: clock)
+        await coordinator.restore()
+        let first = Task { await coordinator.submitUnlockPIN("004286") }
+        await setup.waitForOpenStart()
+        coordinator.didEnterBackground()
+        clock.advance(3_600)
+        coordinator.willEnterForeground()
+
+        let second = Task { await coordinator.submitUnlockPIN("004286") }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(coordinator.state == .startingWorkspace(workspaceID: Self.workspaceID))
+        await setup.releaseOpen()
+        await first.value
+        await second.value
+
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(await setup.openCalls == 1)
+        #expect(modules.startedWorkspaces == [Self.workspaceID])
+    }
+
+    /// Signing out from the gate while a start is still in flight: the start never brings Home back, and nothing is left
+    /// marked running.
+    @Test(.timeLimit(.minutes(1))) func signingOutWhileAHeldStartIsInFlight() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        modules.holdStarts = true
+        let coordinator = await rememberedCoordinator(setup: setup, modules: modules, clock: clock)
+        await coordinator.restore()
+        let unlocking = Task { await coordinator.submitUnlockPIN("004286") }
+        await modules.waitForStart()
+        coordinator.didEnterBackground()
+        clock.advance(3_600)
+        coordinator.willEnterForeground()
+
+        await coordinator.signOut(eraseData: false)
+        modules.releaseStarts()
+        await unlocking.value
+
+        #expect(coordinator.state == .signedOut)
+        #expect(coordinator.runningWorkspace == nil)
+        #expect(modules.events == ["start \(Self.workspaceID)", "stop", "alerts \(Self.workspaceID)"])
+    }
+
+    /// ISA-32: the shell's tab and open screen are kept across a lock (same run) but start fresh for a new run, so signing
+    /// out and in again, or another account, never lands on the screen someone left.
+    @Test func theShellsNavigationIsKeptForOneRunOfAWorkspaceOnly() {
+        let store = ShellNavigationStore()
+        let first = RootCoordinator.RunningWorkspace(accountID: "user_server", workspaceID: Self.workspaceID, start: 1)
+        let navigation = store.navigation(for: first)
+        navigation.tab = .recents
+        navigation.destination = .settings
+
+        #expect(store.navigation(for: first) === navigation, "The same after a lock")
+        let again = store.navigation(for: RootCoordinator.RunningWorkspace(accountID: "user_server", workspaceID: Self.workspaceID, start: 2))
+        #expect(again !== navigation)
+        #expect(again.tab == .home)
+        #expect(again.destination == nil)
+    }
+
+    /// ISA-32 review: a route or Recents open finishing after a lock must not move navigation behind the gate.
+    @Test func aLateRouteMovesNavigationOnlyWhileHomeShows() {
+        let navigation = ShellNavigation()
+        navigation.tab = .recents
+        navigation.destination = .settings
+
+        #expect(!navigation.showOpenedModule(isHome: false))
+        #expect(!navigation.showNotifications(isHome: false))
+        #expect(navigation.tab == .recents)
+        #expect(navigation.destination == .settings)
+
+        #expect(navigation.showNotifications(isHome: true))
+        #expect(navigation.tab == .home)
+        #expect(navigation.destination == .notifications)
+        #expect(navigation.showOpenedModule(isHome: true))
+        #expect(navigation.destination == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aLockKeepsTheRunningWorkspaceAndSigningOutEndsIt() async {
+        let clock = TestClock()
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: ModuleStartSpy(setup: nil))
+        let run = coordinator.runningWorkspace
+        #expect(run?.workspaceID == Self.workspaceID)
+        #expect(run?.accountID == "user_server", "Skipping the start needs the same account too")
+
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.runningWorkspace == run)
+
+        await coordinator.signOut(eraseData: false)
+        #expect(coordinator.runningWorkspace == nil)
+    }
+
+    /// ISA-32: the V1 spec's default is Immediate, for an account that never chose; a stored choice is kept.
+    @Test(.timeLimit(.minutes(1))) func theDefaultIsImmediateWhenNoChoiceWasMade() async {
         let clock = TestClock()
         let coordinator = await unlockedCoordinator(autoLock: nil, clock: clock, modules: ModuleStartSpy(setup: nil))
+        #expect(AutoLock.defaultValue == .immediate)
+        #expect(coordinator.autoLock == .immediate)
+
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "Any time away locks")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStoredChoiceIsKeptOverTheDefault() async {
+        let coordinator = await unlockedCoordinator(autoLock: .fiveMinutes, clock: TestClock(), modules: ModuleStartSpy(setup: nil))
         #expect(coordinator.autoLock == .fiveMinutes)
     }
 
@@ -632,7 +962,7 @@ extension RootCoordinatorTests {
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
     }
 
-    /// Time away from the PIN gate itself changes nothing: it is already locked, and no modules run.
+    /// Time away from the PIN gate itself changes nothing: it is already locked, and nothing is stopped.
     @Test func goingAwayFromThePINGateChangesNothing() async {
         let clock = TestClock()
         let setup = StubLocalSetup()
@@ -1184,16 +1514,38 @@ struct UnlockRequest: Equatable {
 
     init(setup: StubLocalSetup?) { self.setup = setup }
 
+    /// When set, a start waits until `releaseStarts()`.
+    var holdStarts = false
+    private var heldStart: CheckedContinuation<Void, Never>?
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    func waitForStart() async {
+        if heldStart != nil { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+    func releaseStarts() {
+        holdStarts = false
+        heldStart?.resume()
+        heldStart = nil
+    }
+
+    /// Starts, stops, and alert removals in the order they happened.
+    var events: [String] = []
+
     func startModules(accountID: String, workspaceID: String) async {
+        events.append("start \(workspaceID)")
         startedWorkspaces.append(workspaceID)
         startedAccounts.append(accountID)
         if let setup { openCountAtStart.append(await setup.openCount) }
+        if holdStarts {
+            await withCheckedContinuation { continuation in
+                heldStart = continuation
+                startWaiter?.resume()
+                startWaiter = nil
+            }
+        }
     }
 
     var stops = 0
-    /// What the coordinator showed while the modules were being stopped, to prove the stop comes first.
-    var stateDuringStop: RootCoordinator.State?
-    weak var coordinator: RootCoordinator?
     /// When set, a stop waits until `releaseStops()`.
     var holdStops = false
     private var heldStop: CheckedContinuation<Void, Never>?
@@ -1204,13 +1556,21 @@ struct UnlockRequest: Equatable {
     }
 
     var signedOut: [(workspaceID: String, erased: Bool)] = []
-    func accountSignedOut(workspaceID: String, erased: Bool) async { signedOut.append((workspaceID, erased)) }
+    func accountSignedOut(workspaceID: String, erased: Bool) async {
+        events.append("alerts \(workspaceID)")
+        signedOut.append((workspaceID, erased))
+    }
 
     func stopModules() async {
+        events.append("stop")
         stops += 1
-        stateDuringStop = coordinator?.state
         if holdStops { await withCheckedContinuation { heldStop = $0 } }
     }
+}
+
+@MainActor private final class PresentationSpy: PresentationDismissing {
+    var dismissals = 0
+    func dismissAll() { dismissals += 1 }
 }
 
 /// A clock the test moves by hand.
@@ -1354,7 +1714,33 @@ private actor StubLocalSetup: LocalSetupServicing {
         return unlockResults.isEmpty ? .unlocked : unlockResults.removeFirst()
     }
 
+    private var suspendOpen = false
+    private var openGate: CheckedContinuation<Void, Never>?
+    private var openStartedWaiter: CheckedContinuation<Void, Never>?
+    func setSuspendOpen(_ value: Bool) { suspendOpen = value }
+    func waitForOpenStart() async {
+        if openGate != nil { return }
+        await withCheckedContinuation { openStartedWaiter = $0 }
+    }
+    /// Lets the held open finish; later opens no longer wait.
+    func releaseOpen() {
+        suspendOpen = false
+        openGate?.resume()
+        openGate = nil
+    }
+
+    /// Every call, counted on entry (`openCount` counts only the ones that finished).
+    var openCalls = 0
+
     func openWorkspace(accountID: String, workspaceID: String) async throws {
+        openCalls += 1
+        if suspendOpen {
+            await withCheckedContinuation { continuation in
+                openGate = continuation
+                openStartedWaiter?.resume()
+                openStartedWaiter = nil
+            }
+        }
         if failOpen { throw openError }
         openCount += 1
     }

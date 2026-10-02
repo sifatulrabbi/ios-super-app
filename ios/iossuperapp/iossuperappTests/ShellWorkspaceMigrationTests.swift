@@ -75,11 +75,13 @@ struct ShellWorkspaceMigrationTests {
         #expect(try SQL.strings(database, "SELECT module_id || ':' || enabled FROM module_state") == ["dev.fixture:0"])
     }
 
-    @Test func autoLockIsKeptPerAccountAcrossReopeningAndDefaultsToFiveMinutes() async throws {
+    /// ISA-32: with no `auto_lock` row (the account never chose), the default is Immediate.
+    @Test func autoLockIsKeptPerAccountAcrossReopeningAndDefaultsToImmediate() async throws {
         let (service, root, database) = try await readyWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }
         try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
-        #expect(try await service.autoLock(accountID: "user_server", workspaceID: Self.workspaceID) == .fiveMinutes)
+        #expect(try SQL.strings(database, "SELECT value FROM shell_settings WHERE key = 'auto_lock'").isEmpty)
+        #expect(try await service.autoLock(accountID: "user_server", workspaceID: Self.workspaceID) == .immediate)
 
         try await service.setAutoLock(.oneHour, accountID: "user_server", workspaceID: Self.workspaceID)
         let reopened = LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials())
@@ -93,7 +95,7 @@ struct ShellWorkspaceMigrationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         try SQL.exec(database, "INSERT INTO shell_settings (key, value, updated_at_ms) VALUES ('auto_lock', 'everyTuesday', 1)")
 
-        #expect(try await service.autoLock(accountID: "user_server", workspaceID: Self.workspaceID) == .fiveMinutes)
+        #expect(try await service.autoLock(accountID: "user_server", workspaceID: Self.workspaceID) == .immediate)
     }
 
     @Test func anotherAccountCannotReadOrChangeThisAccountsAutoLock() async throws {
