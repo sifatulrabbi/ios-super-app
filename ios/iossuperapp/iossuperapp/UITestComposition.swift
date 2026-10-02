@@ -15,6 +15,8 @@ import FixtureModule
 /// `-ui-test-shell-migration-fails` makes the next workspace open fail its shell migration (after the backup is taken);
 /// `-ui-test-open-latest-notification` holds the newest Notification Center entry as if its iOS alert was just tapped,
 /// before the PIN, standing in for the tap itself.
+/// `-ui-test-session-rejected` refuses the first bootstrap of the launch and every refresh, so a restored session ends at
+/// Home's first session check (ISA-42).
 @MainActor enum UITestComposition {
     static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, diagnostics: DiagnosticsService) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
@@ -35,13 +37,15 @@ import FixtureModule
         }
         let host = ModuleHost(registry: AppModules.registry(options), startupLimit: limit, loggerSubsystem: "iossuperapp.uitest", systemNotifications: FixtureSystemNotifications(status: permission))
         let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
+        let rejection = FixtureSessionRejection(enabled: arguments.contains("-ui-test-session-rejected"))
+        let authSession = AuthSession(
+            auth: FixtureAuth(rejection: rejection),
+            sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
+            installations: FixtureInstallation(),
+            bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline"), rejection: rejection)
+        )
         let coordinator = RootCoordinator(
-            authSession: AuthSession(
-                auth: FixtureAuth(),
-                sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
-                installations: FixtureInstallation(),
-                bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline"))
-            ),
+            authSession: authSession,
             setup: LocalAccountSetupService(
                 rootURL: rootURL,
                 credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json")),
@@ -50,7 +54,9 @@ import FixtureModule
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log) { workspace in
                 arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
             },
-            presentations: UIKitPresentationDismissal()
+            presentations: UIKitPresentationDismissal(),
+            sessionMonitor: SessionMonitor(authSession: authSession),
+            log: diagnostics.log
         )
         if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL) }
         return (coordinator, host, diagnostics)
@@ -109,9 +115,33 @@ private nonisolated final class FixtureSystemNotifications: SystemNotifications,
     func remove(requestID: String) async {}
 }
 
+/// `-ui-test-session-rejected`: the first bootstrap of this launch is refused, and every refresh is refused. Meant for a
+/// launch that restores a saved session, so that first bootstrap is Home's session check and the session ends for good;
+/// signing in again then succeeds.
+@MainActor private final class FixtureSessionRejection {
+    let enabled: Bool
+    var rejected = false
+
+    init(enabled: Bool) { self.enabled = enabled }
+
+    /// Whether this bootstrap is the one to refuse.
+    func refusesBootstrap() -> Bool {
+        guard enabled, !rejected else { return false }
+        rejected = true
+        return true
+    }
+}
+
 @MainActor private struct FixtureAuth: AuthProvider {
-    func signIn() async throws -> AuthTokens { AuthTokens(accessToken: "ui-test-access", refreshToken: "ui-test-refresh") }
-    func refresh(_ token: String) async throws -> AuthTokens { try await signIn() }
+    let rejection: FixtureSessionRejection
+    func signIn() async throws -> AuthTokens {
+        AuthTokens(accessToken: "ui-test-access", refreshToken: "ui-test-refresh")
+    }
+    func refresh(_ token: String) async throws -> AuthTokens {
+        // Under the seam every refresh is refused; only the refused bootstrap leads here.
+        if rejection.enabled { throw ServerAuthError.unauthorized }
+        return AuthTokens(accessToken: "ui-test-access", refreshToken: "ui-test-refresh")
+    }
 }
 
 @MainActor private struct FixtureSessions: SessionStore {
@@ -140,8 +170,10 @@ private nonisolated final class FixtureSystemNotifications: SystemNotifications,
 
 @MainActor private struct FixtureBootstrap: BootstrapClient {
     let offline: Bool
+    let rejection: FixtureSessionRejection
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
         if offline { throw URLError(.notConnectedToInternet) }
+        if rejection.refusesBootstrap() { throw ServerAuthError.unauthorized }
         // The fixture email lets UI tests assert the picker and Settings name the account by it (ISA-38).
         return BootstrapIdentity(accountID: "ui-test-user", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: "fixture@example.com")
     }

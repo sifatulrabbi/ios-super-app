@@ -679,6 +679,34 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"), "The data was kept")
     }
 
+    /// ISA-42: a session ended for good, found by Home's session check, returns to sign-in keeping the data. The first
+    /// launch leaves a count in the fixture; the second (with the seam) restores the saved session, so the check is the
+    /// first bootstrap and is refused.
+    @MainActor
+    func testAnEndedSessionReturnsToSignInAndTheSameAccountUnlocksWithItsPINAndData() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"))
+
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-session-rejected"]
+        app.launch()
+        enterUnlockPIN(app, "004286")
+
+        let notice = app.staticTexts["sessionEndedNotice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 10), "Home's session check ended the session")
+        XCTAssertEqual(notice.label, "Your session ended. Sign in again.")
+        app.buttons["Sign in"].tap()
+
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 1"), "The data was kept")
+    }
+
     @MainActor
     func testErasingAnAccountFromThePickerStartsOverWithANewPIN() throws {
         let app = XCUIApplication()
