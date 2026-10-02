@@ -418,15 +418,25 @@ final class FakeSystemNotifications: SystemNotifications {
         }
     }
 
+    private let heldSchedule = Mutex<Gate?>(nil)
+    /// The next `schedule` records its alert, then waits for `gate` before returning.
+    func holdNextSchedule(until gate: Gate) { heldSchedule.withLock { $0 = gate } }
+
     func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws {
         try state.withLock { s in
             if s.failSchedule { throw ScriptError() }
             s.scheduled.append(Scheduled(requestID: requestID, title: title, body: body, userInfo: userInfo))
         }
+        let gate = heldSchedule.withLock { held -> Gate? in defer { held = nil }; return held }
+        await gate?.waitIgnoringCancellation()
     }
 
     func removeAll(withPrefix prefix: String) async {
         state.withLock { $0.scheduled.removeAll { $0.requestID.hasPrefix(prefix) } }
+    }
+
+    func remove(requestID: String) async {
+        state.withLock { $0.scheduled.removeAll { $0.requestID == requestID } }
     }
 }
 

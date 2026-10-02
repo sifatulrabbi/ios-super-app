@@ -52,7 +52,8 @@ nonisolated enum LocalSetupError: Error, Equatable {
 nonisolated enum AutoLock: String, CaseIterable, Sendable {
     case immediate, fiveMinutes, thirtyMinutes, oneHour, never
 
-    static let defaultValue = AutoLock.fiveMinutes
+    /// For an account that never chose (no `auto_lock` row), or whose stored value this build doesn't know (V1 spec).
+    static let defaultValue = AutoLock.immediate
 
     /// Time away that locks; nil never locks while the process lives.
     var seconds: TimeInterval? {

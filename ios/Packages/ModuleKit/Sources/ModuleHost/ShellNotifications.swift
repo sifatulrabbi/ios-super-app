@@ -135,7 +135,9 @@ struct RunNotificationService: ModuleNotificationService {
 
     /// Saves the in-app entry first, always. iOS delivery is extra: only when the module opted in and permission was already
     /// granted, and its failure never fails the post. Posting never prompts. A module that stopped (or a workspace that
-    /// locked) while the entry was being saved gets no iOS alert: the run is checked again right before scheduling.
+    /// was left) while the entry was being saved gets no iOS alert: the run is checked again right before scheduling,
+    /// and once more after, since a stop during the schedule (whose sign-out alert sweep may already have run) would
+    /// otherwise leave the alert behind.
     @discardableResult
     func post(_ notification: ModuleNotification) async throws -> String {
         guard !run.isClosed else { throw NotificationError.runClosed }
@@ -144,12 +146,14 @@ struct RunNotificationService: ModuleNotificationService {
         let record = try await inbox.add(notification, from: run.moduleID)
         await onPosted()
         if notification.alsoDeliverToSystem, await system.status() == .granted, !run.isClosed {
+            let requestID = SystemNotificationRequest.id(workspaceID: workspaceID, notificationID: record.id)
             try? await system.schedule(
-                requestID: SystemNotificationRequest.id(workspaceID: workspaceID, notificationID: record.id),
+                requestID: requestID,
                 title: record.title,
                 body: record.body,
                 userInfo: SystemNotificationRequest.userInfo(workspaceID: workspaceID, notificationID: record.id)
             )
+            if run.isClosed { await system.remove(requestID: requestID) }
         }
         return record.id
     }
