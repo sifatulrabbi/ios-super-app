@@ -36,7 +36,7 @@ struct ModuleDataMigratorTests {
     }
 
     private func descriptor(_ version: Int) -> ModuleDescriptor {
-        ModuleDescriptor(id: fixture, displayName: "Fixture", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: version, settingsSchemaVersion: 1, enabledByDefault: true)
+        ModuleDescriptor(id: fixture, displayName: "Fixture", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: version, enabledByDefault: true)
     }
 
     private func moduleFolder(_ root: URL, workspaceID: String = workspaceID) -> URL {

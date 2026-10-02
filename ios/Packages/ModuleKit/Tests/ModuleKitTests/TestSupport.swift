@@ -137,7 +137,7 @@ extension ModuleEntry {
     ) -> ModuleEntry {
         let descriptor = ModuleDescriptor(
             id: ModuleID(id), displayName: name, systemImage: "square", releaseVersion: "1.0.0",
-            storageSchemaVersion: storageSchemaVersion, settingsSchemaVersion: 1, enabledByDefault: enabledByDefault
+            storageSchemaVersion: storageSchemaVersion, enabledByDefault: enabledByDefault
         )
         return ModuleEntry(descriptor: descriptor) { ScriptedModule(context: $0, script: script(), log: log, stopGate: stopGate ?? makeStopGate()) }
     }

@@ -41,7 +41,7 @@ public struct ModuleRegistry: Sendable {
             let descriptor = entry.descriptor
             guard descriptor.id.isValid else { throw Error.invalidID(descriptor.id) }
             guard seen.insert(descriptor.id).inserted else { throw Error.duplicateID(descriptor.id) }
-            guard descriptor.storageSchemaVersion >= 1, descriptor.settingsSchemaVersion >= 1 else { throw Error.invalidSchemaVersion(descriptor.id) }
+            guard descriptor.storageSchemaVersion >= 1 else { throw Error.invalidSchemaVersion(descriptor.id) }
         }
         self.entries = entries.sorted {
             let order = $0.descriptor.displayName.localizedStandardCompare($1.descriptor.displayName)

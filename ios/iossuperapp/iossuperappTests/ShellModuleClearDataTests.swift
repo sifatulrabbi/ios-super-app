@@ -25,8 +25,8 @@ private final class WriteLockHolder: @unchecked Sendable {
 struct ShellModuleClearDataTests {
     static let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
     static let otherWorkspaceID = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
-    let fixture = ModuleDescriptor(id: ModuleID("dev.fixture"), displayName: "Fixture", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, settingsSchemaVersion: 1, enabledByDefault: true)
-    let other = ModuleDescriptor(id: ModuleID("dev.other"), displayName: "Other", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, settingsSchemaVersion: 1, enabledByDefault: true)
+    let fixture = ModuleDescriptor(id: ModuleID("dev.fixture"), displayName: "Fixture", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, enabledByDefault: true)
+    let other = ModuleDescriptor(id: ModuleID("dev.other"), displayName: "Other", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, enabledByDefault: true)
 
     private func root() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("isa23-\(UUID().uuidString)", isDirectory: true) }
 
