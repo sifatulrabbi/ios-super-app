@@ -30,6 +30,7 @@ import ModuleHost
         }
 
         func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { FileManager.default.temporaryDirectory }
+        func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { MemorySettingsStorage() }
     }
 
     /// Starts a module that ignores cancellation, then stops everything and lets stopAll give up waiting for it.

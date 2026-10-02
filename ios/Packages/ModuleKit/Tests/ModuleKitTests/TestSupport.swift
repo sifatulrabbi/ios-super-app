@@ -3,7 +3,7 @@ import SwiftUI
 import Synchronization
 import Testing
 import ModuleKit
-import ModuleHost
+@testable import ModuleHost
 
 /// How a scripted module's `start()` behaves.
 enum StartScript: Sendable {
@@ -13,6 +13,12 @@ enum StartScript: Sendable {
     case waitFor(Gate)
     /// Wait for the gate even when cancelled, like a module that ignores cancellation.
     case ignoreCancellationUntil(Gate)
+    /// Register `Echo`, then succeed.
+    case registerEcho
+    /// Register `Echo`, then throw.
+    case registerEchoThenFail
+    /// Register `Echo`, then wait for the gate. Honors cancellation.
+    case registerEchoThenWaitFor(Gate)
 }
 
 struct ScriptError: Error {}
@@ -73,8 +79,10 @@ final class ScriptedModule: ShellModule {
     private let script: StartScript
     private let log: ModuleLog
     private let stopGate: Gate?
+    private let context: ModuleContext
 
     init(context: ModuleContext, script: StartScript, log: ModuleLog, stopGate: Gate? = nil) {
+        self.context = context
         self.id = context.moduleID.rawValue
         self.script = script
         self.log = log
@@ -90,7 +98,20 @@ final class ScriptedModule: ShellModule {
         case .fail: throw ScriptError()
         case .waitFor(let gate): try await gate.wait()
         case .ignoreCancellationUntil(let gate): await gate.waitIgnoringCancellation()
+        case .registerEcho:
+            try await registerEcho()
+        case .registerEchoThenFail:
+            try await registerEcho()
+            throw ScriptError()
+        case .registerEchoThenWaitFor(let gate):
+            try await registerEcho()
+            try await gate.wait()
         }
+    }
+
+    private func registerEcho() async throws {
+        let id = self.id
+        try await context.capabilities.register(Echo.self) { "\(id): \($0)" }
     }
 
     func stop() async {
@@ -219,6 +240,50 @@ final class FakeWorkspace: ModuleWorkspace {
     func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL {
         if state.withLock({ $0.failingStorage.contains(descriptor.id.rawValue) }) { throw ScriptError() }
         return root.appendingPathComponent(descriptor.id.rawValue, isDirectory: true)
+    }
+
+    private let settings = Mutex<[ModuleID: MemorySettingsStorage]>([:])
+
+    func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage {
+        settings.withLock { all in
+            if let existing = all[descriptor.id] { return existing }
+            let created = MemorySettingsStorage()
+            all[descriptor.id] = created
+            return created
+        }
+    }
+}
+
+/// Records what a module asked the shell to do.
+@MainActor final class ShellRecorder {
+    var badges: [Int?] = []
+    var homeRequests = 0
+    var interaction: ShellInteraction {
+        ShellInteraction(setBadge: { [weak self] in self?.badges.append($0) }, returnHome: { [weak self] in self?.homeRequests += 1 })
+    }
+}
+
+extension ModuleContext {
+    /// A context wired to in-memory services, for testing one module on its own.
+    @MainActor static func forTests(
+        id: ModuleID,
+        root: URL,
+        settings: MemorySettingsStorage = MemorySettingsStorage(),
+        router: CapabilityRouter = CapabilityRouter(),
+        run: ModuleRun? = nil,
+        shell: ShellRecorder = ShellRecorder()
+    ) -> ModuleContext {
+        ModuleContext(
+            moduleID: id,
+            account: AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            storage: ModuleStorage(rootURL: root),
+            logger: ModuleLogger(subsystem: "tests", moduleID: id),
+            settings: ModuleSettings(storage: settings),
+            capabilities: RunCapabilityBus(router: router, run: run ?? ModuleRun(moduleID: id)),
+            shell: shell.interaction,
+            notifications: UnavailableNotificationService(),
+            permissions: UnavailablePermissionService()
+        )
     }
 }
 

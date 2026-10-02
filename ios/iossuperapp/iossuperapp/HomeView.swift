@@ -4,7 +4,7 @@ import ModuleHost
 
 /// Minimal Home: a flat grid of enabled modules in name order. Each tile shows its own startup state, so Home never waits for a module.
 struct HomeView: View {
-    let host: ModuleHost
+    @Bindable var host: ModuleHost
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 16)]
 
@@ -34,7 +34,8 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .navigationTitle("Home")
-            .navigationDestination(for: ModuleID.self) { id in
+            // Bound to the host, so a module's returnHome() and a module that stops both close its screen.
+            .navigationDestination(item: $host.openModule) { id in
                 if let module = host.module(id) {
                     module.makeRootView()
                 } else {
@@ -70,9 +71,21 @@ private struct ModuleTileView: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
         .overlay {
             if tile.health == .ready {
-                NavigationLink(value: tile.descriptor.id) { Color.clear.contentShape(Rectangle()) }
+                Button { host.open(tile.descriptor.id) } label: { Color.clear.contentShape(Rectangle()) }
                     .accessibilityLabel("Open \(tile.descriptor.displayName)")
                     .accessibilityIdentifier("moduleOpen.\(id)")
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let badge = tile.badge {
+                Text("\(badge)")
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.red, in: Capsule())
+                    .padding(8)
+                    .accessibilityLabel("\(badge) new")
+                    .accessibilityIdentifier("moduleBadge.\(id)")
             }
         }
     }

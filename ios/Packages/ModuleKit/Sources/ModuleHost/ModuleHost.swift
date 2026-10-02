@@ -10,6 +10,8 @@ public struct ModuleFailure: Error, Hashable, Sendable {
         case startupFailed = "startup_failed"
         case storageUnavailable = "storage_unavailable"
         case stateUnavailable = "state_unavailable"
+        case capabilityConflict = "capability_conflict"
+        case settingsUnavailable = "settings_unavailable"
     }
 
     public let code: Code
@@ -35,6 +37,8 @@ public enum ModuleHealth: Hashable, Sendable {
 public struct ModuleTile: Identifiable, Hashable, Sendable {
     public let descriptor: ModuleDescriptor
     public let health: ModuleHealth
+    /// Set by the module through `ShellInteraction.setBadge`; nil means no badge.
+    public let badge: Int?
     public var id: ModuleID { descriptor.id }
 }
 
@@ -59,11 +63,14 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private var sessionTail: Task<Void, Never>?
     /// Queued or running `start(in:)` and `reload()` calls, cancelled by `stopAll`.
     private var pendingLoads: [UUID: Task<Void, Never>] = [:]
+    private let router = CapabilityRouter()
 
     /// Enabled modules in Home order. Empty until a workspace starts.
     public private(set) var tiles: [ModuleTile] = []
     /// Set when the enabled-module list could not be read; `reload()` tries again.
     public private(set) var loadFailure: ModuleFailure?
+    /// The module whose screen is showing. Home binds its navigation to this; it clears itself when that module stops being ready.
+    public var openModule: ModuleID?
 
     public init(
         registry: ModuleRegistry,
@@ -116,6 +123,12 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     public func module(_ id: ModuleID) -> (any ShellModule)? {
         guard active.contains(id) else { return nil }
         return lanes[id]?.readyInstance
+    }
+
+    /// Shows a ready module's screen. Ignored for a module that is not ready.
+    public func open(_ id: ModuleID) {
+        guard health(id) == .ready else { return }
+        openModule = id
     }
 
     /// Starts a failed module again with a fresh instance. Ignored in any other state.
@@ -208,15 +221,24 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private func lane(for id: ModuleID) -> ModuleLane {
         if let lane = lanes[id] { return lane }
         let entry = registry.entries.first { $0.descriptor.id == id }!
-        let lane = ModuleLane(entry: entry, startupLimit: startupLimit, sleep: sleep, loggerSubsystem: loggerSubsystem) { [weak self] in
-            self?.publish()
-        }
+        let lane = ModuleLane(
+            entry: entry,
+            startupLimit: startupLimit,
+            sleep: sleep,
+            loggerSubsystem: loggerSubsystem,
+            router: router,
+            onChange: { [weak self] in self?.publish() },
+            onReturnHome: { [weak self] id in
+                if self?.openModule == id { self?.openModule = nil }
+            }
+        )
         lanes[id] = lane
         return lane
     }
 
     private func publish() {
-        tiles = active.compactMap { id in lanes[id].map { ModuleTile(descriptor: $0.entry.descriptor, health: $0.health) } }
+        tiles = active.compactMap { id in lanes[id].map { ModuleTile(descriptor: $0.entry.descriptor, health: $0.health, badge: $0.badge) } }
+        if let openModule, health(openModule) != .ready { self.openModule = nil }
     }
 }
 
@@ -234,7 +256,14 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private let startupLimit: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let loggerSubsystem: String
+    private let router: CapabilityRouter
     private let onChange: @MainActor () -> Void
+    private let onReturnHome: @MainActor (ModuleID) -> Void
+
+    /// The open run: from building the instance until it is closed, right before `stop()`.
+    private var run: ModuleRun?
+    /// Set by the running instance; cleared when its run closes.
+    private(set) var badge: Int?
 
     private var tail: Task<Void, Never>?
     private var pendingOperations = 0
@@ -246,12 +275,22 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private var lastFailure: ModuleFailure?
     private var state: State = .idle
 
-    init(entry: ModuleEntry, startupLimit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void, loggerSubsystem: String, onChange: @escaping @MainActor () -> Void) {
+    init(
+        entry: ModuleEntry,
+        startupLimit: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        loggerSubsystem: String,
+        router: CapabilityRouter,
+        onChange: @escaping @MainActor () -> Void,
+        onReturnHome: @escaping @MainActor (ModuleID) -> Void
+    ) {
         self.entry = entry
         self.startupLimit = startupLimit
         self.sleep = sleep
         self.loggerSubsystem = loggerSubsystem
+        self.router = router
         self.onChange = onChange
+        self.onReturnHome = onReturnHome
     }
 
     var health: ModuleHealth {
@@ -331,11 +370,28 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             return
         }
 
+        let run = ModuleRun(moduleID: descriptor.id)
+        self.run = run
         let module = entry.make(ModuleContext(
             moduleID: descriptor.id,
             account: workspace.account,
             storage: ModuleStorage(rootURL: root),
-            logger: ModuleLogger(subsystem: loggerSubsystem, moduleID: descriptor.id)
+            logger: ModuleLogger(subsystem: loggerSubsystem, moduleID: descriptor.id),
+            settings: ModuleSettings(storage: workspace.settingsStorage(for: descriptor)),
+            capabilities: RunCapabilityBus(router: router, run: run),
+            shell: ShellInteraction(
+                setBadge: { [weak self] count in
+                    guard let self, !run.isClosed else { return }
+                    self.badge = count.flatMap { $0 > 0 ? $0 : nil }
+                    self.onChange()
+                },
+                returnHome: { [weak self] in
+                    guard let self, !run.isClosed else { return }
+                    self.onReturnHome(descriptor.id)
+                }
+            ),
+            notifications: UnavailableNotificationService(),
+            permissions: UnavailablePermissionService()
         ))
         let work = Task.detached { try await module.start() }
         let sleep = sleep
@@ -357,6 +413,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         if timedOut || stopRequested {
             let failure = stopRequested ? nil : ModuleFailure(.startupTimeout, message: "Start took longer than \(limit)")
             work.cancel()
+            // A timed-out or stopped run loses its capabilities at once, even before its work exits.
+            await close(run)
             set(.stopping(failure))
             // No time limit here on purpose: the next operation must not begin while this start is still running.
             _ = await work.result
@@ -368,7 +426,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         case .success:
             set(.ready(module))
         case .failure(let error):
-            let failure = ModuleFailure(.startupFailed, message: String(describing: type(of: error)))
+            let failure = Self.failure(for: error)
+            await close(run)
             // Like a timeout: Home shows the failure while stop() runs, and Retry waits until it returns.
             set(.stopping(failure))
             await module.stop()
@@ -378,8 +437,26 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     private func runStop() async {
         guard case .ready(let module) = state else { return }
+        if let run { await close(run) }
         set(.stopping(nil))
         await module.stop()
         set(.idle)
+    }
+
+    /// Ends a run: its capabilities, badge, and shell calls stop counting. Always before `stop()`, inside the lane.
+    private func close(_ run: ModuleRun) async {
+        await router.close(run)
+        if self.run === run { self.run = nil }
+        badge = nil
+    }
+
+    /// Names a failed start by its cause. A module's own error contributes only its type to the message, never its contents,
+    /// which may hold module data; shell errors (settings versions, capability IDs) are named in full.
+    private static func failure(for error: any Error) -> ModuleFailure {
+        switch error {
+        case CapabilityError.conflict(let id): return ModuleFailure(.capabilityConflict, message: "Another module already provides \(id)")
+        case is ModuleSettingsError: return ModuleFailure(.settingsUnavailable, message: String(describing: error))
+        default: return ModuleFailure(.startupFailed, message: String(describing: type(of: error)))
+        }
     }
 }

@@ -56,11 +56,15 @@ struct SplitMix64: RandomNumberGenerator {
         let gates = Gates()
         let scriptSeeds = Mutex(SplitMix64(seed: UInt64(seed) &+ 1_000_003))
         let script: @Sendable () -> StartScript = {
-            switch scriptSeeds.withLock({ Int($0.next() % 4) }) {
+            switch scriptSeeds.withLock({ Int($0.next() % 7) }) {
             case 0: return .succeed
             case 1: return .fail
             case 2: return .waitFor(gates.make())
-            default: return .ignoreCancellationUntil(gates.make())
+            case 3: return .ignoreCancellationUntil(gates.make())
+            // Both modules provide Echo, so runs also race for the same capability.
+            case 4: return .registerEcho
+            case 5: return .registerEchoThenFail
+            default: return .registerEchoThenWaitFor(gates.make())
             }
         }
         // About a third of instances get a stop() that blocks until its gate opens.
@@ -107,6 +111,10 @@ struct SplitMix64: RandomNumberGenerator {
         #expect(!log.accounts("dev.beta").contains("user_02"), "seed \(seed): beta is disabled for account B and must never be built for it")
         #expect(host.tiles.isEmpty, "seed \(seed)")
         for id in ids { #expect(log.live(id) == 0, "seed \(seed): \(id) still has \(log.live(id)) live instance(s)") }
+        // Every run is closed after the final stopAll, so no capability may survive it.
+        if let context = ids.lazy.compactMap({ log.context($0) }).first {
+            await #expect(throws: CapabilityError.unavailable(Echo.id), "seed \(seed)") { try await context.capabilities.perform(Echo.self, input: "") }
+        }
     }
 
     /// Opens every gate and fires every timer until `done`, so no scripted module stays stuck forever.

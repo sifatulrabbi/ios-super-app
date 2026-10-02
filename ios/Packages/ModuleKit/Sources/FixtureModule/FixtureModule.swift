@@ -57,6 +57,8 @@ public final class FixtureModule: ShellModule {
         try await script.run()
         // Reading the counter proves the private root is usable before the module reports ready.
         _ = try counter.load()
+        _ = try await context.settings.value(FixtureSettings.self)
+        try await context.capabilities.register(FixtureEcho.self) { input in "Fixture heard: \(input)" }
         context.logger.info("Fixture started")
     }
 
@@ -65,8 +67,25 @@ public final class FixtureModule: ShellModule {
     }
 
     @MainActor public func makeRootView() -> AnyView {
-        AnyView(FixtureView(model: FixtureViewModel(counter: counter)))
+        AnyView(FixtureView(model: FixtureViewModel(counter: counter, context: context)))
     }
+}
+
+/// The fixture's typed, shell-owned setting: how much "Add" adds.
+public enum FixtureSettings: ModuleSettingsDefinition {
+    public struct Value: Codable, Sendable, Equatable {
+        public var step: Int
+        public init(step: Int) { self.step = step }
+    }
+    public static let defaultValue = Value(step: 1)
+    public static let schemaVersion = 1
+}
+
+/// The fixture's capability contract. A real module would publish its contracts in a separate `<Name>Contracts` target.
+public enum FixtureEcho: ModuleAction {
+    public typealias Input = String
+    public typealias Output = String
+    public static let id = CapabilityID("fixture.echo")
 }
 
 /// The fixture's private data: one number in a JSON file inside its storage root.
@@ -87,40 +106,85 @@ struct FixtureCounter: Sendable {
 
 @MainActor @Observable final class FixtureViewModel {
     private let counter: FixtureCounter
+    private let context: ModuleContext
     private(set) var count: Int
-    private(set) var saveFailed = false
+    private(set) var step = FixtureSettings.defaultValue.step
+    private(set) var reply: String?
+    private(set) var problem: String?
 
-    init(counter: FixtureCounter) {
+    init(counter: FixtureCounter, context: ModuleContext) {
         self.counter = counter
+        self.context = context
         count = (try? counter.load()) ?? 0
+    }
+
+    func loadSettings() async {
+        do { step = try await context.settings.value(FixtureSettings.self).step } catch { problem = "Could not read settings." }
     }
 
     func increment() {
         do {
-            try counter.save(count + 1)
-            count += 1
-            saveFailed = false
+            try counter.save(count + step)
+            count += step
+            problem = nil
         } catch {
-            saveFailed = true
+            problem = "Could not save the count."
         }
     }
+
+    func toggleStep() async {
+        let next = step == 1 ? 10 : 1
+        do {
+            try await context.settings.set(FixtureSettings.Value(step: next), for: FixtureSettings.self)
+            step = next
+            problem = nil
+        } catch {
+            problem = "Could not save settings."
+        }
+    }
+
+    func ping() async {
+        do {
+            reply = try await context.capabilities.perform(FixtureEcho.self, input: "ping \(count)")
+        } catch {
+            problem = "Ping failed: \(error)"
+        }
+    }
+
+    func showBadge() { context.shell.setBadge(count) }
+    func returnHome() { context.shell.returnHome() }
 }
 
 struct FixtureView: View {
     @State var model: FixtureViewModel
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 18) {
             Text("Fixture module").font(.title.bold())
             Text("Count: \(model.count)")
                 .font(.title2.monospacedDigit())
                 .accessibilityIdentifier("fixtureCount")
-            Button("Add one") { model.increment() }
+            Button("Add \(model.step)") { model.increment() }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("fixtureIncrement")
-            if model.saveFailed { Text("Could not save the count.").foregroundStyle(.red) }
-            Text("Saved in this module's private storage.").font(.footnote).foregroundStyle(.secondary)
+            Button(model.step == 1 ? "Count by 10" : "Count by 1") { Task { await model.toggleStep() } }
+                .accessibilityIdentifier("fixtureToggleStep")
+            Button("Ping through the shell") { Task { await model.ping() } }
+                .accessibilityIdentifier("fixturePing")
+            if let reply = model.reply {
+                Text(reply).accessibilityIdentifier("fixtureReply")
+            }
+            Button("Show count as badge") { model.showBadge() }
+                .accessibilityIdentifier("fixtureBadge")
+            Button("Back to Home") { model.returnHome() }
+                .accessibilityIdentifier("fixtureHome")
+            if let problem = model.problem { Text(problem).foregroundStyle(.red) }
+            Text("Count is saved in this module's private storage; the step is a shell-owned setting.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
         .padding(28)
+        .task { await model.loadSettings() }
     }
 }

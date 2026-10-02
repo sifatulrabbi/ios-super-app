@@ -76,11 +76,33 @@ public struct ModuleContext: Sendable {
     public let account: AccountContext
     public let storage: ModuleStorage
     public let logger: ModuleLogger
+    /// Typed settings the shell stores for this account.
+    public let settings: ModuleSettings
+    /// Typed calls to and from other modules. Registrations last for this run of the module only.
+    public let capabilities: any CapabilityBus
+    public let shell: ShellInteraction
+    public let notifications: any ModuleNotificationService
+    public let permissions: any ModulePermissionService
 
-    public init(moduleID: ModuleID, account: AccountContext, storage: ModuleStorage, logger: ModuleLogger) {
+    public init(
+        moduleID: ModuleID,
+        account: AccountContext,
+        storage: ModuleStorage,
+        logger: ModuleLogger,
+        settings: ModuleSettings,
+        capabilities: any CapabilityBus,
+        shell: ShellInteraction,
+        notifications: any ModuleNotificationService,
+        permissions: any ModulePermissionService
+    ) {
         self.moduleID = moduleID
         self.account = account
         self.storage = storage
         self.logger = logger
+        self.settings = settings
+        self.capabilities = capabilities
+        self.shell = shell
+        self.notifications = notifications
+        self.permissions = permissions
     }
 }

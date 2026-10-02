@@ -154,6 +154,7 @@ import ModuleHost
             func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL {
                 throw ModuleFailure(.storageUnavailable, message: "Found data-v2; this build reads data-v1")
             }
+            func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { MemorySettingsStorage() }
         }
         let host = try host([.scripted(id: "dev.disk", name: "Disk", log: log)])
         await host.start(in: Detailed())
@@ -262,6 +263,7 @@ import ModuleHost
                 return Set(descriptors.map(\.id))
             }
             func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { FileManager.default.temporaryDirectory }
+            func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { MemorySettingsStorage() }
         }
         let workspace = StalledWorkspace()
         let host = try host([.scripted(id: "dev.one", name: "One", log: log)])
