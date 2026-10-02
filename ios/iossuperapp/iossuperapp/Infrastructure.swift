@@ -221,13 +221,29 @@ nonisolated enum ULID {
         let device = Device()
         enum CodingKeys: String, CodingKey { case installationID = "installation_id", device }
     }
-    private struct Envelope: Decodable {
+    private nonisolated struct Envelope: Decodable {
         struct Identity: Decodable {
             let accountID: String
             let deviceID: String
-            enum CodingKeys: String, CodingKey { case accountID = "account_id", deviceID = "device_id" }
+            /// Absent when the server couldn't read it from WorkOS. The client never reads it from a token.
+            let email: String?
+            enum CodingKeys: String, CodingKey { case accountID = "account_id", deviceID = "device_id", email }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                accountID = try container.decode(String.self, forKey: .accountID)
+                deviceID = try container.decode(String.self, forKey: .deviceID)
+                // Lenient: the email is only a label, so a malformed one is dropped and never fails the bootstrap.
+                email = (try? container.decodeIfPresent(String.self, forKey: .email)) ?? nil
+            }
         }
         let data: Identity
+    }
+
+    /// The identity in a 200 response body.
+    nonisolated static func identity(from data: Data) throws -> BootstrapIdentity {
+        let identity = try JSONDecoder().decode(Envelope.self, from: data).data
+        return BootstrapIdentity(accountID: identity.accountID, deviceID: identity.deviceID, email: AccountDisplay.normalizedEmail(identity.email))
     }
 
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
@@ -240,7 +256,6 @@ nonisolated enum ULID {
         guard let response = response as? HTTPURLResponse else { throw BootstrapError.unavailable }
         if response.statusCode == 401 { throw BootstrapError.unauthorized }
         guard response.statusCode == 200 else { throw response.statusCode >= 500 ? BootstrapError.unavailable : BootstrapError.rejected }
-        let identity = try JSONDecoder().decode(Envelope.self, from: data).data
-        return BootstrapIdentity(accountID: identity.accountID, deviceID: identity.deviceID)
+        return try Self.identity(from: data)
     }
 }

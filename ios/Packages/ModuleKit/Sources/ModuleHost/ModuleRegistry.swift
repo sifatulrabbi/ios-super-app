@@ -7,7 +7,11 @@ public struct ModuleEntry: Sendable {
     /// How to bring older private data up to `descriptor.storageSchemaVersion`. Without it, older data is reported, not migrated.
     public let storageMigration: ModuleStorageMigration?
     /// Removes anything the module keeps outside its storage root for this account (for example Keychain items).
-    /// Called by Clear Data, best effort, after the module's own folder and settings are gone.
+    /// Called by Clear Data, best effort, after the module's own folder and settings are gone. Also called when the account
+    /// is erased (`ModuleHost.cleanUpExternalData(for:)`), for every module whether enabled or not, before the account's
+    /// folder goes: if the app dies partway, the account is still there and erasing it again runs every cleanup again.
+    /// So it must be idempotent, and must succeed when there is nothing left to remove. It gets only the account, so it
+    /// must find its items from the account's IDs, not from the module's storage.
     public let cleanupExternalData: (@Sendable (AccountContext) async throws -> Void)?
     public let make: @Sendable (ModuleContext) -> any ShellModule
 

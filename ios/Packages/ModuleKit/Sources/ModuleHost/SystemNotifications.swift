@@ -10,6 +10,8 @@ public protocol SystemNotifications: Sendable {
     func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws
     /// Removes delivered and pending alerts whose request ID starts with `prefix`: one account's, on sign-out.
     func removeAll(withPrefix prefix: String) async
+    /// Removes the one alert with exactly this request ID, delivered or pending.
+    func remove(requestID: String) async
 }
 
 /// For hosts without iOS delivery, such as package tests: never granted, never prompts.
@@ -19,6 +21,7 @@ public struct NoSystemNotifications: SystemNotifications {
     public func requestAuthorization() async throws -> PermissionStatus { throw ShellServiceError.notAvailableYet }
     public func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws {}
     public func removeAll(withPrefix prefix: String) async {}
+    public func remove(requestID: String) async {}
 }
 
 /// The permission service a module sees. A module asking while it runs is the only way the shell ever prompts.

@@ -32,6 +32,12 @@ nonisolated struct UserNotificationsAdapter: SystemNotifications {
         center.removePendingNotificationRequests(withIdentifiers: pending)
     }
 
+    func remove(requestID: String) async {
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [requestID])
+        center.removePendingNotificationRequests(withIdentifiers: [requestID])
+    }
+
     static func status(of authorization: UNAuthorizationStatus) -> PermissionStatus {
         switch authorization {
         case .authorized, .provisional, .ephemeral: .granted

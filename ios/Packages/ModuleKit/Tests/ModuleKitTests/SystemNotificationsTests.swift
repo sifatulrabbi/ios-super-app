@@ -80,6 +80,26 @@ import ModuleKit
         #expect(inbox.records.count == 1, "The in-app entry asked for while running is kept")
     }
 
+    /// Found in the ISA-32 review: the run was checked only before scheduling, so a module stopped while its alert was
+    /// being scheduled (after the sign-out sweep had run) left that alert behind.
+    @Test(.timeLimit(.minutes(1))) func aModuleStoppedWhileItsAlertIsScheduledLeavesNoAlertBehind() async throws {
+        let system = FakeSystemNotifications(status: .granted)
+        // Only that one alert goes; another one stays.
+        try await system.schedule(requestID: "keep", title: "", body: "", userInfo: [:])
+        let held = Gate()
+        system.holdNextSchedule(until: held)
+        let run = ModuleRun(moduleID: ModuleID("dev.one"))
+        let notifications = context(system, inbox: MemoryNotificationInbox(), run: run).notifications
+
+        let posting = Task { try await notifications.post(ModuleNotification(title: "Late", body: "", alsoDeliverToSystem: true)) }
+        await eventually { system.scheduled.count == 2 }
+        run.markClosed()
+        held.open()
+        _ = try await posting.value
+
+        #expect(system.scheduled.map(\.requestID) == ["keep"])
+    }
+
     @Test func aModuleAskingInContextPromptsOnceAndThenSeesTheAnswer() async throws {
         let system = FakeSystemNotifications(status: .notDetermined, answer: .denied)
         let permissions = context(system, inbox: MemoryNotificationInbox()).permissions

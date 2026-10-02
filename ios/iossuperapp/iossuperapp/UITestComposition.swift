@@ -47,7 +47,8 @@ import FixtureModule
             ),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log) { workspace in
                 arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
-            }
+            },
+            presentations: UIKitPresentationDismissal()
         )
         if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL) }
         return (coordinator, host, diagnostics)
@@ -103,6 +104,7 @@ private nonisolated final class FixtureSystemNotifications: SystemNotifications,
 
     func schedule(requestID: String, title: String, body: String, userInfo: [String: String]) async throws {}
     func removeAll(withPrefix prefix: String) async {}
+    func remove(requestID: String) async {}
 }
 
 @MainActor private struct FixtureAuth: AuthProvider {
@@ -138,7 +140,8 @@ private nonisolated final class FixtureSystemNotifications: SystemNotifications,
     let offline: Bool
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
         if offline { throw URLError(.notConnectedToInternet) }
-        return BootstrapIdentity(accountID: "ui-test-user", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        // The fixture email lets UI tests assert the picker and Settings name the account by it (ISA-38).
+        return BootstrapIdentity(accountID: "ui-test-user", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: "fixture@example.com")
     }
 }
 

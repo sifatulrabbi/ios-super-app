@@ -15,6 +15,7 @@ struct AccountPickerView: View {
                 Text("Sign in to prepare this iPhone.")
                 Button("Sign in or create account") { Task { await coordinator.signIn() } }
                     .buttonStyle(.borderedProminent)
+                    .disabled(coordinator.erasingAccountID != nil)
             } else {
                 Text("Choose an account on this iPhone.")
                 ForEach(coordinator.rememberedAccounts) { account in
@@ -23,22 +24,30 @@ struct AccountPickerView: View {
                             Task { await coordinator.signIn(expecting: account) }
                         } label: {
                             VStack(alignment: .leading) {
-                                Text(account.label).font(.headline)
+                                Text(account.label).font(.headline).lineLimit(1).truncationMode(.middle)
                                 Text("Added \(Date(timeIntervalSince1970: Double(account.createdAtMilliseconds) / 1_000), format: .dateTime.day().month().year())")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .accessibilityIdentifier("accountOpen.\(account.workspaceID)")
-                        Button(role: .destructive) { erasing = account } label: { Image(systemName: "xmark.circle") }
-                            .accessibilityLabel("Remove \(account.label) from this iPhone")
-                            .accessibilityIdentifier("accountErase.\(account.workspaceID)")
+                        .disabled(coordinator.erasingAccountID != nil)
+                        if coordinator.erasingAccountID == account.accountID {
+                            ProgressView().accessibilityLabel("Erasing \(account.label)")
+                        } else {
+                            // Only one erase runs at a time; the coordinator ignores another meanwhile.
+                            Button(role: .destructive) { erasing = account } label: { Image(systemName: "xmark.circle") }
+                                .accessibilityLabel("Remove \(account.label) from this iPhone")
+                                .accessibilityIdentifier("accountErase.\(account.workspaceID)")
+                                .disabled(coordinator.erasingAccountID != nil)
+                        }
                     }
                     .padding(12)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                 }
                 Button("Add another account") { Task { await coordinator.signIn() } }
                     .accessibilityIdentifier("accountAdd")
+                    .disabled(coordinator.erasingAccountID != nil)
             }
             if let problem { Text(problem).font(.footnote).foregroundStyle(.red) }
         }

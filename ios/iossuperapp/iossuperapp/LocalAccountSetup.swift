@@ -52,7 +52,8 @@ nonisolated enum LocalSetupError: Error, Equatable {
 nonisolated enum AutoLock: String, CaseIterable, Sendable {
     case immediate, fiveMinutes, thirtyMinutes, oneHour, never
 
-    static let defaultValue = AutoLock.fiveMinutes
+    /// For an account that never chose (no `auto_lock` row), or whose stored value this build doesn't know (V1 spec).
+    static let defaultValue = AutoLock.immediate
 
     /// Time away that locks; nil never locks while the process lives.
     var seconds: TimeInterval? {
@@ -95,15 +96,37 @@ nonisolated protocol PINCredentialStoring: Sendable {
 nonisolated struct RememberedAccount: Equatable, Sendable {
     let accountID: String
     let workspaceID: String
+    /// The last email the server confirmed for this account; nil until one did.
+    var email: String? = nil
 }
 
-/// One row of the account picker. The label shows only the user ID's last 4 characters and the date it was added.
+/// One row of the account picker, named by `AccountDisplay.label`.
 nonisolated struct RememberedAccountSummary: Equatable, Sendable, Identifiable {
     let accountID: String
     let workspaceID: String
     let createdAtMilliseconds: Int64
+    var email: String? = nil
     var id: String { workspaceID }
-    var label: String { "Account ending \(accountID.suffix(4))" }
+    var label: String { AccountDisplay.label(accountID: accountID, email: email) }
+}
+
+/// How the picker and Settings name an account (ISA-38). The email is the one the Go API read from WorkOS for the
+/// verified user, so two accounts can be told apart; it is only shown, never logged, put in diagnostics, or used as an
+/// identifier. Without one, only the user ID's last 4 characters show.
+nonisolated enum AccountDisplay {
+    static func label(accountID: String, email: String?) -> String {
+        normalizedEmail(email) ?? "Account ending \(accountID.suffix(4))"
+    }
+
+    /// Longest address RFC 5321 allows; anything longer is not a real email and is treated as missing.
+    static let maximumEmailLength = 320
+
+    /// Trimmed, or nil when there is nothing sensible to show (blank or over `maximumEmailLength`).
+    static func normalizedEmail(_ email: String?) -> String? {
+        guard let trimmed = email?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+              trimmed.count <= maximumEmailLength else { return nil }
+        return trimmed
+    }
 }
 
 nonisolated enum PINUnlockResult: Equatable, Sendable {
@@ -113,7 +136,9 @@ nonisolated enum PINUnlockResult: Equatable, Sendable {
 }
 
 nonisolated protocol LocalSetupServicing: Sendable {
-    func prepare(accountID: String) async throws -> LocalSetupStatus
+    /// `email` is the one this bootstrap's server answer carried. It is saved on the account's registry row; nil keeps
+    /// the email already saved, so a failed server lookup never blanks the picker label.
+    func prepare(accountID: String, email: String?) async throws -> LocalSetupStatus
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws
     /// The ready local account for this WorkOS user. Reads the global registry and the Keychain PIN verifier, and may mark
     /// an interrupted setup ready in the registry; never opens an account's shell database.
@@ -133,6 +158,8 @@ nonisolated protocol LocalSetupServicing: Sendable {
     func autoLock(accountID: String, workspaceID: String) async throws -> AutoLock
     func setAutoLock(_ value: AutoLock, accountID: String, workspaceID: String) async throws
     func rememberedAccounts() async throws -> [RememberedAccountSummary]
+    /// The email saved for this account. Reads only: it finishes no erasure and changes no account row. Nil when none is saved.
+    func savedEmail(accountID: String) async -> String?
     /// Removes one account's local data. Only after the user confirmed it, naming the account.
     func eraseAccount(accountID: String, workspaceID: String) async throws
 }
@@ -212,8 +239,9 @@ actor LocalAccountSetupService: LocalSetupServicing {
 
     private var registryURL: URL { rootURL.appendingPathComponent("global.sqlite") }
 
-    func prepare(accountID: String) throws -> LocalSetupStatus {
+    func prepare(accountID: String, email: String? = nil) throws -> LocalSetupStatus {
         guard !accountID.isEmpty else { throw LocalSetupError.invalidIdentity }
+        let email = AccountDisplay.normalizedEmail(email)
         try prepareRoot()
         // Before the account lookup: an interrupted erase of this same account must not come back as a damaged workspace.
         finishErasures()
@@ -225,11 +253,16 @@ actor LocalAccountSetupService: LocalSetupServicing {
         }
         let registry = try openRegistry(at: globalURL)
         let account: AccountRow = try registry.write { db in
-            if let row = try AccountRow.load(db, accountID: accountID) { return row }
+            if let row = try AccountRow.load(db, accountID: accountID) {
+                if let email {
+                    try db.execute(sql: "UPDATE local_accounts SET email = ? WHERE workspace_id = ?", arguments: [email, row.workspaceID])
+                }
+                return row
+            }
             let workspaceID = try makeWorkspaceID()
             guard ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
             let created = nowMilliseconds()
-            try db.execute(sql: "INSERT INTO local_accounts (workspace_id, workos_user_id, setup_state, created_at_ms, last_used_at_ms) VALUES (?, ?, 'pending_pin', ?, ?)", arguments: [workspaceID, accountID, created, created])
+            try db.execute(sql: "INSERT INTO local_accounts (workspace_id, workos_user_id, setup_state, created_at_ms, last_used_at_ms, email) VALUES (?, ?, 'pending_pin', ?, ?, ?)", arguments: [workspaceID, accountID, created, created, email])
             return AccountRow(workspaceID: workspaceID, accountID: accountID, state: .pendingPIN, createdAtMilliseconds: created)
         }
         if let ready = try readyAccountWithSavedPIN(account, registry: registry) {
@@ -264,16 +297,22 @@ actor LocalAccountSetupService: LocalSetupServicing {
         }
     }
 
-    /// Every account set up on this iPhone, for the account picker. Identifiers and dates only.
+    /// Every account set up on this iPhone, for the account picker: identifiers, dates, and the saved email.
     func rememberedAccounts() throws -> [RememberedAccountSummary] {
         finishErasures()
         guard FileManager.default.fileExists(atPath: registryURL.path) else { return [] }
         return try openRegistry(at: registryURL).read { db in
-            try Row.fetchAll(db, sql: "SELECT workspace_id, workos_user_id, created_at_ms FROM local_accounts WHERE setup_state = 'ready' ORDER BY last_used_at_ms DESC").compactMap { row in
+            try Row.fetchAll(db, sql: "SELECT workspace_id, workos_user_id, created_at_ms, email FROM local_accounts WHERE setup_state = 'ready' ORDER BY last_used_at_ms DESC").compactMap { row in
                 guard let workspaceID = row["workspace_id"] as String?, ULID.isCanonical(workspaceID), let accountID = row["workos_user_id"] as String?, let created = row["created_at_ms"] as Int64? else { return nil }
-                return RememberedAccountSummary(accountID: accountID, workspaceID: workspaceID, createdAtMilliseconds: created)
+                return RememberedAccountSummary(accountID: accountID, workspaceID: workspaceID, createdAtMilliseconds: created, email: row["email"])
             }
         }
+    }
+
+    func savedEmail(accountID: String) -> String? {
+        guard FileManager.default.fileExists(atPath: registryURL.path),
+              let registry = try? openRegistry(at: registryURL) else { return nil }
+        return (try? registry.read { try AccountRow.load($0, accountID: accountID) })??.email
     }
 
     /// Removes one account from this iPhone: its workspace folder (shell database, backup, module data), PIN verifier,
@@ -328,9 +367,9 @@ actor LocalAccountSetupService: LocalSetupServicing {
         // An interrupted setup (PIN saved, row still pending) is finished here exactly as prepare() would, so an offline
         // relaunch still reaches the gate. A ready row whose verifier is missing is still returned; unlock() reports it.
         if let ready = try readyAccountWithSavedPIN(account, registry: registry) {
-            return RememberedAccount(accountID: ready.accountID, workspaceID: ready.workspaceID)
+            return RememberedAccount(accountID: ready.accountID, workspaceID: ready.workspaceID, email: ready.email)
         }
-        return account.state == .ready ? RememberedAccount(accountID: account.accountID, workspaceID: account.workspaceID) : nil
+        return account.state == .ready ? RememberedAccount(accountID: account.accountID, workspaceID: account.workspaceID, email: account.email) : nil
     }
 
     /// Shared by prepare() and rememberedAccount(): for an account with a saved PIN, check the ID, the PIN, and that the
@@ -347,7 +386,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
                 try db.execute(sql: "UPDATE local_accounts SET setup_state = 'ready' WHERE workspace_id = ? AND setup_state = 'pending_pin'", arguments: [account.workspaceID])
             }
         }
-        return AccountRow(workspaceID: account.workspaceID, accountID: account.accountID, state: .ready, createdAtMilliseconds: account.createdAtMilliseconds)
+        return AccountRow(workspaceID: account.workspaceID, accountID: account.accountID, state: .ready, createdAtMilliseconds: account.createdAtMilliseconds, email: account.email)
     }
 
     func unlock(accountID: String, workspaceID: String, pin: String) throws -> PINUnlockResult {
@@ -431,6 +470,9 @@ actor LocalAccountSetupService: LocalSetupServicing {
         try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: accountsURL.path)
     }
 
+    /// The global registry, `global.sqlite`. It and every file beside it get `.complete` Data Protection here (and the
+    /// root folder in `prepareRoot`), so the saved emails are unreadable while the iPhone is locked; the root is also
+    /// excluded from backup. Covered by `entireStoreIsExcludedFromBackupAndProtected`.
     private func openRegistry(at url: URL) throws -> DatabaseQueue {
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
@@ -462,6 +504,10 @@ actor LocalAccountSetupService: LocalSetupServicing {
         migrator.registerMigration("registry-v3-pin-retry-boot-clock") { db in
             try db.execute(sql: "ALTER TABLE pin_retry_state ADD COLUMN locked_boot_id TEXT")
             try db.execute(sql: "ALTER TABLE pin_retry_state ADD COLUMN locked_at_uptime_ms INTEGER")
+        }
+        migrator.registerMigration("registry-v4-account-email") { db in
+            // ISA-38: the picker's label. Rows from before stay NULL until the account's next successful bootstrap.
+            try db.execute(sql: "ALTER TABLE local_accounts ADD COLUMN email TEXT")
         }
         try migrator.migrate(queue)
         try protectExistingFiles(in: rootURL)
@@ -716,9 +762,10 @@ private nonisolated struct AccountRow {
     let accountID: String
     let state: AccountSetupState
     let createdAtMilliseconds: Int64
+    var email: String? = nil
 
     static func load(_ db: Database, accountID: String) throws -> AccountRow? {
-        guard let row = try Row.fetchOne(db, sql: "SELECT workspace_id, workos_user_id, setup_state, created_at_ms FROM local_accounts WHERE workos_user_id = ?", arguments: [accountID]) else { return nil }
+        guard let row = try Row.fetchOne(db, sql: "SELECT workspace_id, workos_user_id, setup_state, created_at_ms, email FROM local_accounts WHERE workos_user_id = ?", arguments: [accountID]) else { return nil }
         let workspaceID: String? = row["workspace_id"]
         let storedAccountID: String? = row["workos_user_id"]
         let rawState: String? = row["setup_state"]
@@ -728,7 +775,7 @@ private nonisolated struct AccountRow {
               storedAccountID == accountID else {
             throw LocalSetupError.damagedWorkspace
         }
-        return AccountRow(workspaceID: workspaceID, accountID: storedAccountID, state: state, createdAtMilliseconds: createdAt)
+        return AccountRow(workspaceID: workspaceID, accountID: storedAccountID, state: state, createdAtMilliseconds: createdAt, email: row["email"])
     }
 }
 

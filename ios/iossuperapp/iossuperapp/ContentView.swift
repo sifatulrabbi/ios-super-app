@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var coordinator: RootCoordinator
     @State private var host: ModuleHost
     @State private var diagnostics: DiagnosticsService
+    @State private var navigations = ShellNavigationStore()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -32,27 +33,21 @@ struct ContentView: View {
             installations: KeychainInstallationStore(),
             bootstrap: HTTPBootstrapClient(),
             setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),
-            modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log)
+            modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log),
+            presentations: UIKitPresentationDismissal()
         ))
     }
 
     var body: some View {
         Group {
             if case let .home(workspaceID) = coordinator.state {
-                ShellView(host: host, workspaceID: workspaceID)
+                // Only Home draws the shell; its navigation survives a lock in `navigations`, and the coordinator closes
+                // whatever it presented as the gate appears.
+                ShellView(host: host, workspaceID: workspaceID, navigation: navigations.navigation(for: coordinator.runningWorkspace))
                     .environment(diagnostics)
                     .environment(coordinator)
             } else {
                 gate
-            }
-        }
-        .overlay {
-            if PrivacyCover.isShown(phase: scenePhase, state: coordinator.state) {
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary)
-                }
-                .accessibilityIdentifier("privacyCover")
             }
         }
         .preferredColorScheme(.dark)
@@ -83,16 +78,6 @@ struct ContentView: View {
             default:
                 break
             }
-        }
-    }
-
-    /// Hides the workspace whenever the app isn't in front: the app-switcher snapshot is taken then, and on the way back
-    /// the `.inactive` frames come before the auto-lock decision at `.active`.
-    enum PrivacyCover {
-        static func isShown(phase: ScenePhase, state: RootCoordinator.State) -> Bool {
-            guard phase != .active else { return false }
-            if case .home = state { return true }
-            return false
         }
     }
 

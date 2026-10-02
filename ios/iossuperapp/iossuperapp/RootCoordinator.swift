@@ -6,9 +6,12 @@ struct AuthTokens: Codable, Equatable {
     let refreshToken: String
 }
 
-struct BootstrapIdentity: Equatable {
+nonisolated struct BootstrapIdentity: Equatable, Sendable {
     let accountID: String
     let deviceID: String
+    /// The WorkOS user's email as the server read it for the verified user; nil when the server had none. A display
+    /// label only: never an identifier, never logged.
+    var email: String? = nil
 }
 
 @MainActor protocol AuthProvider {
@@ -38,17 +41,22 @@ struct BootstrapIdentity: Equatable {
 /// It begins startup and returns without waiting for modules, so Home never waits on one.
 @MainActor protocol ModuleStartHook {
     func startModules(accountID: String, workspaceID: String) async
-    /// Stops every module of the open workspace, before the PIN gate shows again.
+    /// Stops every module of the open workspace when the shell leaves it: signing out, a failed unlock, Try again, or
+    /// another sign-in. An auto-lock never calls it: the modules keep running behind the PIN gate.
     func stopModules() async
-    /// The account signed out (its modules already stopped): its iOS alerts go, and when its data was erased, its
-    /// diagnostic log entries too.
+    /// The shell left the account's workspace (its modules already stopped): its iOS alerts go, and when its data was
+    /// erased, its diagnostic log entries too.
     func accountSignedOut(workspaceID: String, erased: Bool) async
+    /// The account is about to be erased (its session gone, its modules stopped, its folder still there): every module
+    /// removes what it keeps outside that folder. Best effort; it never fails the erase, and logs what didn't finish.
+    func cleanUpExternalData(accountID: String, workspaceID: String) async
 }
 
 @MainActor struct NoModuleStartHook: ModuleStartHook {
     func startModules(accountID: String, workspaceID: String) async {}
     func stopModules() async {}
     func accountSignedOut(workspaceID: String, erased: Bool) async {}
+    func cleanUpExternalData(accountID: String, workspaceID: String) async {}
 }
 
 @MainActor @Observable final class RootCoordinator {
@@ -77,7 +85,11 @@ struct BootstrapIdentity: Equatable {
         case serverRejected
     }
 
-    private(set) var state: State = .signedOut
+    /// Every change goes through `leaveRunningWorkspaceIfNeeded`, so no route out of the workspace (sign-out, a failed
+    /// unlock, Try again, a sign-in) can leave its modules running under another screen or account.
+    private(set) var state: State = .signedOut {
+        didSet { leaveRunningWorkspaceIfNeeded() }
+    }
 
     /// What went wrong when the state is `.localSetupError`, for the recovery screen.
     struct SetupFailure: Equatable {
@@ -99,9 +111,12 @@ struct BootstrapIdentity: Equatable {
     private let bootstrap: BootstrapClient
     private let setup: any LocalSetupServicing
     private let modules: any ModuleStartHook
+    private let presentations: any PresentationDismissing
     private var refreshTask: Task<AuthTokens, Error>?
     private var operationGeneration = 0
     private var activeAccountID: String?
+    /// The open account's email, for Settings' label only. Set and cleared with `activeAccountID`.
+    private var activeAccountEmail: String?
     private var firstPIN: String?
     /// The open account's auto-lock choice, read when its workspace opens.
     private(set) var autoLock = AutoLock.defaultValue
@@ -109,8 +124,9 @@ struct BootstrapIdentity: Equatable {
     private var backgroundedAt: Date?
     private let now: () -> Date
 
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, now: @escaping () -> Date = Date.init) {
+    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, now: @escaping () -> Date = Date.init) {
         self.now = now
+        self.presentations = presentations ?? NoPresentationDismissal()
         self.auth = auth
         self.sessions = sessions
         self.installations = installations
@@ -120,6 +136,8 @@ struct BootstrapIdentity: Equatable {
     }
 
     func signIn() async {
+        // Not mid-erase: WorkOS may sign in as the account being erased, and that isn't known until afterwards.
+        guard erasingAccountID == nil else { return }
         // A plain sign-in expects no particular account, so no earlier notice carries over.
         accountMismatchNotice = nil
         await performSignIn(expecting: nil)
@@ -130,7 +148,10 @@ struct BootstrapIdentity: Equatable {
         // Bound to this sign-in, so one that was cancelled, failed, or superseded never judges a later one.
         expectedAccount = expected.map { (operation, $0) }
         firstPIN = nil
+        // Leaves any running workspace (see `state`); its stop finishes before another account can open.
         state = .authenticating
+        await leaving?.value
+        guard operation == operationGeneration else { return }
         do {
             let tokens = try await auth.signIn()
             guard operation == operationGeneration else { return }
@@ -160,9 +181,12 @@ struct BootstrapIdentity: Equatable {
     }
 
     /// The app is back. Decided at once, with no waiting: if it was away at least the account's auto-lock time, the PIN
-    /// gate replaces whatever was showing in this same update, so no screen is visible or usable past the limit and a
-    /// notification tap that woke the app waits for the PIN. Then every module stops; an unlock meanwhile queues its start
-    /// behind that stop in the host. An unfinished unlock or workspace start is cancelled the same way.
+    /// gate replaces whatever was showing in this same update, so no screen is usable past the limit and a notification
+    /// tap that woke the app waits for the PIN. The app-switcher snapshot and the return animation can still show the
+    /// last screen until this runs; V1 has no custom privacy cover (V1 spec). A lock only hides the workspace: its
+    /// modules keep running (V1 spec), and the next unlock goes back to Home on them. An unfinished unlock or workspace
+    /// start is cancelled; if it had already asked the modules to start, they keep starting, and the next unlock finds
+    /// them as if from Home; otherwise the next unlock opens and starts the workspace in full.
     func willEnterForeground() {
         let since = backgroundedAt
         backgroundedAt = nil
@@ -174,11 +198,51 @@ struct BootstrapIdentity: Equatable {
         }
         _ = nextOperation()
         state = .locked(workspaceID: workspaceID, feedback: nil)
-        stopping = Task { await modules.stopModules() }
+        // Taking the shell off screen doesn't close what it presented; an alert stayed over the gate, still tappable.
+        presentations.dismissAll()
     }
 
-    /// The stop that follows an auto-lock, so tests can wait for it.
-    private(set) var stopping: Task<Void, Never>?
+    /// One start of a workspace's modules in this process. `start` tells two runs of the same workspace apart (signed
+    /// out, then in again), so state kept for a run, like the shell's navigation, never outlives it.
+    struct RunningWorkspace: Equatable {
+        let accountID: String
+        let workspaceID: String
+        let start: Int
+    }
+
+    /// The workspace whose modules this process asked to start, set just before asking. A lock leaves them running, so
+    /// an unlock finding this set (for the same account) returns straight to Home. Any state outside that workspace's
+    /// gate, unlock, start, and Home stops them and clears it.
+    private(set) var runningWorkspace: RunningWorkspace?
+    private var workspaceStarts = 0
+    /// The stop (and alert removal) of the workspace last left. Everything that starts, erases, or signs in awaits it.
+    private var leaving: Task<Void, Never>?
+
+    /// Waits for the last leave's stop to finish, for tests whose next step doesn't await it itself.
+    func waitUntilLeft() async { await leaving?.value }
+
+    private func leaveRunningWorkspaceIfNeeded() {
+        guard let running = runningWorkspace else { return }
+        switch state {
+        case let .home(id), let .locked(id, _), let .unlocking(id), let .startingWorkspace(id):
+            if id == running.workspaceID { return }
+        default:
+            break
+        }
+        leaveRunningWorkspace()
+    }
+
+    private func leaveRunningWorkspace() {
+        guard let running = runningWorkspace else { return }
+        runningWorkspace = nil
+        let previous = leaving
+        // Modules first, then the account's iOS alerts, as signing out keeping data does.
+        leaving = Task { [modules] in
+            await previous?.value
+            await modules.stopModules()
+            await modules.accountSignedOut(workspaceID: running.workspaceID, erased: false)
+        }
+    }
 
     /// True from going to the background until the return has been decided. Home holds notification routes meanwhile,
     /// so a tap that wakes the app can't be taken before a lock replaces Home (ISA-30 delta review).
@@ -231,29 +295,35 @@ struct BootstrapIdentity: Equatable {
     /// The accounts set up on this iPhone, for the signed-out screen's picker.
     private(set) var rememberedAccounts: [RememberedAccountSummary] = []
 
-    /// How Settings names the signed-in account: the same non-identifying label as the picker.
-    var signedInLabel: String { activeAccountID.map { "Account ending \($0.suffix(4))" } ?? "this account" }
+    /// How Settings names the signed-in account: the same label as the picker.
+    var signedInLabel: String { activeAccountID.map { AccountDisplay.label(accountID: $0, email: activeAccountEmail) } ?? "this account" }
 
     func loadRememberedAccounts() async {
         rememberedAccounts = (try? await setup.rememberedAccounts()) ?? []
     }
 
-    /// Signs out of the open (or locked) account. Its modules stop first and its iOS alerts go; then, when `eraseData`,
+    /// Signs out of the open (or locked) account. Its modules stop first (they run behind the gate too, so this covers a
+    /// sign-out from a lock screen) and its iOS alerts go; then, when `eraseData`,
     /// only that account's local data is removed; then the session is forgotten. Keeping the data keeps the workspace,
     /// PIN, and lockout, so signing in again as the same user asks for the existing PIN.
     func signOut(eraseData: Bool) async {
         let workspaceID: String
         switch state {
-        case let .home(id), let .locked(id, _): workspaceID = id
+        case let .home(id): workspaceID = id
+        // The gate offers only keep-data sign-out. Erasing needs Home, so an erase confirmed in an alert that outlived
+        // a lock does nothing.
+        case let .locked(id, _) where !eraseData: workspaceID = id
         default: return
         }
         guard let accountID = activeAccountID else { return }
         _ = nextOperation()
+        let wasRunning = runningWorkspace != nil
+        // Leaving the workspace stops its modules, then removes its alerts.
         state = .signingOut
-        await stopping?.value
-        await modules.stopModules()
-        // Alerts go first: harmless if the app dies here, and none is left for a signed-out account.
-        await modules.accountSignedOut(workspaceID: workspaceID, erased: false)
+        await leaving?.value
+        // Alerts go first: harmless if the app dies here, and none is left for a signed-out account. From a cold-launch
+        // gate nothing ran, but alerts from an earlier process may still be waiting.
+        if !wasRunning { await modules.accountSignedOut(workspaceID: workspaceID, erased: false) }
         // The session goes before any data does: a crash mid-erase must leave the user signed out, never signed in on a
         // session they asked to end with the account half gone. A session that can't be cleared stops the erase for the
         // same reason. A crash right here keeps the data and the account in the picker.
@@ -264,9 +334,14 @@ struct BootstrapIdentity: Equatable {
             return
         }
         activeAccountID = nil
+        activeAccountEmail = nil
         expectedAccount = nil
         accountMismatchNotice = nil
         if eraseData {
+            // Modules' external data goes before the folder (ISA-33): a crash before the folder's rename leaves the account
+            // in the picker, and erasing it again runs the cleanups again. After the rename, the next launch finishes the
+            // erase without knowing the modules, so anything left outside the folder would stay forever.
+            await modules.cleanUpExternalData(accountID: accountID, workspaceID: workspaceID)
             do {
                 try await setup.eraseAccount(accountID: accountID, workspaceID: workspaceID)
             } catch {
@@ -285,13 +360,25 @@ struct BootstrapIdentity: Equatable {
         state = .signedOut
     }
 
+    /// The account the picker's X is erasing, while it runs. The modules' cleanups can take a while with the screen still
+    /// signed out, so meanwhile a second erase and every sign-in are ignored, and the picker disables those buttons.
+    /// The erase waits at most the host's startup limit for the cleanups, so this is short.
+    private(set) var erasingAccountID: String?
+
     /// The picker's X: removes one remembered account's local data, after the user confirmed it by name. Only while
     /// signed out, so no workspace is open.
     func eraseRememberedAccount(_ account: RememberedAccountSummary) async throws {
+        guard case .signedOut = state, erasingAccountID == nil else { return }
+        erasingAccountID = account.accountID
+        defer { erasingAccountID = nil }
+        // Signed out means the funnel already left any running workspace; its stop must finish before files go.
+        await leaving?.value
         guard case .signedOut = state else { return }
         // A session left bound to this account (sign-in finished, setup didn't) goes first, as in signOut, and one that
         // can't be cleared stops the erase.
         if (try? await sessions.loadAccountID()) == account.accountID { try await sessions.clear() }
+        // Before the folder goes, as in signOut.
+        await modules.cleanUpExternalData(accountID: account.accountID, workspaceID: account.workspaceID)
         try await setup.eraseAccount(accountID: account.accountID, workspaceID: account.workspaceID)
         await modules.accountSignedOut(workspaceID: account.workspaceID, erased: true)
         await loadRememberedAccounts()
@@ -304,6 +391,8 @@ struct BootstrapIdentity: Equatable {
 
     /// Signs in from a picker row. WorkOS decides who signs in; this only notices when it isn't the account tapped.
     func signIn(expecting account: RememberedAccountSummary) async {
+        // Any row, as in signIn(): WorkOS decides who signs in, so it could be the account being erased.
+        guard erasingAccountID == nil else { return }
         accountMismatchNotice = nil
         await performSignIn(expecting: account.accountID)
     }
@@ -318,6 +407,7 @@ struct BootstrapIdentity: Equatable {
                let remembered = try await setup.rememberedAccount(accountID: accountID) {
                 guard operation == operationGeneration else { return }
                 activeAccountID = remembered.accountID
+                activeAccountEmail = remembered.email
                 await showGate(accountID: remembered.accountID, workspaceID: remembered.workspaceID, operation: operation)
                 return
             }
@@ -420,14 +510,24 @@ struct BootstrapIdentity: Equatable {
         await startWorkspace(accountID: accountID, workspaceID: workspaceID, operation: operation)
     }
 
-    /// The only path to Home: open the shell database, then run the module-start hook.
+    /// The only path to Home: open the shell database, then run the module-start hook. After an auto-lock the workspace
+    /// is still running, so Home comes straight back: the shell database is never reopened (or migrated) under running
+    /// modules, and they aren't started twice.
     private func startWorkspace(accountID: String, workspaceID: String, operation: Int) async {
+        if let running = runningWorkspace {
+            // Every route here comes from this workspace's gate or PIN creation, and any other state on the way left
+            // other workspaces (see `state`), so a running one is this one. Were it ever another, starting this one
+            // on top of it is worse than not starting.
+            guard running.accountID == accountID, running.workspaceID == workspaceID else { return }
+            accountMismatchNotice = nil
+            state = .home(workspaceID: workspaceID)
+            return
+        }
         state = .startingWorkspace(workspaceID: workspaceID)
-        // An auto-lock's stop finishes before the workspace opens again, whatever the host's own ordering.
-        await stopping?.value
+        await leaving?.value
         guard operation == operationGeneration else { return }
         do {
-            try await setup.openWorkspace(accountID: accountID, workspaceID: workspaceID)
+            try await openWorkspace(accountID: accountID, workspaceID: workspaceID).value
         } catch {
             guard operation == operationGeneration else { return }
             let setupError = error as? LocalSetupError
@@ -445,11 +545,32 @@ struct BootstrapIdentity: Equatable {
         let chosen = (try? await setup.autoLock(accountID: accountID, workspaceID: workspaceID)) ?? .defaultValue
         guard operation == operationGeneration else { return }
         autoLock = chosen
+        // Before the await: a lock during the start cancels this operation but not the start itself.
+        workspaceStarts += 1
+        runningWorkspace = RunningWorkspace(accountID: accountID, workspaceID: workspaceID, start: workspaceStarts)
         await modules.startModules(accountID: accountID, workspaceID: workspaceID)
         if operation == operationGeneration {
             accountMismatchNotice = nil
             state = .home(workspaceID: workspaceID)
         }
+    }
+
+    /// The open in flight, if any. A lock cancels the start that asked for it but not the open itself, so the next unlock
+    /// joins it instead of opening (and maybe migrating) the same database a second time at once.
+    private var opening: (accountID: String, workspaceID: String, task: Task<Void, Error>)?
+
+    private func openWorkspace(accountID: String, workspaceID: String) -> Task<Void, Error> {
+        if let opening, opening.accountID == accountID, opening.workspaceID == workspaceID { return opening.task }
+        let task = Task { [setup, weak self] in
+            defer { self?.finishOpening(workspaceID: workspaceID) }
+            try await setup.openWorkspace(accountID: accountID, workspaceID: workspaceID)
+        }
+        opening = (accountID, workspaceID, task)
+        return task
+    }
+
+    private func finishOpening(workspaceID: String) {
+        if opening?.workspaceID == workspaceID { opening = nil }
     }
 
     /// Shows the PIN gate, already closed if a persisted lockout is still running.
@@ -496,10 +617,17 @@ struct BootstrapIdentity: Equatable {
         guard operation == operationGeneration else { return }
         try await sessions.saveAccountID(identity.accountID)
         activeAccountID = identity.accountID
-        await prepareLocalAccount(identity.accountID, operation: operation)
+        activeAccountEmail = identity.email
+        await prepareLocalAccount(identity.accountID, email: identity.email, operation: operation)
+        // No email this time (the server's lookup failed): Settings uses the one saved earlier, as the picker does.
+        if identity.email == nil, operation == operationGeneration, activeAccountID == identity.accountID {
+            let saved = await setup.savedEmail(accountID: identity.accountID)
+            if operation == operationGeneration, activeAccountID == identity.accountID { activeAccountEmail = saved }
+        }
     }
 
-    private func prepareLocalAccount(_ accountID: String, operation: Int) async {
+    /// `email` is what this bootstrap's server answer carried; nil (no bootstrap, or none sent) keeps the saved one.
+    private func prepareLocalAccount(_ accountID: String, email: String? = nil, operation: Int) async {
         if let expected = expectedAccount {
             expectedAccount = nil
             if expected.operation == operation, expected.accountID != accountID {
@@ -507,7 +635,7 @@ struct BootstrapIdentity: Equatable {
             }
         }
         do {
-            let result = try await setup.prepare(accountID: accountID)
+            let result = try await setup.prepare(accountID: accountID, email: email)
             guard operation == operationGeneration else { return }
             switch result {
             case .needsPIN(let workspaceID):
