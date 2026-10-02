@@ -34,3 +34,22 @@ Run migration explicitly before starting the API; startup never changes the sche
 `POST /v1/auth/refresh` accepts JSON `{"refresh_token":"..."}` over HTTPS. The API exchanges it with WorkOS using the server-only API key and returns rotated `access_token` and `refresh_token` in the same success envelope. Invalid refresh credentials return 401; upstream failure returns 503. The client must replace its Keychain pair on every successful rotation. Never log or persist the raw token on the server, and do not cache a successful refresh response.
 
 The backend accepts only a WorkOS-signed user session token with the discovered issuer and configured client ID, valid timestamps, and a session ID. The WorkOS session-token example does not include `aud`, so this slice does not require it. JWKS keys are cached for five minutes, so a newly rotated signing key can be rejected until refresh. A real staging sign-in and iPhone demonstration are part of ISA-14 verification.
+
+## Forgot PIN (ISA-39)
+
+Two routes let a signed-in user prove they still control the account email before the iOS app replaces its local PIN. Both require `Authorization: Bearer <access token>` and an `installation_id` already bound to that account by `/v1/device/bootstrap`; otherwise they return 401 `unauthorized` or 403 `installation_not_bound`. Responses use the common envelope and `Cache-Control: no-store`.
+
+- `POST /v1/pin-recovery/start` with `{"installation_id":"..."}` reads the account email from WorkOS for the verified user (never from the client) and requires WorkOS to report `email_verified: true`, sends a six-digit code, and returns `{"challenge_id":"<ULID>","expires_at":"<RFC3339>"}`. A new code voids older unused codes for the same account and installation. Errors: 429 `recovery_rate_limited` with `Retry-After` (at most three starts per account per rolling hour and six per rolling 24 hours; `Retry-After` waits for the later limit), 503 `recovery_email_unavailable` (lookup failed or the email is unverified; nothing is created or counted), 503 `recovery_delivery_failed` (the code is voided but still counts toward the limit, because the provider may have delivered it).
+- `POST /v1/pin-recovery/verify` with `{"installation_id":"...","challenge_id":"...","code":"042917"}` returns `{"verified":true}` once. A code is valid for ten minutes and five attempts, counting the right one. Errors: 422 `recovery_invalid_code`, 410 `recovery_attempts_exhausted` (also returned for the fifth wrong code), 410 `recovery_expired`, 404 `recovery_no_challenge` (unknown, already used, replaced, or another account's code). A malformed body is 400 `invalid_request` and does not spend an attempt. Success is the whole result: there is no second reset token.
+
+The server stores only `HMAC-SHA256(RECOVERY_CODE_KEY, challenge_id ":" code)`, never the code. Each verify spends its attempt in one `UPDATE ... RETURNING` before the code is compared in constant time, and consumption is a conditional `UPDATE`, so concurrent requests cannot exceed five attempts or use a code twice. Logs record only the request ID, route, and outcome (plus the error's Go type for a 500), never the code, email, verifier, key, or error message. Each start also deletes up to 100 challenges older than seven days; the retention is longer than the 24-hour window the limits count.
+
+The bootstrap `email` stays a display label and is returned even when WorkOS has not verified it: it grants nothing and appears only on the user's own device. Recovery is the only path that sends to the address, so only recovery requires verification.
+
+| Variable | Meaning |
+| --- | --- |
+| `APP_ENV` | `production` (default) or `development`. |
+| `RECOVERY_EMAIL_SENDER` | Empty leaves both routes off (503 `recovery_unavailable`). `log` prints codes to stderr and is refused at startup unless `APP_ENV=development`. |
+| `RECOVERY_CODE_KEY` | Base64 of at least 32 random bytes, e.g. `openssl rand -base64 32`. Required whenever recovery is on outside development; in development a missing key becomes a per-process key, so codes do not survive a restart. |
+
+A real email provider is pending Sifatul's choice, so recovery is off in production until one is added behind the `recovery.EmailSender` interface. For local testing set `APP_ENV=development` and `RECOVERY_EMAIL_SENDER=log`, then read the code from the API's stderr.
