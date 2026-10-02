@@ -1,4 +1,5 @@
 import Foundation
+import ModuleHost
 import Observation
 
 // MARK: The port
