@@ -1,0 +1,149 @@
+import Foundation
+import Observation
+import SwiftUI
+import ModuleKit
+
+/// The smallest correct module, to copy when starting a new one. Read `AUTHORING.md` first. It is not registered in the
+/// app; a copy is registered by adding one `ModuleEntry` to `AppModules.entries`.
+///
+/// To copy it: rename the target, the types, and the test target; pick a new, permanent `ModuleID`; keep the tests passing.
+public final class TemplateModule: ShellModule {
+    public static let descriptor = ModuleDescriptor(
+        // Permanent: it names the module's storage folder and its rows in the shell database. Never change or reuse it.
+        id: ModuleID("dev.template"),
+        displayName: "Template",
+        systemImage: "square.dashed",
+        releaseVersion: "1.0.0",
+        // Bump only when the files under the storage root change shape, and add the step to `storageMigration`.
+        storageSchemaVersion: 1,
+        enabledByDefault: false
+    )
+
+    /// How older private data reaches `descriptor.storageSchemaVersion`. At version 1 there is nothing older, so the host
+    /// never calls `migrate` yet. It throws for every version, so a version bump without a real step fails the start
+    /// (`storage_migration_failed`, old data untouched) instead of passing the data through unchanged. Each step writes
+    /// the next version's format from frozen copies of both formats, never from today's `TemplateData`, which keeps changing.
+    public static let storageMigration = ModuleStorageMigration(
+        oldestSupportedVersion: 1,
+        migrate: { version, _ in throw TemplateError.noMigrationStep(from: version) },
+        // Must really open the data, so a step that wrote something unusable fails here, before the switch.
+        validate: { directory in _ = try TemplateStore(directory: directory).load() }
+    )
+
+    private let context: ModuleContext
+    private let store: TemplateStore
+
+    /// Builds nothing heavy and touches no files: the host builds one instance per start attempt.
+    public init(context: ModuleContext) {
+        self.context = context
+        store = TemplateStore(directory: context.storage.rootURL)
+    }
+
+    /// Proves the module can use what it needs before it reports ready: its data opens and its settings read.
+    public func start() async throws {
+        _ = try store.load()
+        _ = try await context.settings.value(TemplateSettings.self)
+        context.logger.info("Template started")
+    }
+
+    /// Called once per instance, possibly after a start that threw, timed out, or was cancelled partway.
+    public func stop() async {
+        context.logger.info("Template stopped")
+    }
+
+    @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
+        AnyView(TemplateView(model: TemplateViewModel(context: context)))
+    }
+}
+
+/// The module's typed, shell-owned settings. The format version lives here and nowhere else.
+///
+/// To change `Value`'s encoded shape: bump `schemaVersion` by one and implement `migrate(from:payload:)` for the step from
+/// the previous version. It must be pure and deterministic, because it may run more than once for the same saved row.
+/// Each step decodes a frozen copy of the old shape and encodes a frozen copy of the next version's shape, not the current
+/// `Value`: once a later version exists, the current `Value` is no longer what this step must produce.
+public enum TemplateSettings: ModuleSettingsDefinition {
+    public struct Value: Codable, Sendable, Equatable {
+        public var greeting: String
+        public init(greeting: String) { self.greeting = greeting }
+    }
+    public static let defaultValue = Value(greeting: "Hello")
+    public static let schemaVersion = 1
+}
+
+enum TemplateError: Error, Equatable {
+    case unreadableData
+    case noMigrationStep(from: Int)
+}
+
+/// The module's private data: one JSON file under its storage root. Pick any format; the shell never reads it.
+struct TemplateData: Codable, Equatable {
+    var visits: Int
+}
+
+struct TemplateStore: Sendable {
+    static let fileName = "template.json"
+    let directory: URL
+
+    private var file: URL { directory.appendingPathComponent(Self.fileName) }
+
+    /// Empty data when nothing was saved yet. Unreadable data throws and is left as it is, for a later fix to recover.
+    func load() throws -> TemplateData {
+        guard FileManager.default.fileExists(atPath: file.path) else { return TemplateData(visits: 0) }
+        guard let data = try? JSONDecoder().decode(TemplateData.self, from: Data(contentsOf: file)) else { throw TemplateError.unreadableData }
+        return data
+    }
+
+    /// Atomic, with the same `.complete` protection the shell gives the module's folder.
+    func save(_ data: TemplateData) throws {
+        try JSONEncoder().encode(data).write(to: file, options: [.atomic, .completeFileProtection])
+    }
+
+    /// Counts one visit and returns the saved data. `@concurrent`, so the file work never runs on the main actor even
+    /// when the screen calls it.
+    @concurrent func recordVisit() async throws -> TemplateData {
+        var data = try load()
+        data.visits += 1
+        try save(data)
+        return data
+    }
+}
+
+@MainActor @Observable final class TemplateViewModel {
+    private let context: ModuleContext
+    private let store: TemplateStore
+    private(set) var greeting = TemplateSettings.defaultValue.greeting
+    private(set) var visits = 0
+    private(set) var problem: String?
+
+    init(context: ModuleContext) {
+        self.context = context
+        store = TemplateStore(directory: context.storage.rootURL)
+    }
+
+    func load() async {
+        do {
+            greeting = try await context.settings.value(TemplateSettings.self).greeting
+            // The file work runs off the main actor; only the result is assigned here.
+            visits = try await store.recordVisit().visits
+            problem = nil
+        } catch {
+            // Never show the error itself: it may hold module data.
+            problem = "Could not load this module's data."
+        }
+    }
+}
+
+struct TemplateView: View {
+    @State var model: TemplateViewModel
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(model.greeting).font(.title.bold())
+            Text("Opened \(model.visits) times").foregroundStyle(.secondary)
+            if let problem = model.problem { Text(problem).foregroundStyle(.red) }
+        }
+        .padding(28)
+        .task { await model.load() }
+    }
+}
