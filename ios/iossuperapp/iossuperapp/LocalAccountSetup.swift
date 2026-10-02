@@ -354,7 +354,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         if exists {
             try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: databaseURL.path)
         }
-        let queue = try DatabaseQueue(path: databaseURL.path)
+        // GRDB reads the file as it opens it, so a corrupt one fails here already.
+        let queue = try Self.mappingCorruption { try DatabaseQueue(path: databaseURL.path) }
         let migrator = Self.workspaceMigrator(for: account, extra: extraWorkspaceMigrations)
         var backup = ShellDatabaseBackup(databaseURL: databaseURL)
         configureBackup(&backup)
@@ -362,10 +363,10 @@ actor LocalAccountSetupService: LocalSetupServicing {
         if !allowCreation {
             // Outside first setup the database must already be this account's workspace before anything writes to it.
             // Migrating a foreign or emptied file would make it look like a fresh workspace, or change a file about to be reported as damaged.
-            guard try queue.read({ try migrator.appliedIdentifiers($0) }).contains("workspace-v1"),
-                  try Self.hasMetadata(of: account, in: queue) else {
-                throw LocalSetupError.damagedWorkspace
+            let isWorkspace = try Self.mappingCorruption {
+                try queue.read({ try migrator.appliedIdentifiers($0) }).contains("workspace-v1") && Self.hasMetadata(of: account, in: queue)
             }
+            guard isWorkspace else { throw LocalSetupError.damagedWorkspace }
             // A newer build migrated this database. This build ignores what it doesn't know, so it must not run on it or touch the backup.
             guard !(try queue.read { try migrator.hasBeenSuperseded($0) }) else { throw LocalSetupError.shellNewerThanApp }
             let marker = backup.readMarker()
@@ -397,6 +398,16 @@ actor LocalAccountSetupService: LocalSetupServicing {
         // The backup is kept until the next release's migration replaces it: one small extra copy, never deleted automatically.
         if migrating { try? backup.writeMarker(.migrated) }
         try protectExistingFiles(in: directory)
+    }
+
+    /// A file SQLite reports as corrupt or not a database is the one case where the last-good copy is the fix, so it gets
+    /// its own error; anything else stays as it was (ISA-29 delta review).
+    private static func mappingCorruption<T>(_ work: () throws -> T) throws -> T {
+        do {
+            return try work()
+        } catch let error as DatabaseError where error.resultCode == .SQLITE_CORRUPT || error.resultCode == .SQLITE_NOTADB {
+            throw LocalSetupError.shellDatabaseCorrupt
+        }
     }
 
     private static func hasMetadata(of account: AccountRow, in queue: DatabaseQueue) throws -> Bool {

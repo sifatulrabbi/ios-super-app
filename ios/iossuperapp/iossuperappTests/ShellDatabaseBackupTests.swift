@@ -194,6 +194,39 @@ struct ShellDatabaseBackupTests {
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: aside.path)) == ["shell.sqlite", "shell.sqlite-wal"])
     }
 
+    /// From the ISA-29 delta review: a second restore after a move failed partway started a new folder, splitting the
+    /// database from the WAL already moved into the first.
+    @Test func aRestoreAfterOneThatFailedPartwayFinishesIntoTheSameFolder() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try brokenLiveWithGoodBackup(in: folder)
+        struct IOError: Error {}
+        var flaky = ShellDatabaseBackup(databaseURL: url)
+        flaky.moveFile = { from, to in
+            if from.lastPathComponent == "shell.sqlite" { throw IOError() }
+            try FileManager.default.moveItem(at: from, to: to)
+        }
+        #expect(throws: IOError.self) { try flaky.restore(stamp: "A") }
+
+        try ShellDatabaseBackup(databaseURL: url).restore(stamp: "B")
+
+        #expect(try notes(at: url) == ["good"])
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("shell.broken-A").path)) == ["shell.sqlite", "shell.sqlite-wal"])
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("shell.broken-B").path))
+    }
+
+    @Test func aCopyThatFailsItsCheckReportsTheSourceAsCorrupt() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (url, queue) = try database(in: folder)
+        var backup = ShellDatabaseBackup(databaseURL: url)
+        backup.checkCopy = { _ in false }
+
+        #expect(throws: LocalSetupError.shellDatabaseCorrupt) { try backup.take(from: queue) }
+        #expect(!FileManager.default.fileExists(atPath: backup.backupURL.path))
+        #expect(!FileManager.default.fileExists(atPath: backup.temporaryURL.path))
+    }
+
     @Test func anUnreadableRestoreMarkerMovesNothing() throws {
         let folder = try folder()
         defer { try? FileManager.default.removeItem(at: folder) }

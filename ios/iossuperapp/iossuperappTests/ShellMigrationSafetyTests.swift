@@ -285,6 +285,18 @@ struct ShellMigrationSafetyTests {
         try await afterKill.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
     }
 
+    /// From the ISA-29 delta review: a corrupt file on a normal launch came out as a raw SQLite error, so no restore was offered.
+    @Test func aShellDatabaseThatIsNotADatabaseIsReportedCorrupt() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        try Data(repeating: 0x42, count: 8_192).write(to: paths(root).database)
+
+        await #expect(throws: LocalSetupError.shellDatabaseCorrupt) {
+            try await service(root: root).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+    }
+
     @Test func aStrayFileUnderAMovedAsideNameNeverBlocksFinishingARestore() throws {
         let root = newRoot()
         defer { try? FileManager.default.removeItem(at: root) }

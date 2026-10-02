@@ -59,7 +59,7 @@ nonisolated struct ShellDatabaseBackup {
                 let copy = try DatabaseQueue(path: temporaryURL.path)
                 try source.backup(to: copy)
                 // A copy that fails its check means the source itself is damaged, not that space ran out.
-                guard try copy.read({ try String.fetchOne($0, sql: "PRAGMA quick_check") }) == "ok" else { throw LocalSetupError.shellDatabaseCorrupt }
+                guard try checkCopy(copy) else { throw LocalSetupError.shellDatabaseCorrupt }
                 try copy.close()
             }
             try afterCopy()
@@ -86,6 +86,10 @@ nonisolated struct ShellDatabaseBackup {
     var restoreMarkerURL: URL { databaseURL.deletingLastPathComponent().appendingPathComponent("shell.restore.json") }
     /// Copies the backup to `.restoring`. Replaceable in tests, to reach the failed-copy path.
     var copyBackup: (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
+    /// Moves a live file aside. Replaceable in tests, to reach a move that fails partway.
+    var moveFile: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
+    /// Checks the fresh backup copy. Replaceable in tests, to reach the corrupt-source path.
+    var checkCopy: (DatabaseQueue) throws -> Bool = { copy in try copy.read { try String.fetchOne($0, sql: "PRAGMA quick_check") } == "ok" }
     /// Runs once the restore marker is written, before anything live moves. Tests use it to stand in for a kill there.
     var afterRestoreMarker: () throws -> Void = {}
 
@@ -101,10 +105,17 @@ nonisolated struct ShellDatabaseBackup {
     func restore(stamp: String) throws -> URL {
         let files = FileManager.default
         guard files.fileExists(atPath: backupURL.path) else { throw LocalSetupError.noShellBackup }
+        // An earlier attempt that stopped partway is finished first, into its own folder: starting over under a new stamp
+        // could put a database in one folder and the WAL already moved in another (ISA-29 delta review).
+        if let unfinished = try readRestoreMarker() { return try finishRestore(stamp: unfinished.stamp) }
         try? files.removeItem(at: restoringURL)
         do {
             try copyBackup(backupURL, restoringURL)
             try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: restoringURL.path)
+            // On disk before the marker says it may be renamed in, so a power loss can't promote a half-written copy.
+            let handle = try FileHandle(forUpdating: restoringURL)
+            defer { try? handle.close() }
+            try handle.synchronize()
         } catch {
             try? files.removeItem(at: restoringURL)
             throw error
@@ -117,12 +128,17 @@ nonisolated struct ShellDatabaseBackup {
     /// Finishes a restore a kill interrupted after its marker was written. Does nothing when there is no marker. An
     /// unreadable marker leaves every file as it is and reports the workspace damaged, rather than guessing.
     func finishInterruptedRestore() throws {
-        let files = FileManager.default
-        guard files.fileExists(atPath: restoreMarkerURL.path) else { return }
+        guard let marker = try readRestoreMarker() else { return }
+        try finishRestore(stamp: marker.stamp)
+    }
+
+    /// nil when there is no restore marker; throws `damagedWorkspace` when there is one that can't be read.
+    private func readRestoreMarker() throws -> RestoreMarker? {
+        guard FileManager.default.fileExists(atPath: restoreMarkerURL.path) else { return nil }
         guard let data = try? Data(contentsOf: restoreMarkerURL), let marker = try? JSONDecoder().decode(RestoreMarker.self, from: data) else {
             throw LocalSetupError.damagedWorkspace
         }
-        try finishRestore(stamp: marker.stamp)
+        return marker
     }
 
     /// Idempotent: each step checks what is already done, so running it again after a kill picks up where it stopped.
@@ -144,7 +160,7 @@ nonisolated struct ShellDatabaseBackup {
                     target = aside.appendingPathComponent("\(file.lastPathComponent).\(copy)")
                     copy += 1
                 }
-                try files.moveItem(at: file, to: target)
+                try moveFile(file, target)
             }
             try files.moveItem(at: restoringURL, to: databaseURL)
         }
