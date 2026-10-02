@@ -56,7 +56,8 @@ import ModuleKit
         #expect(await host.openNotification(id) == .opened(ModuleID("dev.plain"), destination: nil))
     }
 
-    @Test func aDisabledModuleIsUnavailableButTheEntryIsStillMarkedRead() async throws {
+    /// From the ISA-26 review: the entry used to be marked read even though its module never opened.
+    @Test func aDisabledModuleIsUnavailableAndItsEntryStaysUnread() async throws {
         let workspace = FakeWorkspace(enabled: [])
         let host = try host([RoutingModule.entry(id: "dev.router", accepts: ["items/1"])])
         let id = try await post(workspace, from: "dev.router", destination: "items/1")
@@ -64,7 +65,55 @@ import ModuleKit
 
         #expect(await host.openNotification(id) == .moduleUnavailable(ModuleID("dev.router")))
         #expect(host.openModule == nil)
-        #expect(workspace.inbox.records.first?.isRead == true)
+        #expect(workspace.inbox.records.first?.isRead == false)
+    }
+
+    /// From the ISA-26 review: a lock while the route waited for a starting module must leave nothing behind.
+    @Test func aLockWhileWaitingForTheModuleAbandonsTheRoute() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.slow"])
+        let startHeld = Gate()
+        let host = try host([.scripted(id: "dev.slow", name: "Slow", log: log) { .waitFor(startHeld) }])
+        let id = try await post(workspace, from: "dev.slow", destination: nil)
+        await host.start(in: workspace)
+
+        let routing = Task { await host.openNotification(id) }
+        await eventually { log.made("dev.slow") == 1 }
+        let locking = Task { await host.stopAll() }
+        startHeld.open()
+        await locking.value
+
+        #expect(await routing.value == .abandoned)
+        #expect(host.openModule == nil)
+        #expect(workspace.inbox.records.first?.isRead == false)
+    }
+
+    @Test func aModuleThatNeverFinishesStartingIsUnavailableAfterTheLimit() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.stuck"])
+        let startHeld = Gate()
+        let host = try host([.scripted(id: "dev.stuck", name: "Stuck", log: log) { .ignoreCancellationUntil(startHeld) }])
+        let id = try await post(workspace, from: "dev.stuck", destination: nil)
+        await host.start(in: workspace)
+        let before = timer.limitRequests
+
+        let routing = Task { await host.openNotification(id) }
+        await eventually { timer.limitRequests >= before + 1 }
+        timer.fire()
+
+        #expect(await routing.value == .moduleUnavailable(ModuleID("dev.stuck")))
+        startHeld.open()
+    }
+
+    @Test func aNotificationForTheModuleAlreadyOpenAppliesItsDestination() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.router"])
+        let host = try host([RoutingModule.entry(id: "dev.router", accepts: ["items/1"])])
+        let id = try await post(workspace, from: "dev.router", destination: "items/1")
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.router")) == .ready }
+        await host.open(ModuleID("dev.router"))
+        #expect(host.session(for: ModuleID("dev.router"))?.destination == nil)
+
+        #expect(await host.openNotification(id) == .opened(ModuleID("dev.router"), destination: "items/1"))
+        #expect(host.session(for: ModuleID("dev.router"))?.destination == "items/1")
     }
 
     @Test func aModuleMissingFromThisBuildIsUnavailable() async throws {

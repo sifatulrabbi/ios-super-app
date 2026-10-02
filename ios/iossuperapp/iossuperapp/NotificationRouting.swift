@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ModuleHost
 
 /// A notification the user tapped in iOS, held until the shell is unlocked on its account.
 nonisolated struct PendingNotification: Equatable, Sendable {
@@ -8,9 +9,8 @@ nonisolated struct PendingNotification: Equatable, Sendable {
 
     /// Reads the identifiers the shell put in the iOS request. Anything else (or a malformed ID) is ignored.
     init?(userInfo: [AnyHashable: Any]) {
-        guard let workspaceID = userInfo["workspaceID"] as? String, let notificationID = userInfo["notificationID"] as? String,
-              ULID.isCanonical(workspaceID), ULID.isCanonical(notificationID) else { return nil }
-        self.init(workspaceID: workspaceID, notificationID: notificationID)
+        guard let ids = SystemNotificationRequest.parse(userInfo), ULID.isCanonical(ids.workspaceID), ULID.isCanonical(ids.notificationID) else { return nil }
+        self.init(workspaceID: ids.workspaceID, notificationID: ids.notificationID)
     }
 
     init(workspaceID: String, notificationID: String) {
@@ -27,7 +27,7 @@ nonisolated struct PendingNotification: Equatable, Sendable {
     enum Decision: Equatable {
         case none
         case route(notificationID: String)
-        /// The notification belongs to another account on this iPhone; the open account's Home doesn't show it.
+        /// The notification belongs to another account on this iPhone. It stays held for that account's Home.
         case otherAccount
     }
 
@@ -35,10 +35,12 @@ nonisolated struct PendingNotification: Equatable, Sendable {
 
     func hold(_ notification: PendingNotification) { pending = notification }
 
-    /// Called by Home for the unlocked workspace. Takes the pending notification once, whatever the decision.
+    /// Called by Home for the unlocked workspace. Its own account's tap is taken, once; another account's stays held, so it
+    /// still routes when that account unlocks (a decision flagged for review in ISA-26).
     func take(forHomeOf workspaceID: String) -> Decision {
         guard let pending else { return .none }
+        guard pending.workspaceID == workspaceID else { return .otherAccount }
         self.pending = nil
-        return pending.workspaceID == workspaceID ? .route(notificationID: pending.notificationID) : .otherAccount
+        return .route(notificationID: pending.notificationID)
     }
 }

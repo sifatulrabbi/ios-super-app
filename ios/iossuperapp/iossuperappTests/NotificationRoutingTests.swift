@@ -1,4 +1,5 @@
 import Testing
+import ModuleHost
 @testable import iossuperapp
 
 /// A tapped iOS notification waits until Home for its own account takes it, once.
@@ -23,12 +24,18 @@ import Testing
         #expect(routes.take(forHomeOf: Self.workspaceID) == .none, "A tap routes once")
     }
 
-    @Test func homeOfAnotherAccountDropsItWithoutRouting() {
+    @Test func homeOfAnotherAccountLeavesItHeldForItsOwnAccount() {
         let routes = PendingNotificationRoute()
         routes.hold(PendingNotification(workspaceID: Self.otherWorkspaceID, notificationID: Self.notificationID))
 
         #expect(routes.take(forHomeOf: Self.workspaceID) == .otherAccount)
-        #expect(routes.pending == nil)
+        #expect(routes.take(forHomeOf: Self.otherWorkspaceID) == .route(notificationID: Self.notificationID), "It routes once its own account unlocks")
+    }
+
+    /// From the ISA-26 review: the shell writes and reads the tap's identifiers in two places; this pins them together.
+    @Test func whatTheShellPutsInAnIOSRequestIsWhatATapReadsBack() {
+        let userInfo = SystemNotificationRequest.userInfo(workspaceID: Self.workspaceID, notificationID: Self.notificationID)
+        #expect(PendingNotification(userInfo: userInfo) == PendingNotification(workspaceID: Self.workspaceID, notificationID: Self.notificationID))
     }
 
     @Test func untilHomeTakesItTheTapWaits() {

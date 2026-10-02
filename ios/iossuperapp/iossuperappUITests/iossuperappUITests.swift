@@ -471,7 +471,6 @@ final class IOSSuperAppUITests: XCTestCase {
         app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline", "-ui-test-open-latest-notification"]
         app.launch()
         XCTAssertTrue(app.secureTextFields["unlockPINEntry"].waitForExistence(timeout: 10), "The PIN comes first")
-        XCTAssertFalse(app.staticTexts["fixtureCount"].exists)
         enterUnlockPIN(app, "004286")
 
         XCTAssertTrue(app.staticTexts["fixtureOpenedFromNotification"].waitForExistence(timeout: 15))

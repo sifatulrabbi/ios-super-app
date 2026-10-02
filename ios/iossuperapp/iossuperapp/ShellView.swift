@@ -63,7 +63,7 @@ struct ShellView: View {
             // Not awaited here: taking the route changes this task's id, which cancels it, and a cancelled route failed
             // to mark the entry read and gave up waiting for the module (found by the ISA-26 relaunch UI test).
             case .route(let id): Task { await route(id) }
-            case .otherAccount: showNotifications(notice: "That notification belongs to another account on this iPhone.")
+            case .otherAccount: showNotifications(notice: "That notification belongs to another account on this iPhone. It will open when that account is unlocked.")
             }
         }
     }
@@ -78,6 +78,9 @@ struct ShellView: View {
             showNotifications(notice: "That module isn't available right now, so its notification is shown here.")
         case .notFound:
             showNotifications(notice: "That notification is no longer here.")
+        case .abandoned:
+            // The shell locked or switched accounts meanwhile; the screen now belongs to someone else's session.
+            break
         }
     }
 
