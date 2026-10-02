@@ -356,6 +356,39 @@ extension RootCoordinatorTests {
         #expect(modules.startedWorkspaces.count == 2)
     }
 
+    @Test func anUnlockRightAfterAnAutoLockStartsOnlyOnceTheStopHasFinished() async {
+        let clock = TestClock()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules)
+        modules.holdStops = true
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+
+        let unlocking = Task { await coordinator.submitUnlockPIN("004286") }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(modules.startedWorkspaces.count == 1, "The second start waits for the stop")
+
+        modules.releaseStops()
+        await unlocking.value
+        #expect(modules.startedWorkspaces.count == 2)
+        #expect(modules.stops == 1)
+    }
+
+    /// Home holds notification routes from leaving until the return is decided, so a tap that wakes the app can't be
+    /// taken before a lock replaces Home.
+    @Test func theReturnIsUndecidedFromLeavingUntilTheAppIsBack() async {
+        let clock = TestClock()
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: clock, modules: ModuleStartSpy(setup: nil))
+        #expect(!coordinator.awaitingReturnDecision)
+
+        coordinator.didEnterBackground()
+        #expect(coordinator.awaitingReturnDecision)
+        coordinator.willEnterForeground()
+
+        #expect(!coordinator.awaitingReturnDecision)
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+    }
+
     /// From the ISA-30 review: a background time left over after a lock locked the app again during normal use.
     @Test func aReturnWithoutGoingAwayAgainNeverLocks() async {
         let clock = TestClock()
@@ -990,9 +1023,19 @@ struct UnlockRequest: Equatable {
     /// What the coordinator showed while the modules were being stopped, to prove the stop comes first.
     var stateDuringStop: RootCoordinator.State?
     weak var coordinator: RootCoordinator?
+    /// When set, a stop waits until `releaseStops()`.
+    var holdStops = false
+    private var heldStop: CheckedContinuation<Void, Never>?
+    func releaseStops() {
+        holdStops = false
+        heldStop?.resume()
+        heldStop = nil
+    }
+
     func stopModules() async {
         stops += 1
         stateDuringStop = coordinator?.state
+        if holdStops { await withCheckedContinuation { heldStop = $0 } }
     }
 }
 

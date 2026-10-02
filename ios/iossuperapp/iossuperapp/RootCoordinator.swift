@@ -165,6 +165,10 @@ struct BootstrapIdentity: Equatable {
     /// The stop that follows an auto-lock, so tests can wait for it.
     private(set) var stopping: Task<Void, Never>?
 
+    /// True from going to the background until the return has been decided. Home holds notification routes meanwhile,
+    /// so a tap that wakes the app can't be taken before a lock replaces Home (ISA-30 delta review).
+    var awaitingReturnDecision: Bool { backgroundedAt != nil }
+
     /// Saves the open account's choice. The current value stays if it can't be saved.
     func setAutoLock(_ value: AutoLock) async throws {
         guard case let .home(workspaceID) = state, let accountID = activeAccountID else { return }
@@ -322,6 +326,9 @@ struct BootstrapIdentity: Equatable {
     /// The only path to Home: open the shell database, then run the module-start hook.
     private func startWorkspace(accountID: String, workspaceID: String, operation: Int) async {
         state = .startingWorkspace(workspaceID: workspaceID)
+        // An auto-lock's stop finishes before the workspace opens again, whatever the host's own ordering.
+        await stopping?.value
+        guard operation == operationGeneration else { return }
         do {
             try await setup.openWorkspace(accountID: accountID, workspaceID: workspaceID)
         } catch {

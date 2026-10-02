@@ -14,11 +14,12 @@ struct ShellView: View {
     let workspaceID: String
     var routes = PendingNotificationRoute.shared
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(RootCoordinator.self) private var coordinator
     @State private var tab: Tab = .home
 
     private struct RouteTrigger: Equatable {
         var pending: PendingNotification?
-        var active: Bool
+        var ready: Bool
     }
     @State private var destination: ShellDestination?
 
@@ -63,13 +64,11 @@ struct ShellView: View {
                 .accessibilityIdentifier("shellExitFullScreen")
             }
         }
-        // Only while the app is in front: a tap that wakes the app arrives before `.active`, where an auto-lock may yet
-        // replace Home. Yielding first lets that lock remove this view (cancelling the task) before the route is taken,
-        // so the tap waits for the PIN instead of being lost (ISA-30 review).
-        .task(id: RouteTrigger(pending: routes.pending, active: scenePhase == .active)) {
-            guard scenePhase == .active else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
+        // Only once the return has been decided: a tap that wakes the app arrives before `.active`, where an auto-lock may
+        // yet replace Home. Until then the route stays held; if no lock happens, the trigger changes and this runs again;
+        // if one does, this view is gone and the route waits for the PIN (ISA-30 review).
+        .task(id: RouteTrigger(pending: routes.pending, ready: scenePhase == .active && !coordinator.awaitingReturnDecision)) {
+            guard scenePhase == .active, !coordinator.awaitingReturnDecision else { return }
             switch routes.take(forHomeOf: workspaceID) {
             case .none: break
             // Not awaited here: taking the route changes this task's id, which cancels it, and a cancelled route failed
@@ -143,6 +142,7 @@ private struct ShellBar: View {
 struct SettingsView: View {
     let host: ModuleHost
     @Environment(RootCoordinator.self) private var coordinator
+    @State private var savingAutoLock: AutoLock?
     @State private var problem: String?
     /// Choices still being saved, shown right away and locked until the save finishes, so a second tap can't race the first.
     @State private var saving: [ModuleID: Bool] = [:]
@@ -173,8 +173,11 @@ struct SettingsView: View {
                 Text(problem).foregroundStyle(.red).accessibilityIdentifier("settingsProblem")
             }
             Section {
-                Picker("Auto-lock", selection: Binding(get: { coordinator.autoLock }, set: { value in
+                // Shows the choice at once and locks until it's saved, like the module toggles; reverts if the save fails.
+                Picker("Auto-lock", selection: Binding(get: { savingAutoLock ?? coordinator.autoLock }, set: { value in
+                    savingAutoLock = value
                     Task {
+                        defer { savingAutoLock = nil }
                         do {
                             try await coordinator.setAutoLock(value)
                         } catch {
@@ -184,6 +187,7 @@ struct SettingsView: View {
                 })) {
                     ForEach(AutoLock.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                .disabled(savingAutoLock != nil)
                 .accessibilityIdentifier("settingsAutoLock")
             } footer: {
                 Text("A new launch of the app always asks for your PIN.")
