@@ -13,6 +13,7 @@ import (
 
 	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
 	"github.com/sifatulrabbi/ios-super-app/internal/ids"
+	"github.com/sifatulrabbi/ios-super-app/internal/recovery"
 	"github.com/sifatulrabbi/ios-super-app/internal/workos"
 )
 
@@ -21,18 +22,34 @@ type API struct {
 	refresher interface {
 		Refresh(context.Context, string) (workos.Tokens, error)
 	}
-	ready  func(context.Context) error
-	logger *slog.Logger
+	ready    func(context.Context) error
+	logger   *slog.Logger
+	recovery *recovery.Service
 }
 
-func New(service *bootstrap.Service, ready func(context.Context) error, logger *slog.Logger) http.Handler {
-	return &API{service: service, ready: ready, logger: logger}
+// Option adds an optional route group to the API.
+type Option func(*API)
+
+// WithRecovery enables the Forgot PIN routes; without it they answer 503 recovery_unavailable.
+func WithRecovery(service *recovery.Service) Option {
+	return func(a *API) { a.recovery = service }
+}
+
+func New(service *bootstrap.Service, ready func(context.Context) error, logger *slog.Logger, options ...Option) http.Handler {
+	return apply(&API{service: service, ready: ready, logger: logger}, options)
 }
 
 func NewWithRefresh(service *bootstrap.Service, refresher interface {
 	Refresh(context.Context, string) (workos.Tokens, error)
-}, ready func(context.Context) error, logger *slog.Logger) http.Handler {
-	return &API{service: service, refresher: refresher, ready: ready, logger: logger}
+}, ready func(context.Context) error, logger *slog.Logger, options ...Option) http.Handler {
+	return apply(&API{service: service, refresher: refresher, ready: ready, logger: logger}, options)
+}
+
+func apply(a *API, options []Option) *API {
+	for _, option := range options {
+		option(a)
+	}
+	return a
 }
 
 type meta struct {
@@ -168,6 +185,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeJSON(w, status, response{Data: result, Meta: meta{id}})
 		}
+	case "/v1/pin-recovery/start", "/v1/pin-recovery/verify":
+		status = a.serveRecovery(w, r, id)
 	default:
 		status = http.StatusNotFound
 		writeError(w, status, id, "not_found", "Not found", nil)
@@ -176,24 +195,32 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 var errTooLarge = errors.New("body too large")
 
-func parseInput(w http.ResponseWriter, r *http.Request) (bootstrap.Input, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+// decodeStrict reads exactly one JSON value with no unknown fields; an oversized body is errTooLarge.
+func decodeStrict(w http.ResponseWriter, r *http.Request, limit int64, into any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	var input bootstrap.Input
-	if err := decoder.Decode(&input); err != nil {
+	if err := decoder.Decode(into); err != nil {
 		var sizeErr *http.MaxBytesError
 		if errors.As(err, &sizeErr) {
-			return input, errTooLarge
+			return errTooLarge
 		}
-		return input, err
+		return err
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		var sizeErr *http.MaxBytesError
 		if errors.As(err, &sizeErr) {
-			return input, errTooLarge
+			return errTooLarge
 		}
-		return input, errors.New("extra JSON value")
+		return errors.New("extra JSON value")
+	}
+	return nil
+}
+
+func parseInput(w http.ResponseWriter, r *http.Request) (bootstrap.Input, error) {
+	var input bootstrap.Input
+	if err := decodeStrict(w, r, 16*1024, &input); err != nil {
+		return input, err
 	}
 	d := input.Device
 	installationID, err := ids.Normalize(input.InstallationID)

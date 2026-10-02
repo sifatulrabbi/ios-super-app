@@ -13,6 +13,7 @@ import (
 
 	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
 	"github.com/sifatulrabbi/ios-super-app/internal/httpapi"
+	"github.com/sifatulrabbi/ios-super-app/internal/recovery"
 	"github.com/sifatulrabbi/ios-super-app/internal/store/sqlite"
 	"github.com/sifatulrabbi/ios-super-app/internal/workos"
 )
@@ -59,6 +60,33 @@ func main() {
 		logger.Error("invalid WorkOS user lookup configuration")
 		os.Exit(1)
 	}
+	recoveryConfig, err := loadRecoveryConfig(os.Getenv)
+	if err != nil {
+		logger.Error("invalid Forgot PIN configuration", "error", err.Error())
+		os.Exit(1)
+	}
+	var options []httpapi.Option
+	if recoveryConfig.sender == "" {
+		logger.Warn("Forgot PIN recovery is off: RECOVERY_EMAIL_SENDER is not set")
+	} else {
+		sender, err := emailSender(recoveryConfig, os.Stderr)
+		if err != nil {
+			logger.Error("invalid Forgot PIN email sender", "error", err.Error())
+			os.Exit(1)
+		}
+		service, err := recovery.New(recovery.Config{Verifier: verifier, Emails: workos.VerifiedUserEmails{Users: userEmails}, Sender: sender, Store: db, Key: recoveryConfig.key, Clock: time.Now})
+		if err != nil {
+			logger.Error("invalid Forgot PIN configuration", "error", err.Error())
+			os.Exit(1)
+		}
+		if recoveryConfig.sender == "log" {
+			logger.Warn("development email sender: Forgot PIN codes are printed to stderr, not emailed")
+		}
+		if recoveryConfig.ephemeralKey {
+			logger.Warn("RECOVERY_CODE_KEY is not set: using a per-process development key")
+		}
+		options = append(options, httpapi.WithRecovery(service))
+	}
 	listenAddr := os.Getenv("LISTEN_ADDR")
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:8435"
@@ -68,7 +96,7 @@ func main() {
 		logger.Error("listen failed", "address", listenAddr, "error", err)
 		os.Exit(1)
 	}
-	server := &http.Server{Handler: httpapi.NewWithRefresh(bootstrap.NewWithEmails(verifier, db, userEmails, time.Now), refresher, db.Ready, logger), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
+	server := &http.Server{Handler: httpapi.NewWithRefresh(bootstrap.NewWithEmails(verifier, db, userEmails, time.Now), refresher, db.Ready, logger, options...), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
 	stop, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 	go func() {
