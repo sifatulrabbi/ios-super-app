@@ -86,6 +86,7 @@ extension LocalAccountSetupService {
         }
         migrator.registerMigration("workspace-v6-shell-settings") { db in
             // The shell's own per-account choices, such as auto-lock. Module settings stay in module_settings.
+            // Keys starting `module_clear.` are reserved for Clear Module Data's markers (ShellModuleWorkspace.clearMarkerPrefix).
             try db.execute(sql: """
                 CREATE TABLE shell_settings (
                     key TEXT NOT NULL PRIMARY KEY,

@@ -80,56 +80,113 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     /// settings and sessions go and its migration rows are closed; then it is renamed `.deleted-…` and removed. A failed
     /// database step moves the folder back, so the failure leaves the data in place; only if that move also fails does the
     /// next start finish the clear. A crash leaves `.clearing-…`, which the module's next storage preparation finishes
-    /// before it can start, or `.deleted-…`, which any start sweeps. `@concurrent` because it waits on disk and on other
-    /// database writers, which must never happen on the main actor.
+    /// before it can start, or `.deleted-…`, which any start sweeps. The database step also records a marker for the clear
+    /// (ISA-60), so a `.clearing-…` folder whose rename keeps failing never has its rows cleared twice. `@concurrent`
+    /// because it waits on disk and on other database writers, which must never happen on the main actor.
     @concurrent func clearData(for descriptor: ModuleDescriptor) async throws {
         guard descriptor.id.isValid, ULID.isCanonical(account.workspaceID) else { throw ModuleFailure(.storageUnavailable, message: "Invalid module or workspace ID") }
         let modules = workspaceDirectory.appendingPathComponent("modules", isDirectory: true)
         let folder = modules.appendingPathComponent(descriptor.id.rawValue, isDirectory: true)
-        var clearing: URL?
+        var clearing: (folder: URL, id: String)?
         if files.fileExists(atPath: folder.path) {
-            let target = modules.appendingPathComponent("\(Self.clearingPrefix)\(try ULID.new())-\(descriptor.id.rawValue)", isDirectory: true)
+            let id = try ULID.new()
+            let target = modules.appendingPathComponent("\(Self.clearingPrefix)\(id)-\(descriptor.id.rawValue)", isDirectory: true)
             try files.moveItem(at: folder, to: target)
-            clearing = target
+            clearing = (target, id)
         }
         do {
             try beforeClearingRows()
-            try Self.deleteShellRows(of: descriptor.id, directory: workspaceDirectory, workspaceID: account.workspaceID)
+            try Self.deleteShellRows(of: descriptor.id, marking: clearing.map { [$0.id] } ?? [], directory: workspaceDirectory, workspaceID: account.workspaceID, now: nowMilliseconds())
         } catch {
             // If even the move back fails, `.clearing-…` stays and the next start finishes the clear.
-            if let clearing { try? files.moveItem(at: clearing, to: folder) }
+            if let clearing { try? files.moveItem(at: clearing.folder, to: folder) }
             throw error
         }
-        if let clearing { Self.discard(clearing, in: modules, files: files) }
+        if let clearing { discard(clearing.folder, in: modules) }
     }
 
     static let clearingPrefix = ".clearing-"
     static let deletedPrefix = ".deleted-"
+    /// The `shell_settings` key of a clear's marker is this prefix and the ULID of its `.clearing-` folder; the value is
+    /// the module ID. A marker means that clear's rows are gone; it lives only while the folder does.
+    static let clearMarkerPrefix = "module_clear."
 
-    private static func deleteShellRows(of id: ModuleID, directory: URL, workspaceID: String) throws {
+    /// Removes the module's settings and sessions, closes its migration rows, and records a marker for each clear in
+    /// `clears`, all in one transaction, so a marker never exists without its rows gone, and a failure leaves neither.
+    private static func deleteShellRows(of id: ModuleID, marking clears: [String], directory: URL, workspaceID: String, now: Int64) throws {
         try openShellDatabase(directory: directory, workspaceID: workspaceID).write { db in
             try db.execute(sql: "DELETE FROM module_settings WHERE module_id = ?", arguments: [id.rawValue])
             try db.execute(sql: "DELETE FROM module_sessions WHERE module_id = ?", arguments: [id.rawValue])
             try db.execute(sql: "UPDATE module_migrations SET state = 'failed', error_code = 'cleared' WHERE module_id = ?", arguments: [id.rawValue])
+            for clear in clears {
+                try db.execute(sql: """
+                    INSERT INTO shell_settings (key, value, updated_at_ms) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms
+                    """, arguments: [clearMarkerPrefix + clear, id.rawValue, now])
+            }
         }
     }
 
-    /// Marks a cleared folder as finished, then removes it. A leftover `.deleted-…` is swept by any later start.
-    private static func discard(_ clearing: URL, in modules: URL, files: FileOps) {
-        let deleted = modules.appendingPathComponent(deletedPrefix + clearing.lastPathComponent.dropFirst(clearingPrefix.count), isDirectory: true)
+    /// The ULIDs of this module's clears whose rows are recorded as gone.
+    private static func clearMarkers(of id: ModuleID, directory: URL, workspaceID: String) throws -> Set<String> {
+        let keys = try openShellDatabase(directory: directory, workspaceID: workspaceID, readonly: true).read { db in
+            try String.fetchAll(db, sql: "SELECT key FROM shell_settings WHERE key GLOB 'module_clear.*' AND value = ?", arguments: [id.rawValue])
+        }
+        return Set(keys.map { String($0.dropFirst(clearMarkerPrefix.count)) })
+    }
+
+    /// Removes markers whose folder is gone. Best effort: a leftover marker names a clear no folder carries any more, so it
+    /// never decides anything, and the module's next storage preparation tries again.
+    private func forgetMarkers(_ clears: Set<String>) {
+        guard !clears.isEmpty else { return }
+        do {
+            try files.checkpoint("forgetClearMarkers")
+            try Self.openShellDatabase(directory: workspaceDirectory, workspaceID: account.workspaceID).write { db in
+                for clear in clears.sorted() { try db.execute(sql: "DELETE FROM shell_settings WHERE key = ?", arguments: [Self.clearMarkerPrefix + clear]) }
+            }
+        } catch {}
+    }
+
+    /// Marks a cleared folder as finished, then removes it and its marker. A leftover `.deleted-…` is swept by any later
+    /// start, a leftover marker by the module's next storage preparation.
+    private func discard(_ clearing: URL, in modules: URL) {
+        let deleted = modules.appendingPathComponent(Self.deletedPrefix + clearing.lastPathComponent.dropFirst(Self.clearingPrefix.count), isDirectory: true)
         guard (try? files.moveItem(at: clearing, to: deleted)) != nil else { return }
         try? files.removeItem(at: deleted)
+        if let clear = Self.clearID(named: clearing.lastPathComponent) { forgetMarkers([clear]) }
     }
 
     /// Finishes a clear of this module that a crash interrupted, before anything can start on its data. Only this module's
     /// `.clearing-…` folders are touched, from this module's own lane, so no running instance can have written since.
+    ///
+    /// A clear with a marker already removed its rows, so only its folder is left to discard (ISA-60). A `.clearing-…`
+    /// folder stays for as long as its rename to `.deleted-…` fails, so this runs on every start until then, and by then
+    /// the module may have saved settings, opened sessions and migrated its new data: clearing the rows again erased them,
+    /// and erasing a later `switched` migration row left data-vK beside data-vN unexplained, so the module could not start.
+    /// A clear without a marker never committed its rows, so they all go, whatever the clock said when they were written.
+    /// A folder that can't be listed stops the start: taken as empty, it would hide an unfinished clear and make its marker
+    /// look leaked, so the marker would go and a later start would clear the rows saved since the clear (ISA-60 review).
     private func finishInterruptedClears(of id: ModuleID, in modules: URL) throws {
-        let names = (try? files.contentsOfDirectory(atPath: modules.path)) ?? []
+        let names = try files.contentsOfDirectory(atPath: modules.path)
         let leftovers = names.filter { Self.clearedModule(named: $0) == id.rawValue }
+        let clears = Set(leftovers.compactMap(Self.clearID(named:)))
+        let marked: Set<String>
+        do {
+            marked = try Self.clearMarkers(of: id, directory: workspaceDirectory, workspaceID: account.workspaceID)
+        } catch {
+            // Only finishing a clear needs the markers; leftover markers alone can wait for a later start.
+            if leftovers.isEmpty { return }
+            throw error
+        }
+        // A kill between a discard and its marker's removal leaves the marker; it goes here so they never pile up.
+        forgetMarkers(marked.subtracting(clears))
         guard !leftovers.isEmpty else { return }
-        try files.checkpoint("finishInterruptedClears.deleteShellRows")
-        try Self.deleteShellRows(of: id, directory: workspaceDirectory, workspaceID: account.workspaceID)
-        for name in leftovers { Self.discard(modules.appendingPathComponent(name, isDirectory: true), in: modules, files: files) }
+        let unmarked = clears.subtracting(marked)
+        if !unmarked.isEmpty {
+            try files.checkpoint("finishInterruptedClears.deleteShellRows")
+            try Self.deleteShellRows(of: id, marking: unmarked.sorted(), directory: workspaceDirectory, workspaceID: account.workspaceID, now: nowMilliseconds())
+        }
+        for name in leftovers { discard(modules.appendingPathComponent(name, isDirectory: true), in: modules) }
     }
 
     /// The module ID in a `.clearing-<ulid>-<module>` name.
@@ -138,6 +195,12 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         let rest = name.dropFirst(clearingPrefix.count)
         guard rest.count > 27, ULID.isCanonical(String(rest.prefix(26))), rest.dropFirst(26).first == "-" else { return nil }
         return String(rest.dropFirst(27))
+    }
+
+    /// The ULID in a `.clearing-<ulid>-<module>` name, which names the clear and its marker.
+    static func clearID(named name: String) -> String? {
+        guard clearedModule(named: name) != nil else { return nil }
+        return String(name.dropFirst(clearingPrefix.count).prefix(26))
     }
 
     /// Removes folders whose clear already finished. They are never data anything uses.

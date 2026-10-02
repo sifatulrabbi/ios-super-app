@@ -148,10 +148,16 @@ struct ShellModuleClearCrashTests {
             #expect(rows == [scenario.intactRow, "dev.other:completed:"], comment, sourceLocation: sourceLocation)
         }
         #expect(text(modules(root).appendingPathComponent("dev.other/data-v1/notes.txt")) == "precious", comment, sourceLocation: sourceLocation)
+        // A clear's marker (ISA-60) lives only while its `.clearing-` folder does, and none is left.
+        #expect(try markers(root).isEmpty, comment, sourceLocation: sourceLocation)
     }
 
-    /// Once recovered, the clear is over for good: a setting saved afterwards survives the next launch (unlike ISA-60's
-    /// stuck `.clearing-` folder, which `ShellModuleClearDataTests` pins separately).
+    private func markers(_ root: URL) throws -> [String] {
+        try SQL.strings(database(root), "SELECT substr(key, 14) FROM shell_settings WHERE key GLOB 'module_clear.*' ORDER BY key")
+    }
+
+    /// Once recovered, the clear is over for good: a setting saved afterwards survives the next launch.
+    /// `ShellModuleClearDataTests` covers the same promise for a `.clearing-` folder whose rename keeps failing (ISA-60).
     private func expectNoLaterWipe(_ root: URL, _ scenario: Scenario, _ run: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let saved = StoredModuleSettings(schemaVersion: 1, payload: Data(#"{"step":99}"#.utf8))
         try await workspace(root).settingsStorage(for: scenario.fixture).save(saved)
@@ -172,7 +178,7 @@ struct ShellModuleClearCrashTests {
         defer { try? FileManager.default.removeItem(at: cleanRoot) }
         let clean = CrashingFileOps()
         await clear(cleanRoot, scenario, clean)
-        #expect(clean.steps.map(Self.shape) == ["moveItem dev.fixture -> .clearing-…", "checkpoint beforeClearingRows", "moveItem .clearing-… -> .deleted-…", "removeItem .deleted-…"])
+        #expect(clean.steps.map(Self.shape) == ["moveItem dev.fixture -> .clearing-…", "checkpoint beforeClearingRows", "moveItem .clearing-… -> .deleted-…", "removeItem .deleted-…", "checkpoint forgetClearMarkers"])
         let renamed = try #require(clean.steps.firstIndex(where: Self.isClearingRename))
 
         for n in 0...clean.steps.count {
@@ -207,11 +213,16 @@ struct ShellModuleClearCrashTests {
             let probeRoot = try copy(template)
             defer { try? FileManager.default.removeItem(at: probeRoot) }
             await clear(probeRoot, scenario, CrashingFileOps(killBefore: n))
-            let leftClearing = try FileManager.default.contentsOfDirectory(atPath: modules(probeRoot).path).contains { $0.hasPrefix(ShellModuleWorkspace.clearingPrefix) }
+            // A `.clearing-` folder with no marker (ISA-60) means its rows never committed, so the next launch clears them.
+            let leftClears = try FileManager.default.contentsOfDirectory(atPath: modules(probeRoot).path).compactMap(ShellModuleWorkspace.clearID(named:))
+            let leftMarkers = try markers(probeRoot)
+            let leftUnmarkedClearing = !Set(leftClears).subtracting(leftMarkers).isEmpty
             let probe = CrashingFileOps()
             try await launch(probeRoot, scenario, files: probe.files)
             // The seams this step added are really on the launch's path.
-            #expect(probe.steps.contains(.checkpoint("finishInterruptedClears.deleteShellRows")) == leftClearing, "\(scenario) n=\(n)")
+            #expect(probe.steps.contains(.checkpoint("finishInterruptedClears.deleteShellRows")) == leftUnmarkedClearing, "\(scenario) n=\(n)")
+            // A marker goes after its folder is discarded, or as a leak a kill left before its removal.
+            #expect(probe.steps.contains(.checkpoint("forgetClearMarkers")) == (!leftClears.isEmpty || !leftMarkers.isEmpty), "\(scenario) n=\(n)")
             if scenario == .midMigration && n <= renamed {
                 #expect(probe.steps.contains(.checkpoint("journal.update.switched")), "\(scenario) n=\(n)")
             }
