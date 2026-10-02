@@ -24,7 +24,7 @@ nonisolated protocol ModuleMigrationJournal: Sendable {
     func markConfirmed(id: String, launch: String) throws
 }
 
-extension ModuleMigrationJournal {
+nonisolated extension ModuleMigrationJournal {
     func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?) throws {
         try update(id: id, to: state, errorCode: errorCode, launch: nil)
     }
