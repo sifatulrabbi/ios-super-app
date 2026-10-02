@@ -8,6 +8,8 @@ struct ContentView: View {
     @State private var host: ModuleHost
     @State private var diagnostics: DiagnosticsService
     @State private var navigations = ShellNavigationStore()
+    /// Scene phases and memory warnings, passed on to the coordinator and the modules in order.
+    @State private var lifecycle: AppLifecycle
     @Environment(\.scenePhase) private var scenePhase
     /// iOS's notification delegate, owned by the app's entry point; its route is the one Home takes taps from.
     private let notifications: NotificationPresenter
@@ -23,6 +25,7 @@ struct ContentView: View {
             let composition = UITestComposition.make(routes: notifications.routes)
             _coordinator = State(initialValue: composition.coordinator)
             _host = State(initialValue: composition.host)
+            _lifecycle = State(initialValue: AppLifecycle(coordinator: composition.coordinator, modules: composition.host, backgroundTasks: UIKitBackgroundTasks()))
             Self.logFailures(of: composition.host, to: composition.diagnostics.log)
             _diagnostics = State(initialValue: composition.diagnostics)
             _announcements = State(initialValue: composition.announcements)
@@ -43,7 +46,7 @@ struct ContentView: View {
             bootstrap: HTTPBootstrapClient(),
             serverLogout: HTTPServerLogoutClient(apiURL: AppConfiguration.apiURL)
         )
-        _coordinator = State(initialValue: RootCoordinator(
+        let coordinator = RootCoordinator(
             authSession: authSession,
             setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log),
@@ -52,7 +55,9 @@ struct ContentView: View {
             sessionMonitor: SessionMonitor(authSession: authSession),
             log: diagnostics.log,
             announcer: VoiceOverAnnouncer()
-        ))
+        )
+        _coordinator = State(initialValue: coordinator)
+        _lifecycle = State(initialValue: AppLifecycle(coordinator: coordinator, modules: host, backgroundTasks: UIKitBackgroundTasks()))
     }
 
     var body: some View {
@@ -99,18 +104,7 @@ struct ContentView: View {
             let workspaceID = host.account?.workspaceID
             if problem != nil { Task { await diagnostics.log.record(.warning, .session, .sessionProblem, workspaceID: workspaceID) } }
         }
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .background:
-                // A normal trip to the background proves running modules really used their storage; a crash never gets here.
-                Task { await host.confirmRunningModules() }
-                coordinator.didEnterBackground()
-            case .active:
-                coordinator.willEnterForeground()
-            default:
-                break
-            }
-        }
+        .onChange(of: scenePhase) { _, phase in lifecycle.scenePhaseChanged(to: phase) }
     }
 
     private var showsHome: Bool {
