@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import ModuleKit
 @testable import ModuleHost
@@ -118,6 +119,29 @@ import ModuleKit
 
         let caller = RunCapabilityBus(router: router, run: ModuleRun(moduleID: ModuleID("dev.other")))
         #expect(try await caller.perform(FixtureEcho.self, input: "hi") == "Fixture heard: hi")
+    }
+
+    /// ISA-58: a real host delivers each event to the running fixture, which counts it for its screen.
+    @Test(.timeLimit(.minutes(1))) func aRealHostDeliversEachLifecycleEventToTheFixturesCounts() async throws {
+        let made = Mutex<FixtureModule?>(nil)
+        let host = ModuleHost(registry: try ModuleRegistry([ModuleEntry(descriptor: FixtureModule.descriptor) { context in
+            let module = FixtureModule(context: context)
+            made.withLock { $0 = module }
+            return module
+        }]))
+        await host.start(in: FakeWorkspace(enabled: ["dev.fixture"]))
+        await whenObserved { host.health(FixtureModule.descriptor.id) == .ready }
+        let fixture = try #require(made.withLock { $0 })
+
+        await host.deliver(.didEnterBackground)
+        await host.deliver(.willEnterForeground)
+        await host.deliver(.didReceiveMemoryWarning)
+        await host.deliver(.didReceiveMemoryWarning)
+
+        #expect(fixture.lifecycle.backgrounds == 1)
+        #expect(fixture.lifecycle.foregrounds == 1)
+        #expect(fixture.lifecycle.memoryWarnings == 2)
+        await host.stopAll()
     }
 
     @Test func settingsSavedInAnotherFormatFailTheStart() async throws {

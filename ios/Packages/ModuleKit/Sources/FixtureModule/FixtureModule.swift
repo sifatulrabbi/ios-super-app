@@ -67,6 +67,8 @@ public final class FixtureModule: ShellModule {
     private let context: ModuleContext
     private let script: StartScript
     let counter: FixtureCounter
+    /// What this instance heard from the shell's lifecycle hooks, shown on its screen.
+    let lifecycle = FixtureLifecycleCounts()
 
     public init(context: ModuleContext, script: StartScript = StartScript(.succeed)) {
         self.context = context
@@ -90,7 +92,34 @@ public final class FixtureModule: ShellModule {
     }
 
     @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
-        AnyView(FixtureView(model: FixtureViewModel(counter: counter, context: context), destination: session.destination))
+        AnyView(FixtureView(model: FixtureViewModel(counter: counter, context: context), lifecycle: lifecycle, destination: session.destination))
+    }
+}
+
+/// Counts each lifecycle event, so a UI test (or a person) can see the shell deliver them, the PIN lock included. Real
+/// modules save state here and drop caches; see AUTHORING.md.
+extension FixtureModule: ShellModuleLifecycle {
+    public func appDidEnterBackground() async { await lifecycle.record(.background) }
+    public func appWillEnterForeground() async { await lifecycle.record(.foreground) }
+    public func didReceiveMemoryWarning() async { await lifecycle.record(.memoryWarning) }
+}
+
+/// One instance's lifecycle counts. They start at zero with each instance, so a restart or relaunch resets them.
+@MainActor @Observable final class FixtureLifecycleCounts {
+    enum Event { case background, foreground, memoryWarning }
+
+    private(set) var backgrounds = 0
+    private(set) var foregrounds = 0
+    private(set) var memoryWarnings = 0
+
+    nonisolated init() {}
+
+    func record(_ event: Event) {
+        switch event {
+        case .background: backgrounds += 1
+        case .foreground: foregrounds += 1
+        case .memoryWarning: memoryWarnings += 1
+        }
     }
 }
 
@@ -282,6 +311,7 @@ actor FixtureCounter {
 
 struct FixtureView: View {
     @State var model: FixtureViewModel
+    var lifecycle: FixtureLifecycleCounts
     var destination: String?
 
     var body: some View {
@@ -320,6 +350,13 @@ struct FixtureView: View {
             Button(model.fullScreen ? "Leave full screen" : "Full screen") { model.toggleFullScreen() }
                 .accessibilityIdentifier("fixtureFullScreen")
             if let problem = model.problem { Text(problem).foregroundStyle(.red) }
+            HStack(spacing: 12) {
+                Text("Background: \(lifecycle.backgrounds)").accessibilityIdentifier("fixtureBackgroundCount")
+                Text("Foreground: \(lifecycle.foregrounds)").accessibilityIdentifier("fixtureForegroundCount")
+                Text("Memory: \(lifecycle.memoryWarnings)").accessibilityIdentifier("fixtureMemoryWarningCount")
+            }
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(.secondary)
             Text("Count is saved in this module's private storage. Change the step in Settings.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)

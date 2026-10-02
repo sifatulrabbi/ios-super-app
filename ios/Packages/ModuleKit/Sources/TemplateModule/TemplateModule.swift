@@ -56,6 +56,23 @@ public final class TemplateModule: ShellModule {
     }
 }
 
+/// Optional: the shell calls these on a running instance when the app leaves the screen, comes back, or is short of
+/// memory, even while the PIN lock is up. Implement only the hooks you need; the others default to doing nothing. Each must
+/// be quick (the shell cancels it after a few seconds), safe to repeat, and safe in any order.
+extension TemplateModule: ShellModuleLifecycle {
+    /// The template saves every change as it happens, so nothing is left to write. A module that buffers writes, or keeps
+    /// a draft in memory, saves it here: iOS may end the app at any moment after this.
+    public func appDidEnterBackground() async {
+        context.logger.info("Template went to the background")
+    }
+
+    /// The template keeps no cache. A module with one (images, parsed pages, offscreen views' data) empties it here and
+    /// rebuilds on demand.
+    public func didReceiveMemoryWarning() async {
+        context.logger.info("Template got a memory warning")
+    }
+}
+
 /// The module's typed, shell-owned settings. The format version lives here and nowhere else.
 ///
 /// To change `Value`'s encoded shape: bump `schemaVersion` by one and implement `migrate(from:payload:)` for the step from
