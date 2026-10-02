@@ -40,10 +40,11 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
 /// retries); on the refresh route, the refresh token was refused.
 enum ServerAuthError: Error { case unauthorized }
 
-/// `rejected`: the session can't be used any more (the refresh token was refused, or the server refused the request
-/// outright), so the person signs in again. `serverRejected`: the server still answered 401 with a freshly refreshed
-/// token. `unavailable`: try again later.
-enum BootstrapError: Error { case rejected, unavailable, serverRejected }
+/// `rejected`: WorkOS refused the refresh token, so the session can't be used any more and the person signs in again.
+/// `serverRejected`: the server still answered 401 with a freshly refreshed token. `refused`: the server answered
+/// another 4xx (a malformed request, a missing route, rate limiting); it says nothing about the session itself.
+/// `unavailable`: try again later.
+enum BootstrapError: Error { case rejected, unavailable, serverRejected, refused }
 
 enum AuthSessionError: Error, Equatable {
     /// No tokens are saved, so there is nothing to authorize a request with.
@@ -64,6 +65,9 @@ enum AuthSessionError: Error, Equatable {
         case rejected
         /// Terminal for now: the server answered 401 even to a freshly refreshed token.
         case serverRejected
+        /// The server refused the request with a 4xx other than 401. Signing in treats it like `rejected`, as it always
+        /// has; the session check (ISA-42) treats it as transient, since it doesn't prove the session ended.
+        case requestRefused
         /// Transient: the network, the server, or a local Keychain step failed; trying again may work.
         case unavailable
         /// The sign-in or a step of it was cancelled.
@@ -185,6 +189,7 @@ enum AuthSessionError: Error, Equatable {
         switch error as? BootstrapError {
         case .rejected: return .rejected
         case .serverRejected: return .serverRejected
+        case .refused: return .requestRefused
         default: return .unavailable
         }
     }
