@@ -33,6 +33,8 @@ public protocol NotificationInbox: Sendable {
     /// The newest `limit` entries and the unread count across all entries, read together so they always agree.
     func snapshot(limit: Int) async throws -> NotificationSnapshot
     func setRead(_ read: Bool, id: String) async throws
+    /// One entry, or nil when there is none with that ID in this account.
+    func entry(id: String) async throws -> NotificationRecord?
 }
 
 public struct NotificationSnapshot: Sendable, Equatable {
@@ -55,6 +57,8 @@ public struct NotificationSnapshot: Sendable, Equatable {
     public private(set) var unreadCount = 0
     /// Set when the inbox could not be read or changed; cleared by the next success.
     public private(set) var problem: String?
+    /// Why the shell showed this screen instead of what a tapped notification pointed at. The shell app sets it.
+    public var notice: String?
 
     private var inbox: (any NotificationInbox)?
     private var account: AccountContext?
@@ -93,6 +97,7 @@ public struct NotificationSnapshot: Sendable, Equatable {
         entries = []
         unreadCount = 0
         problem = nil
+        notice = nil
     }
 
     /// A module posted. Refreshes in the background, so posting never waits for the screen. A post that finished after an

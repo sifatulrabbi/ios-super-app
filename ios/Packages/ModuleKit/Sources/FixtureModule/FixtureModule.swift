@@ -67,8 +67,14 @@ public final class FixtureModule: ShellModule {
     }
 
     @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
-        AnyView(FixtureView(model: FixtureViewModel(counter: counter, context: context)))
+        AnyView(FixtureView(model: FixtureViewModel(counter: counter, context: context), destination: session.destination))
     }
+}
+
+/// The fixture's notifications point at "count"; anything else is stale and opens the root.
+extension FixtureModule: ShellModuleRouting {
+    public static let countDestination = "count"
+    @MainActor public func accepts(destination: String) -> Bool { destination == Self.countDestination }
 }
 
 extension FixtureModule: ShellModuleSettingsUI {
@@ -161,7 +167,7 @@ struct FixtureCounter: Sendable {
     /// alerts were allowed.
     func notify(alert: Bool = false) async {
         do {
-            try await context.notifications.post(ModuleNotification(title: "Fixture count", body: "The count is \(count).", destination: "count", alsoDeliverToSystem: alert))
+            try await context.notifications.post(ModuleNotification(title: "Fixture count", body: "The count is \(count).", destination: FixtureModule.countDestination, alsoDeliverToSystem: alert))
             problem = nil
         } catch {
             problem = "Could not post a notification."
@@ -183,10 +189,15 @@ struct FixtureCounter: Sendable {
 
 struct FixtureView: View {
     @State var model: FixtureViewModel
+    var destination: String?
 
     var body: some View {
         VStack(spacing: 18) {
             Text("Fixture module").font(.title.bold())
+            if destination == FixtureModule.countDestination {
+                Text("Opened from a notification").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("fixtureOpenedFromNotification")
+            }
             Text("Count: \(model.count)")
                 .font(.title2.monospacedDigit())
                 .accessibilityIdentifier("fixtureCount")

@@ -462,6 +462,13 @@ final class MemoryNotificationInbox: NotificationInbox {
         return snapshot
     }
 
+    func entry(id: String) async throws -> NotificationRecord? {
+        try state.withLock { s in
+            if s.failing { throw ScriptError() }
+            return s.records.first { $0.id == id }
+        }
+    }
+
     func setRead(_ read: Bool, id: String) async throws {
         try state.withLock { s in
             if s.failing { throw ScriptError() }

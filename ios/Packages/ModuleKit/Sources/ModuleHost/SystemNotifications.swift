@@ -39,9 +39,20 @@ struct RunPermissionService: ModulePermissionService {
 
 /// The iOS request for one Notification Center entry. The ID starts with the workspace ID so that logout (ISA-6) can remove
 /// one account's delivered and pending alerts together; nothing removes them yet. `userInfo` carries identifiers only.
-enum SystemNotificationRequest {
-    static func id(workspaceID: String, notificationID: String) -> String { "\(workspaceID).\(notificationID)" }
-    static func userInfo(workspaceID: String, notificationID: String) -> [String: String] {
-        ["workspaceID": workspaceID, "notificationID": notificationID]
+/// The app reads taps back with `parse`, so the format lives in one place.
+public enum SystemNotificationRequest {
+    private static let workspaceKey = "workspaceID"
+    private static let notificationKey = "notificationID"
+
+    public static func id(workspaceID: String, notificationID: String) -> String { "\(workspaceID).\(notificationID)" }
+
+    public static func userInfo(workspaceID: String, notificationID: String) -> [String: String] {
+        [workspaceKey: workspaceID, notificationKey: notificationID]
+    }
+
+    /// The identifiers in a tapped notification, or nil when it isn't one of the shell's.
+    public static func parse(_ userInfo: [AnyHashable: Any]) -> (workspaceID: String, notificationID: String)? {
+        guard let workspaceID = userInfo[workspaceKey] as? String, let notificationID = userInfo[notificationKey] as? String else { return nil }
+        return (workspaceID, notificationID)
     }
 }

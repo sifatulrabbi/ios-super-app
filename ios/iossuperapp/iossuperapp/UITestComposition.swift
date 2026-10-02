@@ -12,6 +12,8 @@ import FixtureModule
 /// `-ui-test-unreadable-module-state` makes reading the enabled modules fail;
 /// `-ui-test-notification-permission <granted|denied|notDetermined>` sets the fake iOS permission (default notDetermined;
 /// a prompt then answers granted). UI tests never touch the real iOS permission.
+/// `-ui-test-open-latest-notification` holds the newest Notification Center entry as if its iOS alert was just tapped,
+/// before the PIN, standing in for the tap itself.
 @MainActor enum UITestComposition {
     static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
@@ -44,7 +46,19 @@ import FixtureModule
                 arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
             }
         )
+        if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL) }
         return (coordinator, host)
+    }
+
+    /// Reads the newest entry of the one UI-test workspace straight from disk, as an iOS tap would carry its IDs.
+    private static func holdLatestNotification(rootURL: URL) {
+        let accounts = rootURL.appendingPathComponent("Accounts", isDirectory: true)
+        guard let workspaceID = (try? FileManager.default.contentsOfDirectory(atPath: accounts.path))?.first(where: ULID.isCanonical) else { return }
+        let inbox = ShellModuleWorkspace(rootURL: rootURL, accountID: "ui-test-user", workspaceID: workspaceID).notificationInbox
+        Task {
+            guard let latest = try? await inbox?.snapshot(limit: 1).entries.first else { return }
+            PendingNotificationRoute.shared.hold(PendingNotification(workspaceID: workspaceID, notificationID: latest.id))
+        }
     }
 
     private static func value(after flag: String, in arguments: [String]) -> String? {

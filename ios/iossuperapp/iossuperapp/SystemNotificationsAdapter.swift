@@ -34,8 +34,8 @@ nonisolated struct UserNotificationsAdapter: SystemNotifications {
     }
 }
 
-/// Shows a banner for a notification that arrives while the app is open; the Notification Center already has the entry.
-/// Tap routing joins it in ISA-10's third slice.
+/// Shows a banner for a notification that arrives while the app is open (the Notification Center already has the entry),
+/// and holds a tapped one until the shell is unlocked on its account.
 final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationPresenter()
 
@@ -47,6 +47,12 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         Self.options(unlocked: isUnlocked)
+    }
+
+    /// A tap never routes here: it is held, and Home routes it after the PIN.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard let tapped = PendingNotification(userInfo: response.notification.request.content.userInfo) else { return }
+        await MainActor.run { PendingNotificationRoute.shared.hold(tapped) }
     }
 
     /// No banner over the PIN screen: a module's title and body would show before the user unlocked. It still goes to the list.
