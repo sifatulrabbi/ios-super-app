@@ -807,6 +807,34 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["fixtureMemoryWarningCount"], "Memory: 0"), "No memory warning was sent")
     }
 
+    /// ISA-67: a lock takes the shell off screen, so the module's screen is built again after unlock and any `@State` in it
+    /// starts over. The fixture's screen model is held by the module instance, so what was typed, the ping reply, and the
+    /// full-screen choice are all still there. Before ISA-67 the reply and the full-screen choice were lost: the screen
+    /// offered "Full screen" while the shell was still in full screen. (The note field is new in ISA-67; a run with the
+    /// field but the old model handling lost it too.)
+    @MainActor
+    func testTheFixturesScreenStateSurvivesALock() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixturePing"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureReply"], "Fixture heard: ping 0"))
+        app.buttons["fixtureFullScreen"].tap()
+        XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
+        let note = app.textFields["fixtureNote"]
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.tap()
+        note.typeText("Draft before the lock")
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForValue(note, "Draft before the lock", timeout: 10), "Note after unlock: \(String(describing: note.value))")
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureReply"], "Fixture heard: ping 0"))
+        XCTAssertTrue(waitForLabel(app.buttons["fixtureFullScreen"], "Leave full screen"), "The screen agrees with the shell, which kept full screen")
+        XCTAssertTrue(app.buttons["shellExitFullScreen"].exists)
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {

@@ -69,11 +69,15 @@ public final class FixtureModule: ShellModule {
     let counter: FixtureCounter
     /// What this instance heard from the shell's lifecycle hooks, shown on its screen.
     let lifecycle = FixtureLifecycleCounts()
+    /// The screen's state, held here rather than in the view so a PIN lock, which builds the screen again, keeps it.
+    let screen: SessionScreenModel<FixtureViewModel>
 
     public init(context: ModuleContext, script: StartScript = StartScript(.succeed)) {
         self.context = context
         self.script = script
-        counter = FixtureCounter(file: context.storage.rootURL.appendingPathComponent(FixtureStorage.fileName))
+        let counter = FixtureCounter(file: context.storage.rootURL.appendingPathComponent(FixtureStorage.fileName))
+        self.counter = counter
+        screen = SessionScreenModel { _ in FixtureViewModel(counter: counter, context: context) }
     }
 
     public func start() async throws {
@@ -88,11 +92,14 @@ public final class FixtureModule: ShellModule {
     /// Waits for an Add in progress, then refuses new ones, so nothing writes the module's data after it stops.
     public func stop() async {
         await counter.close()
+        await screen.drop()
         context.logger.info("Fixture stopped")
     }
 
+    /// Hands the view the session's model rather than a new one. The destination comes from the session each time: it
+    /// belongs to this opening of the screen, not to the model.
     @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
-        AnyView(FixtureView(model: FixtureViewModel(counter: counter, context: context), lifecycle: lifecycle, destination: session.destination))
+        AnyView(FixtureView(model: screen.model(for: session), lifecycle: lifecycle, destination: session.destination))
     }
 }
 
@@ -130,6 +137,8 @@ extension FixtureModule: ShellModuleRouting {
 }
 
 extension FixtureModule: ShellModuleSettingsUI {
+    /// A fresh model each time is fine here, unlike `makeRootView`: the shell pushes this screen below its Settings, and a
+    /// lock closes pushed screens, so it never comes back to be rebuilt. Its state is the saved setting, read on appear.
     @MainActor public func makeSettingsView() -> AnyView {
         AnyView(FixtureSettingsView(model: FixtureSettingsModel(context: context)))
     }
@@ -226,6 +235,8 @@ actor FixtureCounter {
     private(set) var step = FixtureSettings.defaultValue.step
     private(set) var reply: String?
     private(set) var problem: String?
+    /// Typed on the screen and never saved: it lives only in this model, so it shows whether the model survived a lock.
+    var note = ""
 
     /// Touches no files; the screen calls `load()`.
     init(counter: FixtureCounter, context: ModuleContext) {
@@ -253,7 +264,9 @@ actor FixtureCounter {
         do { step = try await value.step } catch { problem = "Could not read settings." }
     }
 
-    private(set) var fullScreen = false
+    /// Read from the shell, never kept here: the shell leaves full screen on its own (its handle, or the screen closing),
+    /// and this model outlives the screen, so a copy would go stale.
+    var fullScreen: Bool { context.shell.isFullScreen }
 
     /// Each Add's save is in order on the counter actor, so the file is always right. Two Adds that finish close together
     /// may come back to the main actor in either order, so the screen can show the older count for a moment, until the
@@ -270,8 +283,7 @@ actor FixtureCounter {
     }
 
     func toggleFullScreen() {
-        fullScreen.toggle()
-        context.shell.requestFullScreen(fullScreen)
+        context.shell.requestFullScreen(!fullScreen)
     }
 
     func ping() async {
@@ -310,7 +322,9 @@ actor FixtureCounter {
 }
 
 struct FixtureView: View {
-    @State var model: FixtureViewModel
+    /// Owned by the module instance, so `@Bindable`, never `@State`: `@State` would keep the first model it was given
+    /// for as long as this view lives, even after the module hands out another.
+    @Bindable var model: FixtureViewModel
     var lifecycle: FixtureLifecycleCounts
     var destination: String?
 
@@ -324,6 +338,9 @@ struct FixtureView: View {
             Text(model.count.map { "Count: \($0)" } ?? "Count: …")
                 .font(.title2.monospacedDigit())
                 .accessibilityIdentifier("fixtureCount")
+            TextField("Note", text: $model.note)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("fixtureNote")
             Button("Add \(model.step)") { Task { await model.increment() } }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("fixtureIncrement")
@@ -363,7 +380,8 @@ struct FixtureView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(28)
-        .task { await model.load() }
+        // Keyed to the model, so a new session's model loads even if SwiftUI kept this view.
+        .task(id: ObjectIdentifier(model)) { await model.load() }
     }
 }
 

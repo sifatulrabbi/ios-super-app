@@ -32,11 +32,15 @@ public final class TemplateModule: ShellModule {
 
     private let context: ModuleContext
     private let store: TemplateStore
+    /// The screen's state lives here, in the instance, not in the view: the shell builds the screen again after every PIN
+    /// lock, and `@State` in it starts over each time. See "Screen state" in AUTHORING.md.
+    let screen: SessionScreenModel<TemplateViewModel>
 
     /// Builds nothing heavy and touches no files: the host builds one instance per start attempt.
     public init(context: ModuleContext) {
         self.context = context
         store = TemplateStore(directory: context.storage.rootURL)
+        screen = SessionScreenModel { _ in TemplateViewModel(context: context) }
     }
 
     /// Proves the module can use what it needs before it reports ready: its data opens and its settings read.
@@ -48,11 +52,14 @@ public final class TemplateModule: ShellModule {
 
     /// Called once per instance, possibly after a start that threw, timed out, or was cancelled partway.
     public func stop() async {
+        // Lets the screen's model go, so nothing it holds outlives this run.
+        await screen.drop()
         context.logger.info("Template stopped")
     }
 
+    /// Hands the view the session's model, made once and kept by `screen`; never a new model per call.
     @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
-        AnyView(TemplateView(model: TemplateViewModel(context: context)))
+        AnyView(TemplateView(model: screen.model(for: session)))
     }
 }
 
@@ -116,7 +123,7 @@ struct TemplateStore: Sendable {
         try JSONEncoder().encode(data).write(to: file, options: [.atomic, .completeFileProtection])
     }
 
-    /// Counts one visit and returns the saved data. `@concurrent`, so the file work never runs on the main actor even
+    /// Counts one session and returns the saved data. `@concurrent`, so the file work never runs on the main actor even
     /// when the screen calls it.
     @concurrent func recordVisit() async throws -> TemplateData {
         var data = try load()
@@ -126,23 +133,43 @@ struct TemplateStore: Sendable {
     }
 }
 
+/// The screen's state for one session. The module holds it (see `TemplateModule.screen`), so it outlives the screen's
+/// views: a lock, or leaving for Home and coming back, finds the same model.
 @MainActor @Observable final class TemplateViewModel {
     private let context: ModuleContext
-    private let store: TemplateStore
+    private let recordVisit: @Sendable () async throws -> TemplateData
     private(set) var greeting = TemplateSettings.defaultValue.greeting
+    /// Sessions counted so far, saved in private storage (as `visits`).
     private(set) var visits = 0
     private(set) var problem: String?
+    /// Whether this session was counted (or is being counted).
+    private var counted = false
 
-    init(context: ModuleContext) {
+    /// `recordVisit` is for tests; the screen saves through the store.
+    init(context: ModuleContext, recordVisit: (@Sendable () async throws -> TemplateData)? = nil) {
         self.context = context
-        store = TemplateStore(directory: context.storage.rootURL)
+        let store = TemplateStore(directory: context.storage.rootURL)
+        self.recordVisit = recordVisit ?? { try await store.recordVisit() }
     }
 
+    /// Runs each time the screen is built, which includes after every unlock, so it must be safe to repeat. The greeting is
+    /// read again each time. The session counts once per model: this model serves one session for one run of the module,
+    /// so a lock or a return from Home doesn't count, and a new session (after closing the old one in Recents) does. A
+    /// restart or relaunch that restores the same session makes a new model, so it counts that session again.
     func load() async {
         do {
             greeting = try await context.settings.value(TemplateSettings.self).greeting
-            // The file work runs off the main actor; only the result is assigned here.
-            visits = try await store.recordVisit().visits
+            if !counted {
+                // Set before the await, so a second load that starts meanwhile doesn't count the same session.
+                counted = true
+                do {
+                    // The file work runs off the main actor; only the result is assigned here.
+                    visits = try await recordVisit().visits
+                } catch {
+                    counted = false
+                    throw error
+                }
+            }
             problem = nil
         } catch {
             // Never show the error itself: it may hold module data.
@@ -152,15 +179,17 @@ struct TemplateStore: Sendable {
 }
 
 struct TemplateView: View {
-    @State var model: TemplateViewModel
+    /// Owned by the module instance, so a plain property (or `@Bindable` when the view needs bindings), never `@State`.
+    var model: TemplateViewModel
 
     var body: some View {
         VStack(spacing: 12) {
             Text(model.greeting).font(.title.bold())
-            Text("Opened \(model.visits) times").foregroundStyle(.secondary)
+            Text("Sessions: \(model.visits)").foregroundStyle(.secondary)
             if let problem = model.problem { Text(problem).foregroundStyle(.red) }
         }
         .padding(28)
-        .task { await model.load() }
+        // Keyed to the model, so a new session's model loads even if SwiftUI kept this view.
+        .task(id: ObjectIdentifier(model)) { await model.load() }
     }
 }
