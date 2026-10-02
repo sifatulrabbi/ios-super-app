@@ -24,15 +24,34 @@ struct ShellWorkspaceMigrationTests {
             DROP TABLE module_settings;
             DROP TABLE module_sessions;
             DROP TABLE module_migrations;
-            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations');
+            DROP TABLE notifications;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications');
             """)
         #expect(try SQL.tables(database) == ["workspace_metadata"])
 
         try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
 
-        #expect(try SQL.tables(database).isSuperset(of: ["workspace_metadata", "module_state", "module_settings", "module_sessions", "module_migrations"]))
+        #expect(try SQL.tables(database).isSuperset(of: ["workspace_metadata", "module_state", "module_settings", "module_sessions", "module_migrations", "notifications"]))
         #expect(try SQL.strings(database, "SELECT workspace_id || ':' || workos_user_id || ':' || created_at_ms FROM workspace_metadata") == ["\(Self.workspaceID):user_server:1800000000000"])
-        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations ORDER BY identifier") == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions", "workspace-v4-module-migrations"])
+        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations ORDER BY identifier") == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions", "workspace-v4-module-migrations", "workspace-v5-notifications"])
+    }
+
+    @Test func aWorkspaceFromTheMigrationsBuildGainsTheNotificationsTableWithItsRowsUntouched() async throws {
+        let (service, root, database) = try await readyWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // What an ISA-22/23 build left: v1 to v4, with settings and a journal row.
+        try SQL.exec(database, """
+            DROP TABLE notifications;
+            DELETE FROM grdb_migrations WHERE identifier = 'workspace-v5-notifications';
+            INSERT INTO module_settings (module_id, schema_version, payload_json, updated_at_ms) VALUES ('dev.fixture', 1, '{"step":10}', 1);
+            INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms) VALUES ('m1', 'dev.fixture', 1, 2, 'completed', 1);
+            """)
+
+        try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+
+        #expect(try SQL.tables(database).contains("notifications"))
+        #expect(try SQL.strings(database, "SELECT payload_json FROM module_settings") == [#"{"step":10}"#])
+        #expect(try SQL.strings(database, "SELECT state FROM module_migrations") == ["completed"])
     }
 
     @Test func aWorkspaceFromTheFirstModuleBuildGainsTheSessionsTableWithItsRowsUntouched() async throws {
@@ -42,7 +61,8 @@ struct ShellWorkspaceMigrationTests {
         try SQL.exec(database, """
             DROP TABLE module_sessions;
             DROP TABLE module_migrations;
-            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v3-sessions', 'workspace-v4-module-migrations');
+            DROP TABLE notifications;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications');
             INSERT INTO module_state (module_id, enabled, updated_at_ms) VALUES ('dev.fixture', 0, 1);
             """)
 
@@ -91,7 +111,8 @@ struct ShellWorkspaceMigrationTests {
             DROP TABLE module_settings;
             DROP TABLE module_sessions;
             DROP TABLE module_migrations;
-            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations');
+            DROP TABLE notifications;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications');
             UPDATE workspace_metadata SET workos_user_id = 'another_user';
             """)
 

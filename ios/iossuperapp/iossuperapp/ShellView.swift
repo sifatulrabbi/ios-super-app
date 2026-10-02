@@ -185,11 +185,62 @@ struct SettingsView: View {
     }
 }
 
-/// Placeholder until ISA-10 builds the per-account Notification Center.
+/// The account's Notification Center, newest first. Entries can be marked read or unread; V1 has no delete.
 struct NotificationsView: View {
+    let center: ShellNotifications
+    /// Display names by module ID. A module missing from this build shows its ID instead.
+    let moduleNames: [ModuleID: String]
+
     var body: some View {
-        ContentUnavailableView("No notifications yet", systemImage: "bell", description: Text("Messages from your modules will appear here."))
-            .navigationTitle("Notifications")
+        Group {
+            if center.entries.isEmpty {
+                ContentUnavailableView("No notifications yet", systemImage: "bell", description: Text("Messages from your modules will appear here."))
+            } else {
+                List(center.entries) { entry in
+                    row(entry)
+                }
+            }
+        }
+        .navigationTitle("Notifications")
+        .safeAreaInset(edge: .bottom) {
+            if let problem = center.problem {
+                Text(problem).font(.footnote).foregroundStyle(.red).padding().accessibilityIdentifier("notificationsProblem")
+            }
+        }
+    }
+
+    private func row(_ entry: NotificationRecord) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Circle()
+                .fill(entry.isRead ? Color.clear : Color.accentColor)
+                .frame(width: 10, height: 10)
+                .padding(.top, 6)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.title).font(entry.isRead ? .body : .body.bold())
+                    // The dot and bold weight are visual only; VoiceOver hears the state with the title.
+                    .accessibilityLabel(entry.isRead ? entry.title : "Unread: \(entry.title)")
+                    .accessibilityIdentifier("notificationTitle")
+                if !entry.body.isEmpty {
+                    Text(entry.body).font(.subheadline).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 4) {
+                    Text(moduleNames[entry.moduleID] ?? entry.moduleID.rawValue)
+                    Text("·")
+                    Text(Date(timeIntervalSince1970: Double(entry.createdAtMilliseconds) / 1_000), format: .relative(presentation: .named))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(entry.isRead ? "Mark as unread" : "Mark as read") {
+                Task { await center.setRead(!entry.isRead, id: entry.id) }
+            }
+            .font(.caption)
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier(entry.isRead ? "notificationMarkUnread" : "notificationMarkRead")
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 

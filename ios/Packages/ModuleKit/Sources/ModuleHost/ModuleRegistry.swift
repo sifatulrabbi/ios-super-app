@@ -73,9 +73,13 @@ public protocol ModuleWorkspace: Sendable {
     func storageConfirmed(for descriptor: ModuleDescriptor) async
     /// Removes the module's private data, settings, and sessions for this account only. The module is stopped first.
     func clearData(for descriptor: ModuleDescriptor) async throws
+    /// The account's Notification Center, or nil when this workspace has none (modules then can't post).
+    var notificationInbox: (any NotificationInbox)? { get }
 }
 
 extension ModuleWorkspace {
+    public var notificationInbox: (any NotificationInbox)? { nil }
+
     /// Workspaces without migration support just hand out the current root.
     public func prepareStorage(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?) async throws -> URL {
         try await storageRoot(for: descriptor)

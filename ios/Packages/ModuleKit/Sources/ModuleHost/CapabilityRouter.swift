@@ -60,11 +60,6 @@ struct RunCapabilityBus: CapabilityBus {
     }
 }
 
-/// Stands in until ISA-10 builds the real notification service.
-struct UnavailableNotificationService: ModuleNotificationService {
-    func deliver(_ notification: ModuleNotification) async throws { throw ShellServiceError.notAvailableYet }
-}
-
 /// Stands in until ISA-10 builds the real permission service.
 struct UnavailablePermissionService: ModulePermissionService {
     func status(of permission: SystemPermission) async -> PermissionStatus { .notDetermined }

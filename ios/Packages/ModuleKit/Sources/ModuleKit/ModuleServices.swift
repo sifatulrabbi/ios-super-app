@@ -76,19 +76,46 @@ public enum ShellServiceError: Error, Equatable {
     case notAvailableYet
 }
 
+/// What a module asks the shell to put in the account's Notification Center. The shell adds the ID, module, and time.
 public struct ModuleNotification: Sendable, Equatable {
+    public static let maxTitleLength = 120
+    public static let maxBodyLength = 1_000
+    public static let maxDestinationLength = 256
+
     public let title: String
     public let body: String
+    /// Where a tap should take the user inside the module. Opaque to the shell; the module validates it when opened.
+    public let destination: String?
+    /// Also show it as an iOS notification when permission was already granted. The shell never prompts for this.
+    /// Not acted on yet: iOS delivery arrives in ISA-10's second slice; until then only the in-app entry is made.
+    public let alsoDeliverToSystem: Bool
 
-    public init(title: String, body: String) {
+    public init(title: String, body: String, destination: String? = nil, alsoDeliverToSystem: Bool = false) {
         self.title = title
         self.body = body
+        self.destination = destination
+        self.alsoDeliverToSystem = alsoDeliverToSystem
+    }
+
+    public func validate() throws(NotificationError) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, title.count <= Self.maxTitleLength else { throw .invalid("title must be 1–\(Self.maxTitleLength) characters") }
+        guard body.count <= Self.maxBodyLength else { throw .invalid("body must be at most \(Self.maxBodyLength) characters") }
+        if let destination, destination.isEmpty || destination.count > Self.maxDestinationLength {
+            throw .invalid("destination must be 1–\(Self.maxDestinationLength) characters")
+        }
     }
 }
 
-/// Asks the shell to record and deliver a notification for this module.
+public enum NotificationError: Error, Equatable {
+    case invalid(String)
+    /// The module has stopped; a stopped instance can't post.
+    case runClosed
+}
+
+/// Asks the shell to record a notification in the account's Notification Center. Returns its ID.
 public protocol ModuleNotificationService: Sendable {
-    func deliver(_ notification: ModuleNotification) async throws
+    @discardableResult func post(_ notification: ModuleNotification) async throws -> String
 }
 
 /// A system permission a module may need. Add cases only when a real module needs one.

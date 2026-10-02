@@ -88,6 +88,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// Set when a session could not be opened, closed, or read; cleared by the next success.
     public private(set) var sessionProblem: String?
     private var sessionsByModule: [ModuleID: ModuleSessionRecord] = [:]
+    /// The open workspace's Notification Center: the Notifications screen and the unread count on Home.
+    public let notifications = ShellNotifications()
 
     public init(
         registry: ModuleRegistry,
@@ -112,6 +114,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
                 await host.stopActive()
             }
             host.workspace = workspace
+            host.notifications.attach(workspace.notificationInbox, account: workspace.account)
             await host.load()
         }
     }
@@ -488,6 +491,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         pendingTitles = [:]
         sessionProblem = nil
         openModule = nil
+        notifications.detach()
         publishRecents()
         publish()
         let stops = stopping.compactMap { lanes[$0]?.requestStop() }
@@ -530,7 +534,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
                 if self?.openModule == id { self?.openModule = nil }
             },
             onActivityTitle: { [weak self] id, title in self?.setActivityTitle(title, for: id) },
-            onFullScreen: { [weak self] id, on in self?.requestFullScreen(on, for: id) }
+            onFullScreen: { [weak self] id, on in self?.requestFullScreen(on, for: id) },
+            onNotificationPosted: { [weak self] in self?.notifications.didPost() }
         )
         lanes[id] = lane
         return lane
@@ -561,6 +566,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private let onReturnHome: @MainActor (ModuleID) -> Void
     private let onActivityTitle: @MainActor (ModuleID, String?) -> Void
     private let onFullScreen: @MainActor (ModuleID, Bool) -> Void
+    private let onNotificationPosted: @MainActor @Sendable () -> Void
 
     /// The open run: from building the instance until it is closed, right before `stop()`.
     private var run: ModuleRun?
@@ -588,7 +594,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         onChange: @escaping @MainActor () -> Void,
         onReturnHome: @escaping @MainActor (ModuleID) -> Void,
         onActivityTitle: @escaping @MainActor (ModuleID, String?) -> Void,
-        onFullScreen: @escaping @MainActor (ModuleID, Bool) -> Void
+        onFullScreen: @escaping @MainActor (ModuleID, Bool) -> Void,
+        onNotificationPosted: @escaping @MainActor @Sendable () -> Void
     ) {
         self.entry = entry
         self.startupLimit = startupLimit
@@ -599,6 +606,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         self.onReturnHome = onReturnHome
         self.onActivityTitle = onActivityTitle
         self.onFullScreen = onFullScreen
+        self.onNotificationPosted = onNotificationPosted
     }
 
     var health: ModuleHealth {
@@ -715,7 +723,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
                     self.onFullScreen(descriptor.id, on)
                 }
             ),
-            notifications: UnavailableNotificationService(),
+            notifications: RunNotificationService(run: run, inbox: workspace.notificationInbox, onPosted: onNotificationPosted),
             permissions: UnavailablePermissionService()
         ))
         let work = Task.detached { try await module.start() }

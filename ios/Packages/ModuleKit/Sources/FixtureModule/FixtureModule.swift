@@ -156,6 +156,16 @@ struct FixtureCounter: Sendable {
 
     func showBadge() { context.shell.setBadge(count) }
     func returnHome() { context.shell.returnHome() }
+
+    /// Posts the current count into the account's Notification Center.
+    func notify() async {
+        do {
+            try await context.notifications.post(ModuleNotification(title: "Fixture count", body: "The count is \(count).", destination: "count"))
+            problem = nil
+        } catch {
+            problem = "Could not post a notification."
+        }
+    }
 }
 
 struct FixtureView: View {
@@ -177,6 +187,8 @@ struct FixtureView: View {
             }
             Button("Show count as badge") { model.showBadge() }
                 .accessibilityIdentifier("fixtureBadge")
+            Button("Notify") { Task { await model.notify() } }
+                .accessibilityIdentifier("fixtureNotify")
             Button("Back to Home") { model.returnHome() }
                 .accessibilityIdentifier("fixtureHome")
             Button(model.fullScreen ? "Leave full screen" : "Full screen") { model.toggleFullScreen() }

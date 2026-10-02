@@ -440,6 +440,24 @@ actor LocalAccountSetupService: LocalSetupServicing {
                 )
                 """)
         }
+        migrator.registerMigration("workspace-v5-notifications") { db in
+            // The account's Notification Center. V1 has no delete or retention: rows are only added and marked read or unread.
+            // Clear Module Data keeps them, so a module's history outlives its data.
+            try db.execute(sql: """
+                CREATE TABLE notifications (
+                    notification_id TEXT NOT NULL PRIMARY KEY,
+                    module_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    destination TEXT,
+                    created_at_ms INTEGER NOT NULL,
+                    read_at_ms INTEGER
+                )
+                """)
+            // Newest first is (created_at_ms, rowid): rowid only grows because nothing is deleted, so it orders posts made in
+            // the same millisecond, which ULIDs don't. An index on created_at_ms already carries rowid.
+            try db.execute(sql: "CREATE INDEX notifications_newest_first ON notifications (created_at_ms)")
+        }
         for migration in extra { migrator.registerMigration(migration.identifier, migrate: migration.migrate) }
         return migrator
     }
