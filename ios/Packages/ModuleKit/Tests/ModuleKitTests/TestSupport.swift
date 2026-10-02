@@ -492,11 +492,71 @@ final class MemoryNotificationInbox: NotificationInbox {
     }
 }
 
-/// Waits for a condition the host reaches asynchronously, failing after two seconds.
+/// How long `eventually` keeps polling. Generous on purpose (ISA-47): a full parallel `swift test` run shares one main actor
+/// across every host test, so a step that takes microseconds alone can wait seconds for its turn. A passing wait returns
+/// as soon as its condition holds, so the bound costs nothing unless something is really broken.
+let eventuallyLimit: Duration = .seconds(30)
+
+/// Waits for a condition the host reaches asynchronously, failing after `eventuallyLimit` of wall-clock time or when the
+/// test is cancelled. Use it for state that can't be observed (fakes behind a lock); for the host's own observable state,
+/// `whenObserved` wakes on the change itself.
 @MainActor func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-    for _ in 0..<2_000 {
+    let deadline = ContinuousClock.now.advanced(by: eventuallyLimit)
+    while ContinuousClock.now < deadline, !Task.isCancelled {
         if condition() { return }
         try? await Task.sleep(for: .milliseconds(1))
     }
+    if condition() { return }
     Issue.record("Condition never became true", sourceLocation: sourceLocation)
+}
+
+/// Waits until `condition`, which must read only the host's observable state (`tiles`, `health(_:)`, `openModule`, ...),
+/// holds. It re-checks only when that state changes, so it waits on the change itself rather than on a polling interval
+/// with a limit. It has no limit of its own: give the test a `.timeLimit`, whose cancellation ends the wait with an issue.
+@MainActor func whenObserved(_ condition: @escaping @MainActor () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+    while !condition() {
+        guard !Task.isCancelled else {
+            Issue.record("Condition never became true before the test was cancelled", sourceLocation: sourceLocation)
+            return
+        }
+        await nextObservedChange(of: condition)
+    }
+}
+
+/// Returns after the next change to the observable state `condition` reads, at once if the condition already holds, or
+/// when the task is cancelled.
+@MainActor private func nextObservedChange(of condition: @escaping @MainActor () -> Bool) async {
+    let wake = Wake()
+    await withTaskCancellationHandler {
+        await withCheckedContinuation { continuation in
+            wake.arm(continuation)
+            let met = withObservationTracking { condition() } onChange: { wake.fire() }
+            if met { wake.fire() }
+        }
+    } onCancel: {
+        wake.fire()
+    }
+}
+
+/// Resumes one waiter exactly once, whichever of "armed" and "fired" comes first.
+private final class Wake: Sendable {
+    private let state = Mutex<(continuation: CheckedContinuation<Void, Never>?, fired: Bool)>((nil, false))
+
+    func arm(_ continuation: CheckedContinuation<Void, Never>) {
+        let resumeNow = state.withLock { s -> Bool in
+            if s.fired { return true }
+            s.continuation = continuation
+            return false
+        }
+        if resumeNow { continuation.resume() }
+    }
+
+    func fire() {
+        let continuation = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.fired = true
+            defer { s.continuation = nil }
+            return s.continuation
+        }
+        continuation?.resume()
+    }
 }
