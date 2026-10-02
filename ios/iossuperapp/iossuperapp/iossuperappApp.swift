@@ -10,14 +10,17 @@ import UserNotifications
 
 @main
 struct iossuperappApp: App {
+    /// The one presenter iOS calls. Held here because the notification center keeps its delegate weakly.
+    private let notifications = NotificationPresenter(routes: PendingNotificationRoute())
+
     init() {
         // Set before launch finishes, so a notification arriving while the app is open is presented by the shell.
-        UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
+        UNUserNotificationCenter.current().delegate = notifications
     }
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(notifications: notifications)
         }
     }
 }

@@ -21,9 +21,8 @@ nonisolated struct PendingNotification: Equatable, Sendable {
 
 /// Where a tapped notification waits. Only Home takes it, and Home exists only after the PIN, so routing always comes after
 /// unlocking. A tap made while locked, or before launch finished, waits here until then.
+/// The app's entry point makes one and hands it to the notification presenter and the shell.
 @MainActor @Observable final class PendingNotificationRoute {
-    static let shared = PendingNotificationRoute()
-
     enum Decision: Equatable {
         case none
         case route(notificationID: String)

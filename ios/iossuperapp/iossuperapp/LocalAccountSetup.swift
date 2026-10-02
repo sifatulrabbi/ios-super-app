@@ -179,7 +179,7 @@ nonisolated protocol LocalSetupServicing: Sendable {
 }
 
 actor LocalAccountSetupService: LocalSetupServicing {
-    private let rootURL: URL
+    let rootURL: URL
     private let credentialStore: any PINCredentialStoring
     private let pinHasher: any PINHashing
     private let makeWorkspaceID: @Sendable () throws -> String
@@ -189,6 +189,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
     private let extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)]
     /// Shapes the backup a migration takes. Tests use it to simulate low free space or a kill midway.
     private let configureBackup: @Sendable (inout ShellDatabaseBackup) -> Void
+    /// The file operations account erase and its sweep use; a test passes one that stops the app at any step (ISA-36).
+    private let files: FileOps
 
     init(
         rootURL: URL,
@@ -198,7 +200,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
         bootClock: BootClock = .system,
         extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [],
-        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }
+        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in },
+        files: FileOps = .live
     ) {
         self.rootURL = rootURL
         self.credentialStore = credentialStore
@@ -208,6 +211,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
         self.bootClock = bootClock
         self.extraWorkspaceMigrations = extraWorkspaceMigrations
         self.configureBackup = configureBackup
+        self.files = files
     }
 
     /// Puts the last-good copy of a ready account's `shell.sqlite` back, moving the current files aside. Never automatic:
@@ -343,8 +347,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
         let folder = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
         let erasing = erasingURL(workspaceID)
-        if FileManager.default.fileExists(atPath: folder.path) {
-            try FileManager.default.moveItem(at: folder, to: erasing)
+        if files.fileExists(atPath: folder.path) {
+            try files.moveItem(at: folder, to: erasing)
         }
         try finishErasure(workspaceID: workspaceID, registry: registry)
     }
@@ -354,14 +358,15 @@ actor LocalAccountSetupService: LocalSetupServicing {
     }
 
     private func finishErasure(workspaceID: String, registry: DatabaseQueue) throws {
+        try files.checkpoint("finishErasure.deleteRegistryRows")
         try registry.write { db in
             try db.execute(sql: "DELETE FROM pin_retry_state WHERE workspace_id = ?", arguments: [workspaceID])
             try db.execute(sql: "DELETE FROM local_accounts WHERE workspace_id = ?", arguments: [workspaceID])
         }
         try credentialStore.remove(workspaceID: workspaceID)
         let erasing = erasingURL(workspaceID)
-        if FileManager.default.fileExists(atPath: erasing.path) {
-            try FileManager.default.removeItem(at: erasing)
+        if files.fileExists(atPath: erasing.path) {
+            try files.removeItem(at: erasing)
         }
     }
 
@@ -370,12 +375,12 @@ actor LocalAccountSetupService: LocalSetupServicing {
     /// any account from signing in or the picker from listing the others (ISA-31 review).
     private func finishErasures() {
         let accounts = rootURL.appendingPathComponent("Accounts", isDirectory: true)
-        let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: accounts.path)) ?? []).compactMap { name -> String? in
+        let leftovers = ((try? files.contentsOfDirectory(atPath: accounts.path)) ?? []).compactMap { name -> String? in
             guard name.hasPrefix(".erasing-") else { return nil }
             let workspaceID = String(name.dropFirst(".erasing-".count))
             return ULID.isCanonical(workspaceID) ? workspaceID : nil
         }
-        guard !leftovers.isEmpty, FileManager.default.fileExists(atPath: registryURL.path),
+        guard !leftovers.isEmpty, files.fileExists(atPath: registryURL.path),
               let registry = try? openRegistry(at: registryURL) else { return }
         for workspaceID in leftovers { try? finishErasure(workspaceID: workspaceID, registry: registry) }
     }
@@ -521,50 +526,6 @@ actor LocalAccountSetupService: LocalSetupServicing {
         try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: accountsURL.path)
     }
 
-    /// The global registry, `global.sqlite`. It and every file beside it get `.complete` Data Protection here (and the
-    /// root folder in `prepareRoot`), so the saved emails are unreadable while the iPhone is locked; the root is also
-    /// excluded from backup. Covered by `entireStoreIsExcludedFromBackupAndProtected`.
-    private func openRegistry(at url: URL) throws -> DatabaseQueue {
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
-        }
-        let queue = try DatabaseQueue(path: url.path)
-        var migrator = DatabaseMigrator()
-        migrator.registerMigration("registry-v1") { db in
-            try db.execute(sql: """
-                CREATE TABLE local_accounts (
-                    workspace_id TEXT NOT NULL PRIMARY KEY,
-                    workos_user_id TEXT NOT NULL UNIQUE,
-                    setup_state TEXT NOT NULL CHECK (setup_state IN ('pending_pin', 'ready')),
-                    created_at_ms INTEGER NOT NULL,
-                    last_used_at_ms INTEGER NOT NULL
-                )
-                """)
-        }
-        migrator.registerMigration("registry-v2-pin-retry") { db in
-            try db.execute(sql: """
-                CREATE TABLE pin_retry_state (
-                    workspace_id TEXT NOT NULL PRIMARY KEY REFERENCES local_accounts(workspace_id) ON DELETE CASCADE,
-                    failed_attempts INTEGER NOT NULL CHECK (failed_attempts >= 0),
-                    locked_at_ms INTEGER,
-                    lockout_ms INTEGER CHECK (lockout_ms IS NULL OR lockout_ms > 0),
-                    CHECK ((locked_at_ms IS NULL) = (lockout_ms IS NULL))
-                )
-                """)
-        }
-        migrator.registerMigration("registry-v3-pin-retry-boot-clock") { db in
-            try db.execute(sql: "ALTER TABLE pin_retry_state ADD COLUMN locked_boot_id TEXT")
-            try db.execute(sql: "ALTER TABLE pin_retry_state ADD COLUMN locked_at_uptime_ms INTEGER")
-        }
-        migrator.registerMigration("registry-v4-account-email") { db in
-            // ISA-38: the picker's label. Rows from before stay NULL until the account's next successful bootstrap.
-            try db.execute(sql: "ALTER TABLE local_accounts ADD COLUMN email TEXT")
-        }
-        try migrator.migrate(queue)
-        try protectExistingFiles(in: rootURL)
-        return queue
-    }
-
     private func prepareAndValidateWorkspace(_ account: AccountRow, allowCreation: Bool) throws {
         let databaseURL = shellDatabaseURL(account.workspaceID)
         let directory = databaseURL.deletingLastPathComponent()
@@ -651,104 +612,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
         }
     }
 
-    /// Ordered, additive `shell.sqlite` migrations. Never edit an applied migration; add a new one.
-    private static func workspaceMigrator(for account: AccountRow, extra: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = []) -> DatabaseMigrator {
-        var migrator = DatabaseMigrator()
-        migrator.registerMigration("workspace-v1") { db in
-            try db.execute(sql: """
-                CREATE TABLE workspace_metadata (
-                    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-                    workspace_id TEXT NOT NULL,
-                    workos_user_id TEXT NOT NULL,
-                    created_at_ms INTEGER NOT NULL
-                )
-                """)
-            try db.execute(sql: "INSERT INTO workspace_metadata (singleton_id, workspace_id, workos_user_id, created_at_ms) VALUES (1, ?, ?, ?)", arguments: [account.workspaceID, account.accountID, account.createdAtMilliseconds])
-        }
-        migrator.registerMigration("workspace-v2-modules") { db in
-            // One row per module the account has made a choice about. No row means the module's enabledByDefault applies.
-            // Rows for modules missing from the current build are kept, so a later build that has the module again finds the choice.
-            try db.execute(sql: """
-                CREATE TABLE module_state (
-                    module_id TEXT NOT NULL PRIMARY KEY,
-                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-                    last_release_version TEXT,
-                    updated_at_ms INTEGER NOT NULL
-                )
-                """)
-            try db.execute(sql: """
-                CREATE TABLE module_settings (
-                    module_id TEXT NOT NULL PRIMARY KEY,
-                    schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
-                    payload_json TEXT NOT NULL,
-                    updated_at_ms INTEGER NOT NULL
-                )
-                """)
-        }
-        migrator.registerMigration("workspace-v3-sessions") { db in
-            // Module sessions for Recents. Closed sessions are kept rather than deleted; V1 allows one open session per module.
-            try db.execute(sql: """
-                CREATE TABLE module_sessions (
-                    session_id TEXT NOT NULL PRIMARY KEY,
-                    module_id TEXT NOT NULL,
-                    activity_title TEXT,
-                    created_at_ms INTEGER NOT NULL,
-                    last_active_at_ms INTEGER NOT NULL,
-                    state TEXT NOT NULL CHECK (state IN ('open', 'closed'))
-                )
-                """)
-            try db.execute(sql: "CREATE UNIQUE INDEX module_sessions_one_open_per_module ON module_sessions (module_id) WHERE state = 'open'")
-        }
-        migrator.registerMigration("workspace-v4-module-migrations") { db in
-            // The module data migration journal. Recovery decides from the folders on disk; these rows only pair them up.
-            try db.execute(sql: """
-                CREATE TABLE module_migrations (
-                    migration_id TEXT NOT NULL PRIMARY KEY,
-                    module_id TEXT NOT NULL,
-                    from_schema INTEGER NOT NULL,
-                    to_schema INTEGER NOT NULL,
-                    state TEXT NOT NULL CHECK (state IN ('started', 'switched', 'completed', 'failed')),
-                    started_at_ms INTEGER NOT NULL,
-                    finished_at_ms INTEGER,
-                    error_code TEXT,
-                    switched_launch TEXT,
-                    confirmed_launch TEXT
-                )
-                """)
-        }
-        migrator.registerMigration("workspace-v5-notifications") { db in
-            // The account's Notification Center. V1 has no delete or retention: rows are only added and marked read or unread.
-            // Clear Module Data keeps them, so a module's history outlives its data.
-            try db.execute(sql: """
-                CREATE TABLE notifications (
-                    notification_id TEXT NOT NULL PRIMARY KEY,
-                    module_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    destination TEXT,
-                    created_at_ms INTEGER NOT NULL,
-                    read_at_ms INTEGER
-                )
-                """)
-            // Newest first is (created_at_ms, rowid): rowid only grows because nothing is deleted, so it orders posts made in
-            // the same millisecond, which ULIDs don't. An index on created_at_ms already carries rowid.
-            try db.execute(sql: "CREATE INDEX notifications_newest_first ON notifications (created_at_ms)")
-        }
-        migrator.registerMigration("workspace-v6-shell-settings") { db in
-            // The shell's own per-account choices, such as auto-lock. Module settings stay in module_settings.
-            try db.execute(sql: """
-                CREATE TABLE shell_settings (
-                    key TEXT NOT NULL PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at_ms INTEGER NOT NULL
-                )
-                """)
-        }
-        for migration in extra { migrator.registerMigration(migration.identifier, migrate: migration.migrate) }
-        return migrator
-    }
-
-    private func protectExistingFiles(in directory: URL) throws {
+    func protectExistingFiles(in directory: URL) throws {
         let files = FileManager.default
         for file in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
             try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: file.path)
@@ -761,73 +625,9 @@ private nonisolated enum UnlockGate {
     case recorded(lockoutMilliseconds: Int64?)
 }
 
-private nonisolated struct RetryState {
-    var failedAttempts: Int
-    var lockout: PINLockout?
-
-    static func load(_ db: Database, workspaceID: String) throws -> RetryState {
-        guard let row = try Row.fetchOne(db, sql: "SELECT failed_attempts, locked_at_ms, lockout_ms, locked_boot_id, locked_at_uptime_ms FROM pin_retry_state WHERE workspace_id = ?", arguments: [workspaceID]) else {
-            return RetryState(failedAttempts: 0)
-        }
-        var state = RetryState(failedAttempts: row["failed_attempts"])
-        if let lockedAt: Int64 = row["locked_at_ms"], let duration: Int64 = row["lockout_ms"] {
-            // Boot ID and time since boot only count as a pair. Rows written before registry-v3 (or damaged rows)
-            // missing either one fall back to the wall clock instead of measuring from zero.
-            let uptime: Int64? = row["locked_at_uptime_ms"]
-            let bootID: String? = uptime == nil ? nil : row["locked_boot_id"]
-            state.lockout = PINLockout(startedAt: ClockReading(wallMilliseconds: lockedAt, bootID: bootID, uptimeMilliseconds: uptime ?? 0), durationMilliseconds: duration)
-        }
-        return state
-    }
-
-    /// The one lockout check shared by unlock() and lockoutRemaining(). Writes: it saves the running lockout re-anchored
-    /// to this boot and returns the time left, or clears an expired lockout here (unsaved) and returns nil. Saving on every
-    /// check matters: without it, a lockout carried over a reboot with a backward clock reads "no time passed" forever.
-    mutating func reanchorActiveLockout(_ db: Database, workspaceID: String, now: ClockReading) throws -> Int64? {
-        guard let active = lockout else { return nil }
-        let remaining = active.remainingMilliseconds(at: now)
-        guard remaining > 0 else {
-            lockout = nil
-            return nil
-        }
-        lockout = active.reanchored(at: now)
-        try save(db, workspaceID: workspaceID)
-        return remaining
-    }
-
-    func save(_ db: Database, workspaceID: String) throws {
-        try db.execute(sql: """
-            INSERT INTO pin_retry_state (workspace_id, failed_attempts, locked_at_ms, lockout_ms, locked_boot_id, locked_at_uptime_ms) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT (workspace_id) DO UPDATE SET failed_attempts = excluded.failed_attempts, locked_at_ms = excluded.locked_at_ms, lockout_ms = excluded.lockout_ms, locked_boot_id = excluded.locked_boot_id, locked_at_uptime_ms = excluded.locked_at_uptime_ms
-            """, arguments: [workspaceID, failedAttempts, lockout?.startedAt.wallMilliseconds, lockout?.durationMilliseconds, lockout?.startedAt.bootID, lockout?.startedAt.uptimeMilliseconds])
-    }
-}
-
-private nonisolated enum AccountSetupState: String {
+nonisolated enum AccountSetupState: String {
     case pendingPIN = "pending_pin"
     case ready
-}
-
-private nonisolated struct AccountRow {
-    let workspaceID: String
-    let accountID: String
-    let state: AccountSetupState
-    let createdAtMilliseconds: Int64
-    var email: String? = nil
-
-    static func load(_ db: Database, accountID: String) throws -> AccountRow? {
-        guard let row = try Row.fetchOne(db, sql: "SELECT workspace_id, workos_user_id, setup_state, created_at_ms, email FROM local_accounts WHERE workos_user_id = ?", arguments: [accountID]) else { return nil }
-        let workspaceID: String? = row["workspace_id"]
-        let storedAccountID: String? = row["workos_user_id"]
-        let rawState: String? = row["setup_state"]
-        let createdAt: Int64? = row["created_at_ms"]
-        guard let workspaceID, let storedAccountID, let rawState,
-              let state = AccountSetupState(rawValue: rawState), let createdAt,
-              storedAccountID == accountID else {
-            throw LocalSetupError.damagedWorkspace
-        }
-        return AccountRow(workspaceID: workspaceID, accountID: storedAccountID, state: state, createdAtMilliseconds: createdAt, email: row["email"])
-    }
 }
 
 extension ULID {

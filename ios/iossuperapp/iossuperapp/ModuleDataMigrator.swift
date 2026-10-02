@@ -24,7 +24,7 @@ nonisolated protocol ModuleMigrationJournal: Sendable {
     func markConfirmed(id: String, launch: String) throws
 }
 
-extension ModuleMigrationJournal {
+nonisolated extension ModuleMigrationJournal {
     func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?) throws {
         try update(id: id, to: state, errorCode: errorCode, launch: nil)
     }
@@ -50,6 +50,8 @@ nonisolated struct ModuleDataMigrator {
     let journal: any ModuleMigrationJournal
     let makeID: @Sendable () throws -> String
     let launchID: String
+    /// The file operations the migration's folder steps use; a test passes one that stops the app at any step (ISA-36).
+    var files: FileOps = .live
     /// Runs at each step. Tests throw from it to stand in for a failure there; `afterRename` throws past the journal update,
     /// leaving the disk exactly as a kill right after the rename would.
     var fault: @Sendable (Step) throws -> Void = { _ in }
@@ -58,7 +60,6 @@ nonisolated struct ModuleDataMigrator {
 
     /// The current `data-vN`, migrating into it first when needed.
     func prepare() async throws -> URL {
-        let files = FileManager.default
         try files.createDirectory(at: moduleFolder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
         // A temp folder is never the active copy (the rename into data-vN is atomic), so leftovers are always safe to remove.
         for name in try files.contentsOfDirectory(atPath: moduleFolder.path) where name.hasPrefix(".migrating-") {
@@ -121,7 +122,6 @@ nonisolated struct ModuleDataMigrator {
     /// After the module has started on `data-vN`: remove the old copy a confirmed migration left, and complete its row.
     /// Only in a launch after the confirmation; a start returning says little about the data, and the old copy is the only other one.
     func finishAfterStart() throws {
-        let files = FileManager.default
         for row in try journal.rows(for: moduleID) where row.state == .switched && belongsToThisBuild(row) {
             guard let confirmed = row.confirmedLaunch, confirmed != launchID else { continue }
             let old = folder(row.fromVersion)
@@ -132,11 +132,10 @@ nonisolated struct ModuleDataMigrator {
 
     /// Only a row that names this build's folder, which exists, and an old folder that isn't it.
     private func belongsToThisBuild(_ row: ModuleMigrationRow) -> Bool {
-        row.toVersion == currentVersion && row.fromVersion != currentVersion && FileManager.default.fileExists(atPath: folder(currentVersion).path)
+        row.toVersion == currentVersion && row.fromVersion != currentVersion && files.fileExists(atPath: folder(currentVersion).path)
     }
 
     private func migrate(from k: Int, using migration: ModuleStorageMigration) async throws -> URL {
-        let files = FileManager.default
         let id = try makeID()
         try journal.insertStarted(id: id, moduleID: moduleID, from: k, to: currentVersion)
         let temp = moduleFolder.appendingPathComponent(".migrating-\(id)", isDirectory: true)
@@ -178,6 +177,8 @@ nonisolated struct ModuleDataMigrator {
 nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
     let open: @Sendable () throws -> DatabaseQueue
     let nowMilliseconds: @Sendable () -> Int64
+    /// The workspace's file operations: each write below is a step on them, so a test can stop the app before it (ISA-36).
+    let files: FileOps
 
     func rows(for moduleID: ModuleID) throws -> [ModuleMigrationRow] {
         try open().read { db in
@@ -189,6 +190,7 @@ nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
 
     func insertStarted(id: String, moduleID: ModuleID, from: Int, to: Int) throws {
         let now = nowMilliseconds()
+        try files.checkpoint("journal.insertStarted")
         try open().write { db in
             try db.execute(sql: "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms) VALUES (?, ?, ?, ?, 'started', ?)", arguments: [id, moduleID.rawValue, from, to, now])
         }
@@ -197,12 +199,14 @@ nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
     func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?, launch: String?) throws {
         let now = nowMilliseconds()
         let finished: Int64? = (state == .completed || state == .failed) ? now : nil
+        try files.checkpoint("journal.update.\(state.rawValue)")
         try open().write { db in
             try db.execute(sql: "UPDATE module_migrations SET state = ?, error_code = ?, finished_at_ms = COALESCE(?, finished_at_ms), switched_launch = COALESCE(?, switched_launch) WHERE migration_id = ?", arguments: [state.rawValue, errorCode, finished, launch, id])
         }
     }
 
     func markConfirmed(id: String, launch: String) throws {
+        try files.checkpoint("journal.markConfirmed")
         try open().write { db in
             try db.execute(sql: "UPDATE module_migrations SET confirmed_launch = ? WHERE migration_id = ? AND confirmed_launch IS NULL", arguments: [launch, id])
         }

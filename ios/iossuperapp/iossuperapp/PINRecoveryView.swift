@@ -9,6 +9,7 @@ struct PINRecoveryView: View {
     var body: some View {
         VStack(spacing: 20) {
             Text("Forgot PIN").font(.title.bold())
+                .accessibilityAddTraits(.isHeader)
             switch flow.step {
             case .confirmSend:
                 Text("Send a code to \(recipient)?")
@@ -42,7 +43,7 @@ struct PINRecoveryView: View {
                     .accessibilityIdentifier("recoveryPINSubmit")
             case .confirmPIN(let message):
                 Text("Confirm your new app PIN")
-                entry("New six-digit PIN", identifier: "recoveryPINEntry", contentType: .newPassword, secure: true)
+                entry("Confirm new six-digit PIN", identifier: "recoveryPINEntry", contentType: .newPassword, secure: true)
                 feedback(message)
                 Button("Save PIN") { submit { await flow.submitConfirmPIN($0) } }
                     .buttonStyle(.borderedProminent)
@@ -92,7 +93,13 @@ struct PINRecoveryView: View {
 
     @ViewBuilder private func entry(_ title: String, identifier: String, contentType: UITextContentType, secure: Bool = false) -> some View {
         Group {
-            if secure { SecureField(title, text: $input) } else { TextField(title, text: $input) }
+            if secure {
+                // A new PIN reads as a digit count, like the gate's.
+                SecureField(title, text: $input).pinEntryAccessibility(label: title, input: input)
+            } else {
+                // The emailed code isn't secret on this screen, so VoiceOver reads it back as typed.
+                TextField(title, text: $input).accessibilityLabel(title)
+            }
         }
         .keyboardType(.numberPad)
         .textContentType(contentType)

@@ -1,4 +1,5 @@
 import Foundation
+import ModuleHost
 
 struct AuthTokens: Codable, Equatable {
     let accessToken: String
@@ -89,20 +90,25 @@ enum AuthSessionError: Error, Equatable {
     private let bootstrap: BootstrapClient
     private let serverLogout: (any ServerLogoutClient)?
     private let serverLogoutTimeout: Duration
+    private let serverLogoutSleep: @Sendable (Duration) async throws -> Void
     /// The refresh in flight. Every caller that meets a 401 meanwhile waits for it, so one refresh token is spent once.
     private var refreshTask: Task<AuthTokens, Error>?
-    /// Bumped by every `clear()`, before the store is cleared, so a refresh that started earlier knows not to save.
-    private var clearGeneration = 0
+    /// Advanced by every `clear()`, before the store is cleared, so a refresh or a server logout that started earlier
+    /// (holding `clears.current`) knows not to save or retry.
+    private let clears = Generations()
 
     /// `serverLogout`, when set, is what `endServerSession()` calls; nil makes that a no-op. `serverLogoutTimeout` is the
-    /// longest a sign-out waits for it.
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, serverLogout: (any ServerLogoutClient)? = nil, serverLogoutTimeout: Duration = .seconds(3)) {
+    /// longest a sign-out waits for it, measured by `serverLogoutSleep`: the real `Task.sleep` in the app, and a timer the
+    /// test fires by hand in tests, so a timeout never depends on how busy the machine is. It must throw, or return,
+    /// once cancelled; the timeout is cancelled when the logout answers first.
+    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, serverLogout: (any ServerLogoutClient)? = nil, serverLogoutTimeout: Duration = .seconds(3), serverLogoutSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.auth = auth
         self.sessions = sessions
         self.installations = installations
         self.bootstrap = bootstrap
         self.serverLogout = serverLogout
         self.serverLogoutTimeout = serverLogoutTimeout
+        self.serverLogoutSleep = serverLogoutSleep
     }
 
     // MARK: Signing in and confirming
@@ -185,11 +191,11 @@ enum AuthSessionError: Error, Equatable {
 
     private func refreshSession(using refreshToken: String) async throws -> AuthTokens {
         if let refreshTask { return try await refreshTask.value }
-        let clearsAtStart = clearGeneration
+        let session = clears.current
         let task = Task { @MainActor [auth, sessions] in
             let rotated = try await auth.refresh(refreshToken)
             // Signed out while the refresh was out: saving now would bring back the session the person just ended.
-            guard self.clearGeneration == clearsAtStart else { throw AuthSessionError.noSession }
+            guard session.isCurrent else { throw AuthSessionError.noSession }
             try await sessions.save(rotated)
             return rotated
         }
@@ -221,7 +227,7 @@ enum AuthSessionError: Error, Equatable {
     /// Forgets the tokens and the account binding. Any refresh in flight then saves nothing and ends as `.noSession`, and
     /// no later caller joins it: a refresh a timed-out server logout left hanging must not answer the next sign-in.
     func clear() async throws {
-        clearGeneration += 1
+        _ = clears.next()
         refreshTask = nil
         try await sessions.clear()
     }
@@ -248,12 +254,12 @@ enum AuthSessionError: Error, Equatable {
         guard let serverLogout else { return .skipped }
         // Bound to the session being signed out: a logout still out after the timeout must never refresh or retry with
         // whatever session is saved by the time its 401 comes back (a new sign-in's), or it would end that one instead.
-        let clearsAtStart = clearGeneration
+        let session = clears.current
         let work = Task { @MainActor [installations, sessions] () -> ServerLogoutResult in
             do {
                 let installationID = try await installations.installationID()
                 guard let tokens = try await sessions.load() else { return .skipped }
-                try await self.withRefreshOnUnauthorized(tokens, isCurrent: { self.clearGeneration == clearsAtStart && !Task.isCancelled }) { accessToken in
+                try await self.withRefreshOnUnauthorized(tokens, isCurrent: { session.isCurrent && !Task.isCancelled }) { accessToken in
                     try await serverLogout.logOut(accessToken: accessToken, installationID: installationID)
                 }
                 return .done
@@ -263,16 +269,16 @@ enum AuthSessionError: Error, Equatable {
                 return .failed
             }
         }
-        return await Self.result(of: work, within: serverLogoutTimeout)
+        return await Self.result(of: work, within: serverLogoutTimeout, sleep: serverLogoutSleep)
     }
 
-    /// The work's result, or `.timedOut` once `limit` passes, whichever comes first. Neither side waits for the other:
-    /// a timed-out work is cancelled and left to finish on its own.
-    private static func result(of work: Task<ServerLogoutResult, Never>, within limit: Duration) async -> ServerLogoutResult {
+    /// The work's result, or `.timedOut` once `sleep(limit)` returns, whichever comes first. Neither side waits for the
+    /// other: a timed-out work is cancelled and left to finish on its own.
+    private static func result(of work: Task<ServerLogoutResult, Never>, within limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void) async -> ServerLogoutResult {
         await withCheckedContinuation { continuation in
             let once = ResumeOnce(continuation)
             let timer = Task { @MainActor in
-                try? await Task.sleep(for: limit)
+                try? await sleep(limit)
                 guard !Task.isCancelled else { return }
                 work.cancel()
                 once.resume(.timedOut)

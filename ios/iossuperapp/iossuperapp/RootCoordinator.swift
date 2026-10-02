@@ -1,4 +1,5 @@
 import Foundation
+import ModuleHost
 import Observation
 
 /// Runs after the workspace opens behind the PIN gate. Module startup plugs in here and must not run anywhere else.
@@ -57,6 +58,22 @@ import Observation
             dropPINRecoveryIfGateLeft()
             // Every route to Home passes here, so reaching it (a first open, an unlock) is when the session is checked.
             if case .home = state, oldValue != state { checkSessionIfDue() }
+            if let message = Self.announcement(from: oldValue, to: state) { announcer.announce(message) }
+        }
+    }
+
+    /// What VoiceOver hears as `state` becomes `new` (ISA-59): the gate's and PIN creation's message, on every
+    /// assignment that shows one, since each follows a submit (two wrong PINs in a row are two announcements). The one
+    /// exception is a lockout replacing a lockout: that is the gate re-reading it (its countdown), not news.
+    static func announcement(from old: State, to new: State) -> String? {
+        switch new {
+        case let .locked(_, feedback?):
+            if feedback.isLockedOut, case .locked(_, let previous?) = old, previous.isLockedOut { return nil }
+            return feedback.message
+        case let .pinCreation(_, _, message?):
+            return message
+        default:
+            return nil
         }
     }
 
@@ -78,6 +95,7 @@ import Observation
     private let setup: any LocalSetupServicing
     private let modules: any ModuleStartHook
     private let presentations: any PresentationDismissing
+    private let announcer: any Announcer
     /// Every operation takes one; after each await it checks `isCurrent` before changing anything.
     private let generations = Generations()
     private var activeAccountID: String?
@@ -93,7 +111,9 @@ import Observation
     /// `pinRecoveryServices` enables Forgot PIN on the gate; nil leaves it off.
     /// `sessionMonitor` must wrap this same `authSession`, so its refresh is shared with sign-in's; nil checks nothing.
     /// `log` records what the shell itself decided (an ended session, a Forgot PIN save that failed); nil records nothing.
-    init(authSession: AuthSession, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, pinRecoveryServices: PINRecoveryServices? = nil, sessionMonitor: SessionMonitor? = nil, log: DiagnosticLog? = nil, now: @escaping () -> Date = Date.init) {
+    /// `announcer` speaks the gate's errors and the notices to VoiceOver as they appear; nil announces nothing.
+    init(authSession: AuthSession, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, pinRecoveryServices: PINRecoveryServices? = nil, sessionMonitor: SessionMonitor? = nil, log: DiagnosticLog? = nil, announcer: (any Announcer)? = nil, now: @escaping () -> Date = Date.init) {
+        self.announcer = announcer ?? NoAnnouncer()
         self.pinRecoveryServices = pinRecoveryServices
         self.now = now
         self.presentations = presentations ?? NoPresentationDismissal()
@@ -352,6 +372,8 @@ import Observation
         await loadRememberedAccounts()
         sessionEndedNotice = sessionEnded ? Self.sessionEndedMessage : nil
         state = sessionEnded ? .signInRequired : .signedOut
+        // Nobody asked for this sign-in screen, so VoiceOver says why it appeared.
+        if sessionEnded { announcer.announce(Self.sessionEndedMessage) }
     }
 
     // MARK: Session check (ISA-42)
@@ -677,7 +699,9 @@ import Observation
         if let expected = expectedAccount {
             expectedAccount = nil
             if expected.operation == operation, expected.accountID != accountID {
-                accountMismatchNotice = "You signed in as a different account than the one you chose, so that account opens instead."
+                let notice = "You signed in as a different account than the one you chose, so that account opens instead."
+                accountMismatchNotice = notice
+                announcer.announce(notice)
             }
         }
         do {
@@ -705,7 +729,7 @@ import Observation
     func startPINRecovery() {
         guard case let .locked(workspaceID, _) = state, let accountID = activeAccountID, let services = pinRecoveryServices else { return }
         pinRecovery?.cancel()
-        pinRecovery = PINRecoveryFlow(accountID: accountID, workspaceID: workspaceID, email: activeAccountEmail, services: services, log: log, sessionMatches: { [weak self] in
+        pinRecovery = PINRecoveryFlow(accountID: accountID, workspaceID: workspaceID, email: activeAccountEmail, services: services, log: log, announcer: announcer, sessionMatches: { [weak self] in
             await self?.sessionMatch(for: accountID) ?? .unknown
         }, complete: { [weak self] flow, pin in
             // With the coordinator gone nothing was saved, so the flow must not reach `.done`.
@@ -756,5 +780,24 @@ import Observation
         if case let .locked(id, _) = state, id == flow.workspaceID { return }
         flow.cancel()
         pinRecovery = nil
+    }
+}
+
+extension RootCoordinator.UnlockFeedback {
+    var isLockedOut: Bool {
+        if case .lockedOut = self { return true }
+        return false
+    }
+
+    /// What the gate shows, and what VoiceOver announces, for this feedback. Never includes the PIN typed.
+    var message: String {
+        switch self {
+        case .invalidFormat: return "Enter exactly six digits."
+        case .wrongPIN: return "Incorrect PIN. Try again."
+        case .lockedOut(let seconds):
+            if seconds < 60 { return "Too many attempts. Try again in \(seconds) \(seconds == 1 ? "second" : "seconds")." }
+            let minutes = (seconds + 59) / 60
+            return "Too many attempts. Try again in \(minutes) \(minutes == 1 ? "minute" : "minutes")."
+        }
     }
 }

@@ -267,4 +267,93 @@ import ModuleHost
         #expect(host.openModule == nil)
         #expect(host.sessionProblem != nil)
     }
+
+    // MARK: A late open across a lock and an unlock
+
+    /// Calls `open` while the first workspace still shows, behind a lock (`stopAll`) and an unlock (`start(in:)` of
+    /// `next`) queued ahead of it. `next`'s Recents restore is held until its module is ready again, so the open meets a
+    /// ready module and only the account check decides. Returns whether it opened.
+    private func openQueuedBehindALockAndAnUnlock(of next: FakeWorkspace) async throws -> (ModuleHost, Bool) {
+        let id = ModuleID("dev.one")
+        let (host, _) = try await readyHost()
+        let restore = Gate()
+        let unlocked = HeldRestoreWorkspace(next, restore: restore)
+        // Same-priority main-actor tasks start in the order they were made: each queues its step in the host's session
+        // chain before the next one runs, and the open reads the still-open first workspace before the lock runs.
+        let lock = Task { await host.stopAll() }
+        let unlock = Task { await host.start(in: unlocked) }
+        let opening = Task { await host.open(id) }
+        // The unlock is held in its Recents restore; its module starts meanwhile.
+        await eventually { log.made("dev.one") == 2 && host.account == next.account && host.health(id) == .ready }
+        restore.open()
+        await lock.value
+        await unlock.value
+        return (host, await opening.value)
+    }
+
+    /// ISA-62: `open`'s doc comment promises it opens in the account that was open when it was called. A lock and an
+    /// unlock of the SAME account queued ahead of it leave that account open, so it still opens. This is why its checks
+    /// compare accounts and are not a generation token that every lock would advance.
+    @Test(.timeLimit(.minutes(1))) func aLateOpenStillOpensAfterALockAndAnUnlockOfTheSameAccount() async throws {
+        let sameAccount = FakeWorkspace(enabled: ["dev.one"])
+
+        let (host, opened) = try await openQueuedBehindALockAndAnUnlock(of: sameAccount)
+
+        #expect(opened)
+        #expect(host.openModule == ModuleID("dev.one"))
+        #expect(host.account == sameAccount.account)
+    }
+
+    /// The other half of the same promise: a lock and an unlock of ANOTHER account queued ahead of a late open win, and
+    /// the open leaves that account's Home alone.
+    @Test(.timeLimit(.minutes(1))) func aLateOpenDoesNotOpenAfterALockAndAnUnlockOfAnotherAccount() async throws {
+        let otherAccount = FakeWorkspace(enabled: ["dev.one"], account: AccountContext(workosUserID: "user_02", workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ"))
+
+        let (host, opened) = try await openQueuedBehindALockAndAnUnlock(of: otherAccount)
+
+        #expect(!opened)
+        #expect(host.openModule == nil)
+        #expect(host.recents.isEmpty)
+        #expect(otherAccount.sessionStore.openCount == 0)
+    }
+}
+
+/// A `FakeWorkspace` whose Recents restore (`openSessions()`) waits for a gate, so a test can hold an unlock's
+/// `start(in:)` in the session chain while its modules start.
+private final class HeldRestoreWorkspace: ModuleWorkspace {
+    private let inner: FakeWorkspace
+    private let store: HeldRestoreStore
+
+    init(_ inner: FakeWorkspace, restore: Gate) {
+        self.inner = inner
+        store = HeldRestoreStore(inner: inner.sessionStore, restore: restore)
+    }
+
+    var account: AccountContext { inner.account }
+    var sessions: any ModuleSessionStore { store }
+    var notificationInbox: (any NotificationInbox)? { inner.notificationInbox }
+    func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> { try await inner.enabledModules(among: descriptors) }
+    func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { try await inner.storageRoot(for: descriptor) }
+    func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { inner.settingsStorage(for: descriptor) }
+    func setEnabled(_ enabled: Bool, for id: ModuleID) async throws { try await inner.setEnabled(enabled, for: id) }
+    func clearData(for descriptor: ModuleDescriptor) async throws { try await inner.clearData(for: descriptor) }
+}
+
+private final class HeldRestoreStore: ModuleSessionStore {
+    private let inner: MemorySessionStore
+    private let restore: Gate
+
+    init(inner: MemorySessionStore, restore: Gate) {
+        self.inner = inner
+        self.restore = restore
+    }
+
+    func openSessions() async throws -> [ModuleSessionRecord] {
+        await restore.waitIgnoringCancellation()
+        return try await inner.openSessions()
+    }
+
+    func openOrReuse(for moduleID: ModuleID) async throws -> ModuleSessionRecord { try await inner.openOrReuse(for: moduleID) }
+    func close(_ sessionID: String) async throws { try await inner.close(sessionID) }
+    func setActivityTitle(_ title: String?, for sessionID: String) async throws { try await inner.setActivityTitle(title, for: sessionID) }
 }

@@ -338,18 +338,22 @@ struct AuthSessionTests {
         #expect(sessions.saved == old)
     }
 
+    /// The timer is fired by hand (ISA-63): this test used to wait out a real 100 ms timeout and check that under 2 s of
+    /// wall-clock time had passed, which failed once on a busy simulator. The time limit still catches a sign-out that
+    /// never returns.
     @Test(.timeLimit(.minutes(1))) func aHangingServerLogoutTimesOutEvenIfItIgnoresCancellation() async {
         let sessions = RecordingSessions()
         sessions.saved = old
         let logout = RecordingServerLogout(.hang)
-        let session = AuthSession(auth: ScriptedAuth(), sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout, serverLogoutTimeout: .milliseconds(100))
-        let clock = ContinuousClock()
-        let started = clock.now
+        let timer = ManualLogoutTimer()
+        let session = AuthSession(auth: ScriptedAuth(), sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout, serverLogoutSleep: timer.sleep)
 
-        let result = await session.endServerSession()
+        let ending = Task { await session.endServerSession() }
+        while logout.callCount == 0 || timer.requested.isEmpty { await Task.yield() }
+        timer.fire()
 
-        #expect(result == .timedOut)
-        #expect(clock.now - started < .seconds(2))
+        #expect(await ending.value == .timedOut)
+        #expect(timer.requested == [.seconds(3)], "One timeout, the default 3 s")
         #expect(logout.callCount == 1)
         logout.releaseHung()
     }
@@ -415,6 +419,48 @@ struct AuthSessionTests {
         #expect(logout.accessTokens == ["access"], "No retry with the new session")
         #expect(auth.refreshCount == 0, "The new session's refresh token is not spent")
         #expect(sessions.writes == writes)
+    }
+
+    /// The server logout's sign-out check on its own (ISA-62): the logout is still within its timeout, so it is not
+    /// cancelled, when the sign-out clears the session and the next sign-in saves one. Its 401 coming back then must
+    /// neither refresh nor retry with the new session.
+    @Test(.timeLimit(.minutes(1))) func aLogoutWhose401ComesBackAfterASignOutWithinTheTimeoutLeavesTheNextSessionAlone() async throws {
+        let auth = ScriptedAuth()
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let logout = RecordingServerLogout(.hangThenUnauthorized)
+        let session = AuthSession(auth: auth, sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout, serverLogoutTimeout: .seconds(30))
+
+        let logoutResult = Task { await session.endServerSession() }
+        while logout.callCount == 0 { await Task.yield() }
+        try await session.clear()
+        #expect(await session.signIn() == .confirmed(BootstrapIdentity(accountID: "user_server", deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")))
+        let writes = sessions.writes
+        logout.releaseHung()
+
+        #expect(await logoutResult.value == .skipped)
+        #expect(logout.accessTokens == ["access"], "No retry with the new session")
+        #expect(auth.refreshCount == 0, "The new session's refresh token is not spent")
+        #expect(sessions.writes == writes)
+    }
+
+    /// The server logout's cancellation check on its own (ISA-62): a logout that timed out with no sign-out after it
+    /// (the session is still the same one) is cancelled, so its late 401 neither refreshes nor retries.
+    @Test(.timeLimit(.minutes(1))) func aTimedOutLogoutWhose401ComesBackWithoutASignOutNeitherRefreshesNorRetries() async {
+        let auth = ScriptedAuth()
+        let sessions = RecordingSessions()
+        sessions.saved = old
+        let logout = RecordingServerLogout(.hangThenUnauthorized)
+        let session = AuthSession(auth: auth, sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout, serverLogoutTimeout: .milliseconds(100))
+
+        #expect(await session.endServerSession() == .timedOut)
+        logout.releaseHung()
+        for _ in 0..<50 { await Task.yield() }
+
+        #expect(logout.accessTokens == ["access"], "No retry after the timeout")
+        #expect(auth.refreshCount == 0, "The refresh token is not spent")
+        #expect(sessions.writes.isEmpty)
+        #expect(sessions.saved == old)
     }
 
     /// The refresh a sign-out dropped may finish while a newer one is in flight; it must leave that one shared, so a third
