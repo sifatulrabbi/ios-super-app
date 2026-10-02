@@ -32,6 +32,18 @@ actor DiagnosticLog {
         static let sessionProblem = Code(constant: "session_problem")
         static let restoreSucceeded = Code(constant: "shell_restore_succeeded")
         static let restoreFailed = Code(constant: "shell_restore_failed")
+        /// A module's external cleanup threw while its account was being erased.
+        static let externalCleanupFailed = Code(constant: "external_cleanup_failed")
+        /// The erase stopped waiting for a module's external cleanup and cancelled it. It may still finish later, so this
+        /// doesn't mean the cleanup never ran or that the data is still there.
+        static let externalCleanupTimedOut = Code(constant: "external_cleanup_timed_out")
+
+        init(_ problem: ModuleHost.ExternalCleanupProblem) {
+            switch problem {
+            case .failed: self = .externalCleanupFailed
+            case .timedOut: self = .externalCleanupTimedOut
+            }
+        }
     }
 
     struct Entry: Codable, Equatable, Sendable {

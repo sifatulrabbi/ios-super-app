@@ -475,6 +475,53 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         lane.enqueueStart(in: workspace)
     }
 
+    // MARK: Account erase
+
+    /// Why one module's external cleanup didn't finish. Typed, so the app can log it without any free text.
+    public enum ExternalCleanupProblem: Equatable, Sendable {
+        /// The cleanup threw.
+        case failed
+        /// The wait ran out first. The cleanup was cancelled, but it may still finish later in the module's lane.
+        case timedOut
+    }
+
+    /// For erasing `account`: runs every registered module's `cleanupExternalData`, enabled or not, since a module the
+    /// account turned off may still have left data outside its folder. Needs no open workspace, and builds no module
+    /// instance. Best effort: a failure never stops the other modules' cleanups. Each runs in its module's lane, like
+    /// Clear Data, so it never overlaps a stop that outlived `stopAll()`'s limit. The whole call waits at most
+    /// `startupLimit`; a cleanup still running then is cancelled. Cancellation is cooperative: one that ignores it keeps
+    /// its lane busy until it returns, so the module's next start still waits behind it and the lane's order holds.
+    /// The caller has already stopped the account's modules. Returns the modules whose cleanup didn't finish; an empty
+    /// result means all of them did.
+    public func cleanUpExternalData(for account: AccountContext) async -> [ModuleID: ExternalCleanupProblem] {
+        let succeeded = Mutex<[ModuleID: Bool]>([:])
+        var runs: [(id: ModuleID, run: Task<Void, Never>)] = []
+        for entry in registry.entries {
+            guard let cleanup = entry.cleanupExternalData else { continue }
+            let id = entry.descriptor.id
+            let run = lane(for: id).enqueue { _ in
+                let ok = (try? await cleanup(account)) != nil
+                succeeded.withLock { $0[id] = ok }
+            }
+            runs.append((id, run))
+        }
+        guard !runs.isEmpty else { return [:] }
+        let tasks = runs.map(\.run)
+        await waitAtMost(startupLimit) { for task in tasks { await task.value } }
+        let finished = succeeded.withLock { $0 }
+        var problems: [ModuleID: ExternalCleanupProblem] = [:]
+        for (id, run) in runs {
+            switch finished[id] {
+            case true?: break
+            case false?: problems[id] = .failed
+            case nil:
+                problems[id] = .timedOut
+                run.cancel()
+            }
+        }
+        return problems
+    }
+
     /// Starts a failed module again with a fresh instance. Ignored in any other state.
     public func retry(_ id: ModuleID) {
         guard let workspace, active.contains(id), let lane = lanes[id], lane.canRetry else { return }
