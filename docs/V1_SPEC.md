@@ -18,7 +18,7 @@ The first release is for Sifatul's own iPhone. It must be safe to add real modul
 
 Build one native SwiftUI app with a shell that hosts statically compiled first-party modules. WorkOS owns primary account identity. Each remembered local account has its own workspace and app PIN on this iPhone, but only one workspace is active at a time. The app PIN is a quick-entry gate for the interface, not an encryption key or a replacement for WorkOS authentication.
 
-The shell owns cross-cutting behavior. Modules receive narrow services and private storage instead of reaching into shell state or other modules. A small Go service validates WorkOS identity, tracks app installations, and runs a dedicated email-code Forgot PIN flow. Module data remains on the iPhone. A development fixture module proves the module contract; no Browser, Terminal, Tasks, or Notes product module is required in V1.
+The shell owns cross-cutting behavior. Modules receive narrow services and private storage instead of reaching into shell state or other modules. A small Go service validates WorkOS identity, tracks app installations, and runs a dedicated Forgot PIN code flow whose code the operator delivers in V1. Module data remains on the iPhone. A development fixture module proves the module contract; no Browser, Terminal, Tasks, or Notes product module is required in V1.
 
 V1 is complete when the behavior below works on an iPhone and its failure paths are covered by automated tests. Work should remain buildable and verifiable as it moves through separate workstreams.
 
@@ -49,7 +49,7 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 18. As the user, I want to choose immediate, five-minute, thirty-minute, one-hour, or no foreground auto-lock, so that the interface locks at the interval I select.
 19. As the user, I want a new app process to require the PIN even when auto-lock is set to Never, so that that setting applies only to an existing process.
 20. As the user, I want locking to preserve module and navigation state, so that I return to my workspace rather than losing work.
-21. As the user, I want a dedicated Forgot PIN flow with a code sent to my account email, so that I can replace the local PIN without changing my WorkOS password.
+21. As the user, I want a dedicated Forgot PIN flow with a one-time code the operator gives me, so that I can replace the local PIN without changing my WorkOS password.
 22. As the user, I want Forgot PIN to preserve my workspace and module data, so that recovery does not become a destructive reset.
 23. As the user, I want to sign in again before using Forgot PIN when my WorkOS session has ended, so that PIN recovery does not stand in for account sign-in.
 
@@ -102,7 +102,7 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 
 60. As the user, I want the Go API to accept only validated WorkOS identity, so that a forged bearer token cannot register a device or start PIN recovery.
 61. As the user, I want this installation tracked for each WorkOS identity, so that backend recovery requests can be tied to the correct account and device.
-62. As the user, I want the dedicated Forgot PIN email code to expire, limit attempts, and work only once, so that a recovery code cannot be reused indefinitely.
+62. As the user, I want the dedicated Forgot PIN code to expire, limit attempts, and work only once, so that a recovery code cannot be reused indefinitely.
 63. As the maintainer, I want health checks, stable API errors, SQL migrations, request IDs, and secret-safe logs, so that the small backend can be deployed and diagnosed.
 64. As the maintainer, I want a development fixture module to exercise storage, settings, notifications, badges, capabilities, sessions, and migration, so that the shell contracts are proven before a real module is written.
 
@@ -125,7 +125,7 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 - The default foreground auto-lock is Immediate; V1 also offers five minutes, thirty minutes, one hour, and Never. A new process always requires PIN before module startup, including when Never was selected.
 - Lock hides the workspace UI while keeping the WorkOS session and supported in-memory or background activity. Logout stops module work, clears local WorkOS authentication, and returns to account selection. Keep-data logout retains workspace and PIN. Erase-data logout and account-picker X remove only the selected local account's workspace, PIN, and external account-specific stores after confirmation.
 - A transient network failure does not force logout. An established account may unlock local data with PIN while offline. Once a terminal WorkOS session failure is confirmed online, return to login but keep local workspace and PIN. Neither an auth failure nor a network event authorizes local data deletion.
-- Forgot PIN is a distinct app flow after a valid WorkOS sign-in. The Go backend sends a six-digit challenge to the account's trusted email, verifies it with expiry and attempt limits, and consumes it once. The iOS app then replaces only its local PIN verifier. WorkOS password reset, WorkOS email verification, and Magic Auth are not substitutes for this flow. If the WorkOS session has ended, sign in first, then enter the PIN or choose Forgot PIN.
+- Forgot PIN is a distinct app flow after a valid WorkOS sign-in. The app's request records a pending challenge on the Go backend; in V1 the operator issues its six-digit code with the admin CLI and gives it to the account holder. The backend verifies the code with expiry and attempt limits and consumes it once. The iOS app then replaces only its local PIN verifier. WorkOS password reset, WorkOS email verification, and Magic Auth are not substitutes for this flow. If the WorkOS session has ended, sign in first, then enter the PIN or choose Forgot PIN.
 
 ### Shell and module contract
 
@@ -155,24 +155,24 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 ### Go backend
 
 - The backend uses Go net/http. It validates WorkOS-signed access tokens and required claims before deriving the user identity. It never stores WorkOS passwords or the app PIN.
-- V1 API responsibilities are health/readiness, authenticated installation bootstrap, dedicated Forgot PIN challenge start and verify, best-effort logout, stable error codes, and structured logging. The backend stores a protected code verifier rather than the raw email code. Successful verification lets the active iOS recovery flow replace the local PIN; no second reset token is needed. WorkOS remains the authority for account sessions.
+- V1 API responsibilities are health/readiness, authenticated installation bootstrap, dedicated Forgot PIN challenge start and verify, best-effort logout, stable error codes, and structured logging. The backend stores a protected code verifier rather than the raw code. Successful verification lets the active iOS recovery flow replace the local PIN; no second reset token is needed. WorkOS remains the authority for account sessions.
 - Session refresh (`POST /v1/auth/refresh`) exchanges the app's refresh token through WorkOS for new tokens; the backend never stores either. An unreachable or failing backend or WorkOS gives a recoverable error and never signs the user out; only a refused refresh grant ends the session.
 - The backend stores only the account projection, installation metadata, and recovery-challenge state needed by those routes. It does not store or synchronize module data and does not command local deletion or remote wipe.
 - Use explicit SQL migrations and parameterized queries. The initial design notes suggest PostgreSQL with pgx, but the backend database is an implementation default rather than a product invariant; choose it against the project's SQLite-first rule before building the persistence adapter.
-- Email delivery for Forgot PIN is a replaceable backend dependency. Select and configure a real provider during that workstream, and prove delivery end to end before calling recovery complete. Do not claim that WorkOS Magic Auth is a generic PIN-recovery email service.
+- The Forgot PIN code is delivered by the operator in V1, issued with the admin CLI (`admin recovery issue`); the delivery port is replaceable, so an email or other provider can be added later without changing the routes or the app. Do not claim that WorkOS Magic Auth is a generic PIN-recovery email service.
 
 ## Testing Decisions
 
 - Tests should assert externally visible behavior and persisted outcomes, not private view hierarchy, incidental task ordering, or exact internal type names. A test fixture module may expose controlled behavior to drive the shell without shipping product functionality.
 - The highest iOS test seam is the root shell journey with replaceable WorkOS session, Go API, clock, notification/permission, and fixture-module adapters plus isolated temporary workspaces. Exercise first account creation, PIN unlock, logout and re-login with the same PIN, second-account creation, account-picker deletion, offline return, terminal auth failure, module failure, and Recents restoration there.
-- The highest backend test seam is the net/http API with replaceable WorkOS verification, email sender, clock, and SQL store. Exercise invalid and expired tokens, bootstrap idempotency, account-device binding, challenge expiry, attempt limits, one-time consumption, error codes, and secret-safe logs there.
+- The highest backend test seam is the net/http API with replaceable WorkOS verification, recovery delivery, clock, and SQL store. Exercise invalid and expired tokens, bootstrap idempotency, account-device binding, challenge expiry, attempt limits, one-time consumption, error codes, and secret-safe logs there.
 - Test account isolation with two workspaces using identical module IDs. Clearing or deleting one account must not alter the other account's roots, settings, Recents, notifications, or PIN.
 - Test PIN lockout tiers with a controllable clock and persisted state. Test the dedicated Forgot PIN result without changing the WorkOS account password or module data.
 - Test enabled-module startup with success, failure, timeout, cancellation, retry, and independent concurrent results. Prove that modules never initialize before PIN unlock and disabled modules never initialize or migrate.
 - Test module migration at each journal/crash boundary, including copy, transform, validation, switch, initialization, cleanup, unsupported source version, and re-enable after several skipped releases. Prove preservation of a valid source and recovery after restart.
 - Test shell database migration against a real SQLite database, including a WAL-active case and failed migration recovery. A failed shell migration must offer diagnostics rather than erase a workspace.
 - Test notification persistence, read/unread state, denied iOS permission, stale routes, and account-scoped pending work. Test diagnostic export for bounded size and absence of representative secrets and private module content.
-- Run Go unit/integration tests and iOS package/app tests in CI once the toolchain is configured. Before declaring V1 complete, run a real WorkOS test-environment sign-in, a real email-code recovery, and a manual iPhone journey. Mocks alone do not prove those integrations.
+- Run Go unit/integration tests and iOS package/app tests in CI once the toolchain is configured. Before declaring V1 complete, run a real WorkOS test-environment sign-in, a real Forgot PIN recovery with a code the operator issued through the admin CLI, and a manual iPhone journey. Mocks alone do not prove those integrations.
 - The V1 release gate is the behavior in this specification, not completion of every future-facing idea in the detailed design record. Record test commands and results for each delivered workstream.
 
 ## Out of Scope

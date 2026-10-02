@@ -12,15 +12,15 @@ struct PINRecoveryView: View {
                 .accessibilityAddTraits(.isHeader)
             switch flow.step {
             case .confirmSend:
-                Text("Send a code to \(recipient)?")
+                Text("Request a recovery code?")
                     .accessibilityIdentifier("pinRecoveryConfirmText")
-                Button("Send") { Task { await flow.sendCode() } }
+                Button("Request") { Task { await flow.sendCode() } }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("pinRecoveryConfirmSend")
             case .sending:
-                ProgressView("Sending a code to \(recipient)…")
+                ProgressView("Requesting…")
             case .enterCode(let message):
-                Text("Enter the six-digit code we emailed to \(recipient).")
+                Text("Ask the operator for your code, then enter it here")
                 if let expiresAt = flow.codeExpiresAt {
                     Text("The code works until \(expiresAt.formatted(date: .omitted, time: .shortened)).")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -77,16 +77,13 @@ struct PINRecoveryView: View {
         .onChange(of: flow.step) { input = "" }
     }
 
-    /// The saved account email, or a plain stand-in when none is saved.
-    private var recipient: String { flow.email ?? "your account email" }
-
     private var isSaved: Bool {
         if case .savedButLocked = flow.step { return true }
         return false
     }
 
     private var sendNewCodeButton: some View {
-        Button("Send a new code") { Task { await flow.sendCode() } }
+        Button("Request a new code") { Task { await flow.sendCode() } }
             .font(.footnote)
             .accessibilityIdentifier("recoverySendNewCode")
     }
@@ -97,7 +94,7 @@ struct PINRecoveryView: View {
                 // A new PIN reads as a digit count, like the gate's.
                 SecureField(title, text: $input).pinEntryAccessibility(label: title, input: input)
             } else {
-                // The emailed code isn't secret on this screen, so VoiceOver reads it back as typed.
+                // The recovery code isn't secret on this screen, so VoiceOver reads it back as typed.
                 TextField(title, text: $input).accessibilityLabel(title)
             }
         }

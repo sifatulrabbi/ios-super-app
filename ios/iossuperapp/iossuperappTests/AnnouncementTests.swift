@@ -107,10 +107,10 @@ struct AnnouncementTests {
         await flow.submitConfirmPIN("551178")
 
         #expect(world.announcer.messages == [
-            "Enter the six-digit code from the email.",
-            "That code is incorrect. Check the email and try again.",
-            "That code is incorrect. Check the email and try again.",
-            "We sent a new code.",
+            "Enter the six-digit code.",
+            "That code is incorrect. Try again.",
+            "That code is incorrect. Try again.",
+            "Requested a new code. Ask the operator for it.",
             "PINs did not match. Enter a new PIN again.",
         ])
     }
@@ -137,7 +137,7 @@ struct AnnouncementTests {
         let flow = PINRecoveryFlow(accountID: "user_one", workspaceID: AnnouncementWorld.workspaceID, services: PINRecoveryServices(client: AnnounceRecoveryClient(), installations: AnnounceInstallation()), sessionMatches: { .matches }, complete: { _, _ in })
         await flow.sendCode()
         await flow.submitCode("000000")
-        #expect(flow.step == .enterCode(message: "That code is incorrect. Check the email and try again."))
+        #expect(flow.step == .enterCode(message: "That code is incorrect. Try again."))
     }
 
     // MARK: Notices shown without focus

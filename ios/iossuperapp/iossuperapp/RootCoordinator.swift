@@ -729,7 +729,7 @@ import Observation
     func startPINRecovery() {
         guard case let .locked(workspaceID, _) = state, let accountID = activeAccountID, let services = pinRecoveryServices else { return }
         pinRecovery?.cancel()
-        pinRecovery = PINRecoveryFlow(accountID: accountID, workspaceID: workspaceID, email: activeAccountEmail, services: services, log: log, announcer: announcer, sessionMatches: { [weak self] in
+        pinRecovery = PINRecoveryFlow(accountID: accountID, workspaceID: workspaceID, services: services, log: log, announcer: announcer, sessionMatches: { [weak self] in
             await self?.sessionMatch(for: accountID) ?? .unknown
         }, complete: { [weak self] flow, pin in
             // With the coordinator gone nothing was saved, so the flow must not reach `.done`.

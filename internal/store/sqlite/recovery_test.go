@@ -161,7 +161,7 @@ func TestConsumeRefusesAChallengeVoidedAfterTheAttemptWasReserved(t *testing.T) 
 	if err := db.VoidChallenge(ctx, "01ARZ3NDEKTSV4RRFFQ69G5FB0", now); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := db.Consume(ctx, "01ARZ3NDEKTSV4RRFFQ69G5FB0", now); err != nil || ok {
+	if ok, err := db.Consume(ctx, "01ARZ3NDEKTSV4RRFFQ69G5FB0", make([]byte, 32), now); err != nil || ok {
 		t.Fatalf("consumed a voided challenge: %v %v", ok, err)
 	}
 }
@@ -197,6 +197,93 @@ func TestDeleteChallengesBeforeIsBoundedAndKeepsRecentOnes(t *testing.T) {
 	}
 }
 
+// Regression: two starts in one millisecond got ULIDs out of insertion order, so ordering by challenge_id picked
+// the older one as "newest". Insertion order breaks the tie.
+func TestActiveChallengesListsSameMillisecondStartsInInsertionOrder(t *testing.T) {
+	db, _, now := twoHandles(t)
+	ctx := context.Background()
+	const otherInstallation = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	input := bootstrap.Input{InstallationID: otherInstallation, Device: bootstrap.Device{Platform: "ios", Model: "iPhone", OSVersion: "26.0", AppVersion: "1.0.0", AppBuild: "1"}}
+	if _, err := db.Bootstrap(ctx, "user_one", input, now); err != nil {
+		t.Fatal(err)
+	}
+	first := challenge("01ARZ3NDEKTSV4RRFFQ69G5FB9", now)
+	second := challenge("01ARZ3NDEKTSV4RRFFQ69G5FB1", now)
+	second.InstallationID = otherInstallation
+	for _, c := range []recovery.Challenge{first, second} {
+		if created, _, err := db.CreateChallenge(ctx, c, recovery.StartLimits); err != nil || !created {
+			t.Fatalf("create %s: %v %v", c.ID, created, err)
+		}
+	}
+	pending, err := db.ActiveChallenges(ctx, now)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("pending = %+v, %v", pending, err)
+	}
+	if pending[0].ChallengeID != second.ID || pending[1].ChallengeID != first.ID {
+		t.Fatalf("order = %s, %s", pending[0].ChallengeID, pending[1].ChallengeID)
+	}
+}
+
+func TestReissueCodeLeavesInactiveChallengesAlone(t *testing.T) {
+	db, _, now := twoHandles(t)
+	ctx := context.Background()
+	c := challenge("01ARZ3NDEKTSV4RRFFQ69G5FB0", now)
+	if created, _, err := db.CreateChallenge(ctx, c, recovery.StartLimits); err != nil || !created {
+		t.Fatalf("create: %v %v", created, err)
+	}
+	if ok, err := db.ReissueCode(ctx, c.ID, []byte("new"), c.ExpiresAt); err != nil || ok {
+		t.Fatalf("reissued at expiry: %v %v", ok, err)
+	}
+	if err := db.VoidChallenge(ctx, c.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.ReissueCode(ctx, c.ID, []byte("new"), now); err != nil || ok {
+		t.Fatalf("reissued a voided challenge: %v %v", ok, err)
+	}
+	if ok, err := db.ReissueCode(ctx, "01ARZ3NDEKTSV4RRFFQ69G5FBZ", []byte("new"), now); err != nil || ok {
+		t.Fatalf("reissued an unknown challenge: %v %v", ok, err)
+	}
+
+	consumed := challenge("01ARZ3NDEKTSV4RRFFQ69G5FB1", now)
+	if created, _, err := db.CreateChallenge(ctx, consumed, recovery.StartLimits); err != nil || !created {
+		t.Fatalf("create: %v %v", created, err)
+	}
+	if ok, err := db.Consume(ctx, consumed.ID, consumed.CodeVerifier, now); err != nil || !ok {
+		t.Fatalf("consume: %v %v", ok, err)
+	}
+	if ok, err := db.ReissueCode(ctx, consumed.ID, []byte("new"), now); err != nil || ok {
+		t.Fatalf("reissued a consumed challenge: %v %v", ok, err)
+	}
+	var verifier []byte
+	var attempts int
+	if err := db.SQL().QueryRow(`SELECT code_verifier, attempts FROM recovery_challenges WHERE challenge_id = ?`, consumed.ID).Scan(&verifier, &attempts); err != nil || string(verifier) == "new" {
+		t.Fatalf("consumed challenge's verifier changed: %v", err)
+	}
+}
+
+// Consume compares the verifier inside its UPDATE, so a re-issue between reading and consuming wins.
+func TestConsumeRefusesAChallengeWhoseCodeWasReissuedMeanwhile(t *testing.T) {
+	db, _, now := twoHandles(t)
+	ctx := context.Background()
+	c := challenge("01ARZ3NDEKTSV4RRFFQ69G5FB0", now)
+	if created, _, err := db.CreateChallenge(ctx, c, recovery.StartLimits); err != nil || !created {
+		t.Fatalf("create: %v %v", created, err)
+	}
+	read, _, err := db.ReserveAttempt(ctx, c.ID, "user_one", installation, now, recovery.MaxAttempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.ReissueCode(ctx, c.ID, []byte("reissued"), now); err != nil || !ok {
+		t.Fatalf("reissue: %v %v", ok, err)
+	}
+	if ok, err := db.Consume(ctx, c.ID, read, now); err != nil || ok {
+		t.Fatalf("consumed with a replaced verifier: %v %v", ok, err)
+	}
+	if ok, err := db.Consume(ctx, c.ID, []byte("reissued"), now); err != nil || !ok {
+		t.Fatalf("consume with the current verifier: %v %v", ok, err)
+	}
+}
+
 func TestConsumeSucceedsOnceAcrossConnections(t *testing.T) {
 	first, second, now := twoHandles(t)
 	ctx := context.Background()
@@ -205,7 +292,7 @@ func TestConsumeSucceedsOnceAcrossConnections(t *testing.T) {
 	}
 	var consumed atomic.Int64
 	race(10, [2]*sqlite.DB{first, second}, func(_ int, db *sqlite.DB) {
-		ok, err := db.Consume(ctx, "01ARZ3NDEKTSV4RRFFQ69G5FB0", now)
+		ok, err := db.Consume(ctx, "01ARZ3NDEKTSV4RRFFQ69G5FB0", make([]byte, 32), now)
 		if err != nil {
 			t.Errorf("consume: %v", err)
 		}

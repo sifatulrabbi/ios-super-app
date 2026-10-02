@@ -80,25 +80,28 @@ func main() {
 		logger.Error("invalid Forgot PIN configuration", "error", err.Error())
 		os.Exit(1)
 	}
-	if recoveryConfig.sender == "" {
-		logger.Warn("Forgot PIN recovery is off: RECOVERY_EMAIL_SENDER is not set")
+	if !recoveryConfig.enabled() {
+		logger.Warn("Forgot PIN recovery is off: RECOVERY_DELIVERY is not set")
 	} else {
-		sender, err := emailSender(recoveryConfig, os.Stderr)
+		delivery, err := recoveryDelivery(recoveryConfig)
 		if err != nil {
-			logger.Error("invalid Forgot PIN email sender", "error", err.Error())
+			logger.Error("invalid Forgot PIN delivery", "error", err.Error())
 			os.Exit(1)
 		}
-		service, err := recovery.New(recovery.Config{Verifier: verifier, Emails: workos.VerifiedUserEmails{Users: userEmails}, Sender: sender, Store: db, Key: recoveryConfig.key, Clock: time.Now})
+		key, keyPath, created, err := recoveryKey(recoveryConfig, path)
+		if err != nil {
+			logger.Error("Forgot PIN key unavailable", "error", err.Error())
+			os.Exit(1)
+		}
+		if created {
+			logger.Info("created the Forgot PIN key file", "path", keyPath)
+		}
+		service, err := recovery.New(recovery.Config{Verifier: verifier, Delivery: delivery, Store: db, Key: key, Clock: time.Now})
 		if err != nil {
 			logger.Error("invalid Forgot PIN configuration", "error", err.Error())
 			os.Exit(1)
 		}
-		if recoveryConfig.sender == "log" {
-			logger.Warn("development email sender: Forgot PIN codes are printed to stderr, not emailed")
-		}
-		if recoveryConfig.ephemeralKey {
-			logger.Warn("RECOVERY_CODE_KEY is not set: using a per-process development key")
-		}
+		logger.Info("Forgot PIN recovery is on; issue codes with the admin command", "delivery", recoveryConfig.delivery)
 		options = append(options, httpapi.WithRecovery(service))
 	}
 	listenAddr := os.Getenv("LISTEN_ADDR")

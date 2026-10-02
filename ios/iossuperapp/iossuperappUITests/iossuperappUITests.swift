@@ -113,16 +113,20 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Too many attempts. Try again in 30 seconds."].waitForExistence(timeout: 10))
 
         app.buttons["forgotPIN"].tap()
-        // Nothing is sent until the confirm step's Send, which names the account email.
-        XCTAssertTrue(waitForLabel(app.staticTexts["pinRecoveryConfirmText"], "Send a code to fixture@example.com?"))
+        // Nothing is requested until the confirm step's Request; the code comes from the operator, not an email.
+        XCTAssertTrue(waitForLabel(app.staticTexts["pinRecoveryConfirmText"], "Request a recovery code?"))
+        XCTAssertEqual(app.buttons["pinRecoveryConfirmSend"].label, "Request")
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "fixture@example.com")).firstMatch.exists, "Forgot PIN names no email address")
         XCTAssertFalse(app.textFields["recoveryCodeEntry"].exists)
         app.buttons["pinRecoveryConfirmSend"].tap()
         let code = app.textFields["recoveryCodeEntry"]
         XCTAssertTrue(code.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Ask the operator for your code, then enter it here"].exists)
+        XCTAssertEqual(app.buttons["recoverySendNewCode"].label, "Request a new code")
         code.tap()
         code.typeText("000000")
         app.buttons["recoveryCodeSubmit"].tap()
-        XCTAssertTrue(waitForLabel(app.staticTexts["recoveryFeedback"], "That code is incorrect. Check the email and try again."))
+        XCTAssertTrue(waitForLabel(app.staticTexts["recoveryFeedback"], "That code is incorrect. Try again."))
         code.tap()
         code.typeText("123456")
         app.buttons["recoveryCodeSubmit"].tap()
@@ -182,7 +186,7 @@ final class IOSSuperAppUITests: XCTestCase {
         code.tap()
         code.typeText("000000")
         app.buttons["recoveryCodeSubmit"].tap()
-        XCTAssertTrue(waitForLabel(announced, "6: That code is incorrect. Check the email and try again."))
+        XCTAssertTrue(waitForLabel(announced, "6: That code is incorrect. Try again."))
 
         let all = announced.value as? String ?? ""
         XCTAssertEqual(all.components(separatedBy: "\n").count, 6, all)
