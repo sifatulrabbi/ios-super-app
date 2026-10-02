@@ -33,8 +33,9 @@ import ModuleKit
     private var tail: Task<Void, Never>?
     private var pendingOperations = 0
     private var queuedStarts = 0
-    /// Bumped by every stop request. A start queued before the latest request never runs; one already running stops.
-    private var stopEpoch = 0
+    /// Every stop request starts a new generation. A start queued before the latest request never runs; one already
+    /// running stops. Starts read the current generation without starting one, so starts never make each other stale.
+    private let stopRequests = Generations()
     /// The in-flight start's work and its timer, so a stop request can cancel both at once.
     private var running: (work: Task<Void, Error>, timer: Task<Void, Error>)?
     /// Storage preparation (which may run a data migration) for the start in progress, so a stop request can cancel it.
@@ -93,14 +94,14 @@ import ModuleKit
     }
 
     func enqueueStart(in workspace: any ModuleWorkspace) {
-        let epoch = stopEpoch
+        let sinceStop = stopRequests.current
         queuedStarts += 1
         enqueue { lane in
             lane.queuedStarts -= 1
-            guard lane.stopEpoch == epoch else { return }
+            guard sinceStop.isCurrent else { return }
             // An instance that is already running is kept, so no caller can ever start a second one beside it.
             if case .ready = lane.state { return }
-            await lane.runStart(in: workspace, epoch: epoch)
+            await lane.runStart(in: workspace, sinceStop: sinceStop)
         }
         onChange()
     }
@@ -108,7 +109,7 @@ import ModuleKit
     /// Cancels the running start at once, skips any start queued before now, and queues a stop of a ready instance.
     @discardableResult
     func requestStop() -> Task<Void, Never> {
-        stopEpoch += 1
+        _ = stopRequests.next()
         running?.work.cancel()
         running?.timer.cancel()
         preparing?.cancel()
@@ -151,7 +152,7 @@ import ModuleKit
         }
     }
 
-    private func runStart(in workspace: any ModuleWorkspace, epoch: Int) async {
+    private func runStart(in workspace: any ModuleWorkspace, sinceStop: Generation) async {
         startAccount = workspace.account
         failureReported = false
         set(.starting)
@@ -168,7 +169,7 @@ import ModuleKit
             set(.idle, failure: error as? ModuleFailure ?? ModuleFailure(.storageUnavailable, message: String(describing: type(of: error))))
             return
         }
-        guard stopEpoch == epoch else {
+        guard sinceStop.isCurrent else {
             set(.idle)
             return
         }
@@ -220,7 +221,7 @@ import ModuleKit
         let timedOut = (try? await timer.value) != nil && !workFinished.withLock { $0 }
         running = nil
 
-        let stopRequested = stopEpoch != epoch
+        let stopRequested = !sinceStop.isCurrent
         if timedOut || stopRequested {
             let failure = stopRequested ? nil : ModuleFailure(.startupTimeout, message: "Start took longer than \(limit)")
             work.cancel()
