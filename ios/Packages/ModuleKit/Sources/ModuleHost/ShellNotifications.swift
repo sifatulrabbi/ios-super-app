@@ -62,8 +62,9 @@ public struct NotificationSnapshot: Sendable, Equatable {
 
     private var inbox: (any NotificationInbox)?
     private var account: AccountContext?
-    /// Only the newest refresh may publish, so a slow older read can't overwrite a newer one.
-    private var generation = 0
+    /// Only the newest refresh may publish, so a slow older read can't overwrite a newer one. Detaching starts a new
+    /// generation too, so a read still out when the workspace closes publishes nothing.
+    private let generations = Generations()
     /// The latest background refresh, so tests can wait for it instead of sleeping.
     private(set) var refreshing: Task<Void, Never>?
 
@@ -91,7 +92,7 @@ public struct NotificationSnapshot: Sendable, Equatable {
     }
 
     func detach() {
-        generation += 1
+        _ = generations.next()
         inbox = nil
         account = nil
         entries = []
@@ -108,16 +109,15 @@ public struct NotificationSnapshot: Sendable, Equatable {
 
     func refresh() async {
         guard let inbox else { return }
-        generation += 1
-        let mine = generation
+        let operation = generations.next()
         do {
             let snapshot = try await inbox.snapshot(limit: Self.shownLimit)
-            guard mine == generation else { return }
+            guard operation.isCurrent else { return }
             entries = snapshot.entries
             unreadCount = snapshot.unreadCount
             problem = nil
         } catch {
-            guard mine == generation else { return }
+            guard operation.isCurrent else { return }
             problem = "Could not read notifications."
         }
     }

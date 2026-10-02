@@ -1,4 +1,5 @@
 import Foundation
+import ModuleHost
 import Observation
 
 /// Runs after the workspace opens behind the PIN gate. Module startup plugs in here and must not run anywhere else.
