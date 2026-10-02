@@ -327,6 +327,9 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// Every module this build contains, in Home order, whether or not the account has it enabled.
     public var availableModules: [ModuleDescriptor] { registry.descriptors }
 
+    /// The open workspace's account, or nil when none is open. Identifiers only.
+    public var account: AccountContext? { workspace?.account }
+
     /// Whether the open workspace's account has this module enabled.
     public func isEnabled(_ id: ModuleID) -> Bool { active.contains(id) }
 

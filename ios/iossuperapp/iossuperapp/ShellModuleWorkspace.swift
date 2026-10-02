@@ -196,6 +196,59 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     }
 }
 
+/// What Diagnostics reads about this account: sizes, the shell's migrations, and the module migration journal. Read-only.
+extension ShellModuleWorkspace: WorkspaceDiagnostics {
+    /// Bytes under the module's own folder in this account; nil when it has none yet. Content is never read.
+    func storageBytes(for id: ModuleID) async -> Int64? {
+        guard id.isValid else { return nil }
+        let folder = workspaceDirectory.appendingPathComponent("modules", isDirectory: true).appendingPathComponent(id.rawValue, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
+        return Self.bytes(under: folder)
+    }
+
+    func shellMigrations() async throws -> [String] {
+        try await Self.openShellDatabase(directory: workspaceDirectory, workspaceID: account.workspaceID, readonly: true).read { db in
+            try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
+        }
+    }
+
+    func shellDatabaseBytes() -> Int64 {
+        let database = workspaceDirectory.appendingPathComponent(WorkspaceLayout.shellDatabaseName)
+        return ["", "-wal"].reduce(0) { total, suffix in total + Self.fileBytes(URL(fileURLWithPath: database.path + suffix)) }
+    }
+
+    func backupMarker() -> String {
+        switch ShellDatabaseBackup(databaseURL: workspaceDirectory.appendingPathComponent(WorkspaceLayout.shellDatabaseName)).readMarker() {
+        case .absent: "none"
+        case .unresolved: "migrating"
+        case .finished: "migrated"
+        case .unreadable: "unreadable"
+        }
+    }
+
+    func moduleMigrations(limit: Int) async throws -> [DiagnosticReport.Migration] {
+        try await Self.openShellDatabase(directory: workspaceDirectory, workspaceID: account.workspaceID, readonly: true).read { db in
+            try Row.fetchAll(db, sql: "SELECT module_id, from_schema, to_schema, state, error_code, started_at_ms FROM module_migrations ORDER BY started_at_ms DESC, rowid DESC LIMIT ?", arguments: [limit]).map {
+                DiagnosticReport.Migration(moduleID: $0["module_id"], fromSchema: $0["from_schema"], toSchema: $0["to_schema"], state: $0["state"], errorCode: $0["error_code"], startedAtMilliseconds: $0["started_at_ms"])
+            }
+        }
+    }
+
+    private static func bytes(under folder: URL) -> Int64 {
+        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in walker {
+            guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), values.isRegularFile == true else { continue }
+            total += Int64(values.fileSize ?? 0)
+        }
+        return total
+    }
+
+    private static func fileBytes(_ url: URL) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+    }
+}
+
 /// One module's row in `module_settings` for the open workspace.
 nonisolated struct ShellModuleSettingsStorage: ModuleSettingsStorage {
     let moduleID: ModuleID

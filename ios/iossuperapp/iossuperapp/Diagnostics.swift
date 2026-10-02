@@ -1,0 +1,153 @@
+import Foundation
+import GRDB
+import ModuleKit
+import ModuleHost
+
+/// What the Diagnostics screen shows and, from ISA-11's second slice, what export writes. Every field is a structured,
+/// safe value: identifiers are shortened, failures are codes (their free-text messages can hold paths), and module data
+/// appears only as byte counts, never content.
+nonisolated struct DiagnosticReport: Codable, Equatable, Sendable {
+    static let schemaVersion = 1
+
+    struct App: Codable, Equatable, Sendable {
+        var version: String
+        var build: String
+        var os: String
+    }
+
+    struct Account: Codable, Equatable, Sendable {
+        /// A local ULID that names the workspace folder; not a secret.
+        var workspaceID: String
+        /// Enough to tell accounts apart in a report, not enough to identify the WorkOS user.
+        var userIDSuffix: String
+    }
+
+    struct Module: Codable, Equatable, Sendable {
+        var id: String
+        var name: String
+        var releaseVersion: String
+        var storageSchemaVersion: Int
+        var enabled: Bool
+        /// starting, ready, stopping, failed, or off.
+        var health: String
+        var failureCode: String?
+        var storageBytes: Int64?
+    }
+
+    struct Shell: Codable, Equatable, Sendable {
+        var migrations: [String]
+        var databaseBytes: Int64
+        /// The pre-migration backup's marker: none, migrating, migrated, or unreadable.
+        var backupMarker: String
+    }
+
+    struct Migration: Codable, Equatable, Sendable {
+        var moduleID: String
+        var fromSchema: Int
+        var toSchema: Int
+        var state: String
+        var errorCode: String?
+        var startedAtMilliseconds: Int64
+    }
+
+    var schema = Self.schemaVersion
+    var generatedAtMilliseconds: Int64
+    var app: App
+    var account: Account?
+    var modules: [Module]
+    var shell: Shell?
+    var migrations: [Migration]
+    /// Current problems as codes, such as "dev.fixture: startupFailed".
+    var problems: [String]
+}
+
+/// The modules as the host sees them right now.
+nonisolated struct ModuleStatus: Equatable, Sendable {
+    var descriptor: ModuleDescriptor
+    var enabled: Bool
+    var health: ModuleHealth?
+}
+
+/// The account's shell data the report needs, read through the workspace, never by the screen itself.
+nonisolated protocol WorkspaceDiagnostics: Sendable {
+    func storageBytes(for id: ModuleID) async -> Int64?
+    func shellMigrations() async throws -> [String]
+    func shellDatabaseBytes() -> Int64
+    func backupMarker() -> String
+    func moduleMigrations(limit: Int) async throws -> [DiagnosticReport.Migration]
+}
+
+/// Builds a report from its sources. Pure apart from them, so it is tested with fakes and with a real workspace.
+nonisolated struct DiagnosticsCollector: Sendable {
+    /// Migration history kept in a report; older rows stay in the database.
+    static let migrationLimit = 100
+
+    var app: DiagnosticReport.App
+    var now: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
+
+    func collect(modules: [ModuleStatus], account: AccountContext?, workspace: (any WorkspaceDiagnostics)?) async -> DiagnosticReport {
+        var reported: [DiagnosticReport.Module] = []
+        var problems: [String] = []
+        for status in modules {
+            let (health, failure) = Self.describe(status.health, enabled: status.enabled)
+            if let failure { problems.append("\(status.descriptor.id.rawValue): \(failure)") }
+            reported.append(DiagnosticReport.Module(
+                id: status.descriptor.id.rawValue,
+                name: status.descriptor.displayName,
+                releaseVersion: status.descriptor.releaseVersion,
+                storageSchemaVersion: status.descriptor.storageSchemaVersion,
+                enabled: status.enabled,
+                health: health,
+                failureCode: failure,
+                storageBytes: await workspace?.storageBytes(for: status.descriptor.id)
+            ))
+        }
+        var shell: DiagnosticReport.Shell?
+        var migrations: [DiagnosticReport.Migration] = []
+        if let workspace {
+            do {
+                shell = DiagnosticReport.Shell(migrations: try await workspace.shellMigrations(), databaseBytes: workspace.shellDatabaseBytes(), backupMarker: workspace.backupMarker())
+                migrations = try await workspace.moduleMigrations(limit: Self.migrationLimit)
+            } catch {
+                problems.append("shell: databaseUnreadable")
+            }
+        }
+        return DiagnosticReport(
+            generatedAtMilliseconds: now(),
+            app: app,
+            account: account.map { DiagnosticReport.Account(workspaceID: $0.workspaceID, userIDSuffix: String($0.workosUserID.suffix(4))) },
+            modules: reported,
+            shell: shell,
+            migrations: migrations,
+            problems: problems
+        )
+    }
+
+    /// Health as a word and, when it failed, its code only.
+    static func describe(_ health: ModuleHealth?, enabled: Bool) -> (String, String?) {
+        switch health {
+        case nil: (enabled ? "starting" : "off", nil)
+        case .starting: ("starting", nil)
+        case .ready: ("ready", nil)
+        case .stopping(let failure): ("stopping", failure.code.rawValue)
+        case .failed(let failure): ("failed", failure.code.rawValue)
+        }
+    }
+
+    static var currentApp: DiagnosticReport.App {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return DiagnosticReport.App(
+            version: info["CFBundleShortVersionString"] as? String ?? "?",
+            build: info["CFBundleVersion"] as? String ?? "?",
+            os: "iOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        )
+    }
+}
+
+extension ModuleHost {
+    /// Every module in this build, with its enabled state and health in the open workspace.
+    var moduleStatuses: [ModuleStatus] {
+        availableModules.map { ModuleStatus(descriptor: $0, enabled: isEnabled($0.id), health: health($0.id)) }
+    }
+}

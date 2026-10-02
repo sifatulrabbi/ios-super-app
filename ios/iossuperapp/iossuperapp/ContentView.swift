@@ -5,6 +5,7 @@ struct ContentView: View {
     @State private var pinInput = ""
     @State private var coordinator: RootCoordinator
     @State private var host: ModuleHost
+    @State private var diagnostics: DiagnosticsService
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -13,12 +14,14 @@ struct ContentView: View {
             let composition = UITestComposition.make()
             _coordinator = State(initialValue: composition.coordinator)
             _host = State(initialValue: composition.host)
+            _diagnostics = State(initialValue: DiagnosticsService(host: composition.host, rootURL: composition.rootURL))
             return
         }
         #endif
         let rootURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalStore", isDirectory: true)
         let host = ModuleHost(registry: AppModules.registry(), loggerSubsystem: Bundle.main.bundleIdentifier ?? "iossuperapp", systemNotifications: UserNotificationsAdapter())
         _host = State(initialValue: host)
+        _diagnostics = State(initialValue: DiagnosticsService(host: host, rootURL: rootURL))
         _coordinator = State(initialValue: RootCoordinator(
             auth: WorkOSAuthProvider(),
             sessions: KeychainSessionStore(),
@@ -33,6 +36,7 @@ struct ContentView: View {
         Group {
             if case let .home(workspaceID) = coordinator.state {
                 ShellView(host: host, workspaceID: workspaceID)
+                    .environment(diagnostics)
             } else {
                 gate
             }
