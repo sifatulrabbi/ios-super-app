@@ -95,6 +95,8 @@ struct SettingsView: View {
     @State private var problem: String?
     /// Choices still being saved, shown right away and locked until the save finishes, so a second tap can't race the first.
     @State private var saving: [ModuleID: Bool] = [:]
+    @State private var confirmingClear: ModuleDescriptor?
+    @State private var clearing: Set<ModuleID> = []
 
     var body: some View {
         Form {
@@ -123,6 +125,17 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        // An alert, not a confirmation dialog: on iOS 26 a dialog becomes a popover without Cancel, and this can't be undone.
+        .alert(
+            "Clear \(confirmingClear?.displayName ?? "module") data?",
+            isPresented: Binding(get: { confirmingClear != nil }, set: { if !$0 { confirmingClear = nil } }),
+            presenting: confirmingClear
+        ) { descriptor in
+            Button("Clear data", role: .destructive) { clear(descriptor) }
+            Button("Cancel", role: .cancel) {}
+        } message: { descriptor in
+            Text("This removes everything \(descriptor.displayName) stored for this account, including its settings. There is no backup, and it can't be undone.")
+        }
     }
 
     @ViewBuilder private func moduleRow(_ descriptor: ModuleDescriptor) -> some View {
@@ -146,6 +159,28 @@ struct SettingsView: View {
         if host.health(id) == .ready, let module = host.module(id) as? ShellModuleSettingsUI {
             NavigationLink("\(descriptor.displayName) settings") { module.makeSettingsView() }
                 .accessibilityIdentifier("moduleSettings.\(id.rawValue)")
+        }
+        Button("Clear \(descriptor.displayName) data…", role: .destructive) { confirmingClear = descriptor }
+            .disabled(clearing.contains(id))
+            .accessibilityIdentifier("moduleClearData.\(id.rawValue)")
+    }
+
+    private func clear(_ descriptor: ModuleDescriptor) {
+        clearing.insert(descriptor.id)
+        Task {
+            defer { clearing.remove(descriptor.id) }
+            do {
+                try await host.clearData(for: descriptor.id)
+                problem = nil
+            } catch ModuleHost.ClearDataError.moduleWouldNotStop {
+                problem = "\(descriptor.displayName) did not stop, so its data was kept. Try again later."
+            } catch ModuleHost.ClearDataError.stillClearing {
+                problem = "Still clearing \(descriptor.displayName) data. It will start again when that's done."
+            } catch ModuleHost.ClearDataError.interrupted {
+                problem = "Clearing \(descriptor.displayName) data was interrupted. Nothing was removed."
+            } catch {
+                problem = "Could not clear \(descriptor.displayName) data."
+            }
         }
     }
 }

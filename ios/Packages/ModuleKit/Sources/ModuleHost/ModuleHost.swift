@@ -131,15 +131,22 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         await session(cancelledByStopAll: false) { host in await host.stopActive() }
     }
 
+    /// The health Home shows. It reads the published tiles because lanes aren't observable: a view reading the lane directly
+    /// missed a module coming back to ready (found by the ISA-23 Clear Data UI test).
     public func health(_ id: ModuleID) -> ModuleHealth? {
-        guard active.contains(id) else { return nil }
-        return lanes[id]?.health
+        tiles.first { $0.descriptor.id == id }?.health
     }
 
     /// The running instance, once its start succeeded.
     public func module(_ id: ModuleID) -> (any ShellModule)? {
+        guard health(id) == .ready else { return nil }
+        return laneHealth(id) == .ready ? lanes[id]?.readyInstance : nil
+    }
+
+    /// The lane's current health, for the host's own decisions; it can be ahead of the published tiles.
+    private func laneHealth(_ id: ModuleID) -> ModuleHealth? {
         guard active.contains(id) else { return nil }
-        return lanes[id]?.readyInstance
+        return lanes[id]?.health
     }
 
     // MARK: Sessions
@@ -147,16 +154,16 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// Opens a ready module's session (reusing its open one) and shows its screen. A module that is not ready stays closed,
     /// with `sessionProblem` saying why.
     public func open(_ id: ModuleID) async {
-        guard health(id) == .ready else {
+        guard laneHealth(id) == .ready else {
             if active.contains(id) { sessionProblem = "That module isn't ready yet." }
             return
         }
         await session(cancelledByStopAll: true) { host in
-            guard host.health(id) == .ready, let workspace = host.workspace else { return }
+            guard host.laneHealth(id) == .ready, let workspace = host.workspace else { return }
             do {
                 var record = try await host.bounded { try await workspace.sessions.openOrReuse(for: id) }
                 // The module may have changed its title, or stopped, while the store was being asked.
-                guard host.health(id) == .ready, host.workspace?.account == workspace.account else { return }
+                guard host.laneHealth(id) == .ready, host.workspace?.account == workspace.account else { return }
                 if let current = host.sessionsByModule[id], current.id == record.id { record.activityTitle = current.activityTitle }
                 host.sessionsByModule[id] = record
                 host.sessionProblem = nil
@@ -175,7 +182,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// migration's old copy be removed later. A crash never calls this.
     public func confirmRunningModules() async {
         guard let workspace else { return }
-        for id in active where health(id) == .ready {
+        for id in active where laneHealth(id) == .ready {
             guard let descriptor = registry.entries.first(where: { $0.descriptor.id == id })?.descriptor else { continue }
             await workspace.storageConfirmed(for: descriptor)
         }
@@ -318,6 +325,89 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         publish()
     }
 
+    // MARK: Clear data
+
+    public enum ClearDataError: Error, Equatable {
+        case noWorkspace
+        case unknownModule
+        /// The module didn't stop within the startup limit, so its data was left alone and it was restarted.
+        case moduleWouldNotStop
+        /// The clear has begun but the wait for it ran out or was interrupted. It carries on, and the module restarts when done.
+        case stillClearing
+        /// Locking or switching accounts interrupted the request before anything was removed.
+        case interrupted
+    }
+
+    /// Stops the module, removes its private data, settings, and sessions for this account only, runs its external-cleanup
+    /// hook, and restarts it if it is enabled. Its data is never touched while an instance could still have it open.
+    public func clearData(for id: ModuleID) async throws {
+        guard let entry = registry.entries.first(where: { $0.descriptor.id == id }) else {
+            guard workspace != nil else { throw ClearDataError.noWorkspace }
+            throw ClearDataError.unknownModule
+        }
+        let failure = FailureBox()
+        let ran = Mutex(false)
+        // Cancelled by stopAll, so locking never waits behind a slow clear.
+        await session(cancelledByStopAll: true) { host in
+            ran.withLock { $0 = true }
+            do { try await host.applyClear(entry) } catch { failure.error = error }
+        }
+        guard ran.withLock({ $0 }) else { throw ClearDataError.interrupted }
+        if let error = failure.error { throw error }
+    }
+
+    private func applyClear(_ entry: ModuleEntry) async throws {
+        guard let workspace else { throw ClearDataError.noWorkspace }
+        let id = entry.descriptor.id
+        if openModule == id { openModule = nil }
+        let lane = lane(for: id)
+        let stopped = lane.requestStop()
+        // The clear runs in the lane right behind the stop, with no time limit, like a start's storage preparation: every
+        // start queued later (Retry included) waits for it, so nothing starts on data it is still changing. It restarts the
+        // module itself when it ends. `claim` settles a stop that ends just as the limit runs out: the clear runs, or never.
+        let claim = Mutex(ClearClaim.waiting)
+        let outcome = Mutex<Result<Void, any Error>?>(nil)
+        let clearing = lane.enqueue { [weak self] _ in
+            guard claim.withLock({ if $0 == .waiting { $0 = .clearing; return true }; return false }), let self else { return }
+            do {
+                try await self.clear(entry, in: workspace)
+                outcome.withLock { $0 = .success(()) }
+            } catch {
+                outcome.withLock { $0 = .failure(error) }
+            }
+            self.restartIfEnabled(id, lane: lane, in: workspace)
+        }
+        let stoppedInTime = await waitAtMost(startupLimit, for: { await stopped.value })
+        if !stoppedInTime, claim.withLock({ if $0 == .waiting { $0 = .abandoned; return true }; return false }) {
+            restartIfEnabled(id, lane: lane, in: workspace)
+            throw Task.isCancelled ? ClearDataError.interrupted : ClearDataError.moduleWouldNotStop
+        }
+        guard await waitAtMost(startupLimit, for: { await clearing.value }) else { throw ClearDataError.stillClearing }
+        try outcome.withLock { $0 }?.get()
+    }
+
+    private enum ClearClaim { case waiting, clearing, abandoned }
+
+    /// Runs inside the module's lane, with no instance running, and has no time limit: giving up early would let the
+    /// restarted module write data that the late clear then deletes.
+    private func clear(_ entry: ModuleEntry, in workspace: any ModuleWorkspace) async throws {
+        if self.workspace?.account == workspace.account {
+            sessionsByModule[entry.descriptor.id] = nil
+            publishRecents()
+        }
+        try await workspace.clearData(for: entry.descriptor)
+        if let cleanup = entry.cleanupExternalData {
+            // Best effort: the module's own data is already gone; a leftover external item doesn't bring it back.
+            try? await cleanup(workspace.account)
+        }
+    }
+
+    /// Settings may have turned the module on or off while it was being cleared, so this reads the current choice.
+    private func restartIfEnabled(_ id: ModuleID, lane: ModuleLane, in workspace: any ModuleWorkspace) {
+        guard active.contains(id), self.workspace?.account == workspace.account else { return }
+        lane.enqueueStart(in: workspace)
+    }
+
     /// Starts a failed module again with a fresh instance. Ignored in any other state.
     public func retry(_ id: ModuleID) {
         guard let workspace, active.contains(id), let lane = lanes[id], lane.canRetry else { return }
@@ -448,7 +538,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     private func publish() {
         tiles = active.compactMap { id in lanes[id].map { ModuleTile(descriptor: $0.entry.descriptor, health: $0.health, badge: $0.badge) } }
-        if let openModule, health(openModule) != .ready { self.openModule = nil }
+        if let openModule, laneHealth(openModule) != .ready { self.openModule = nil }
     }
 }
 
@@ -556,8 +646,9 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         return enqueue { lane in await lane.runStop() }
     }
 
+    /// Queues `operation` behind everything already in the lane; every operation queued later waits for it.
     @discardableResult
-    private func enqueue(_ operation: @escaping @MainActor (ModuleLane) async -> Void) -> Task<Void, Never> {
+    func enqueue(_ operation: @escaping @MainActor (ModuleLane) async -> Void) -> Task<Void, Never> {
         let previous = tail
         pendingOperations += 1
         let task = Task { @MainActor in

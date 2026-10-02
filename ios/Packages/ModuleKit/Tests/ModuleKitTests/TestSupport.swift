@@ -232,6 +232,22 @@ final class FakeWorkspace: ModuleWorkspace {
     var enabledReads: Int { state.withLock { $0.enabledReads } }
     func setEnabled(_ enabled: Set<String>?) { state.withLock { $0.enabled = enabled } }
 
+    private let clears = Mutex<(failing: Bool, cleared: [String], onClear: (@Sendable () -> Void)?, gate: Gate?)>((false, [], nil, nil))
+    var clearedIDs: [String] { clears.withLock { $0.cleared } }
+    func setClearFails(_ failing: Bool) { clears.withLock { $0.failing = failing } }
+    /// Runs inside `clearData`, so a test can see what was true at that moment.
+    func onClear(_ action: @escaping @Sendable () -> Void) { clears.withLock { $0.onClear = action } }
+    /// Holds `clearData` open until the gate opens, after `onClear` ran.
+    func holdClears(until gate: Gate) { clears.withLock { $0.gate = gate } }
+
+    func clearData(for descriptor: ModuleDescriptor) async throws {
+        let (failing, action, gate) = clears.withLock { ($0.failing, $0.onClear, $0.gate) }
+        action?()
+        await gate?.waitIgnoringCancellation()
+        if failing { throw ScriptError() }
+        clears.withLock { $0.cleared.append(descriptor.id.rawValue) }
+    }
+
     private let saves = Mutex<(failing: Bool, count: Int)>((false, 0))
     var enabledSaves: Int { saves.withLock { $0.count } }
     func setSavesFail(_ failing: Bool) { saves.withLock { $0.failing = failing } }

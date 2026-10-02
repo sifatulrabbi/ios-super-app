@@ -336,6 +336,43 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testClearDataAsksFirstThenStartsTheFixtureOnEmptyDataAndDefaultSettings() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        setFixtureCountByTen(app)
+        openFixture(app)
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 10"))
+        app.buttons["shellHome"].tap()
+
+        app.buttons["shellSettings"].tap()
+        let clear = app.buttons["moduleClearData.dev.fixture"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        let alert = app.alerts["Clear Fixture data?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "There is no backup")).firstMatch.exists, "It says the data can't be recovered")
+        alert.buttons["Cancel"].tap()
+        app.buttons["shellHome"].tap()
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 10"), "Cancel changes nothing")
+        app.buttons["shellHome"].tap()
+
+        app.buttons["shellSettings"].tap()
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Clear data"].tap()
+        XCTAssertTrue(app.buttons["moduleSettings.dev.fixture"].waitForExistence(timeout: 10), "Settings sees the fixture running again")
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 0"), "Its data is gone")
+        XCTAssertTrue(waitForLabel(app.buttons["fixtureIncrement"], "Add 1"), "Its settings are back to the defaults")
+    }
+
+    @MainActor
     private func setFixtureCountByTen(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["moduleSettings.dev.fixture"]
