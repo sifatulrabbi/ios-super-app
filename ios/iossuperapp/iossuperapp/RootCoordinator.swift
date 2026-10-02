@@ -1,42 +1,6 @@
 import Foundation
 import Observation
 
-struct AuthTokens: Codable, Equatable {
-    let accessToken: String
-    let refreshToken: String
-}
-
-nonisolated struct BootstrapIdentity: Equatable, Sendable {
-    let accountID: String
-    let deviceID: String
-    /// The WorkOS user's email as the server read it for the verified user; nil when the server had none. A display
-    /// label only: never an identifier, never logged.
-    var email: String? = nil
-}
-
-@MainActor protocol AuthProvider {
-    func signIn() async throws -> AuthTokens
-    func refresh(_ token: String) async throws -> AuthTokens
-}
-
-@MainActor protocol SessionStore {
-    func save(_ tokens: AuthTokens) async throws
-    func load() async throws -> AuthTokens?
-    /// The WorkOS user the Go API last confirmed for the saved session; nil until the server confirms one.
-    func saveAccountID(_ accountID: String?) async throws
-    func loadAccountID() async throws -> String?
-    /// Signing out: forgets the tokens and the account binding. Local data is untouched.
-    func clear() async throws
-}
-
-@MainActor protocol InstallationStore {
-    func installationID() async throws -> String
-}
-
-@MainActor protocol BootstrapClient {
-    func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity
-}
-
 /// Runs after the workspace opens behind the PIN gate. Module startup plugs in here and must not run anywhere else.
 /// It begins startup and returns without waiting for modules, so Home never waits on one.
 @MainActor protocol ModuleStartHook {
@@ -105,15 +69,12 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
     }
 
     private(set) var setupFailure: SetupFailure?
-    private let auth: AuthProvider
-    private let sessions: SessionStore
-    private let installations: InstallationStore
-    private let bootstrap: BootstrapClient
+    private let authSession: AuthSession
     private let setup: any LocalSetupServicing
     private let modules: any ModuleStartHook
     private let presentations: any PresentationDismissing
-    private var refreshTask: Task<AuthTokens, Error>?
-    private var operationGeneration = 0
+    /// Every operation takes one; after each await it checks `isCurrent` before changing anything.
+    private let generations = Generations()
     private var activeAccountID: String?
     /// The open account's email, for Settings' label only. Set and cleared with `activeAccountID`.
     private var activeAccountEmail: String?
@@ -124,13 +85,10 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
     private var backgroundedAt: Date?
     private let now: () -> Date
 
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, now: @escaping () -> Date = Date.init) {
+    init(authSession: AuthSession, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, now: @escaping () -> Date = Date.init) {
         self.now = now
         self.presentations = presentations ?? NoPresentationDismissal()
-        self.auth = auth
-        self.sessions = sessions
-        self.installations = installations
-        self.bootstrap = bootstrap
+        self.authSession = authSession
         self.setup = setup
         self.modules = modules ?? NoModuleStartHook()
     }
@@ -144,26 +102,16 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
     }
 
     private func performSignIn(expecting expected: String?) async {
-        let operation = nextOperation()
+        let operation = generations.next()
         // Bound to this sign-in, so one that was cancelled, failed, or superseded never judges a later one.
         expectedAccount = expected.map { (operation, $0) }
         firstPIN = nil
         // Leaves any running workspace (see `state`); its stop finishes before another account can open.
         state = .authenticating
         await leaving?.value
-        guard operation == operationGeneration else { return }
-        do {
-            let tokens = try await auth.signIn()
-            guard operation == operationGeneration else { return }
-            // Clear the old binding first: the two Keychain writes are separate, and a crash between them must not pair new tokens with the old account.
-            try await sessions.saveAccountID(nil)
-            try await sessions.save(tokens)
-            try await bootstrapSession(tokens, operation: operation)
-        } catch {
-            if operation == operationGeneration {
-                state = error is CancellationError ? .signedOut : failureState(for: error)
-            }
-        }
+        guard operation.isCurrent else { return }
+        let outcome = await authSession.signIn(isCurrent: { operation.isCurrent }, willBootstrap: { state = .bootstrapping })
+        await apply(outcome, operation: operation, cancelled: .signedOut)
     }
 
     // MARK: Auto-lock
@@ -196,7 +144,7 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
         case let .home(id), let .unlocking(id), let .startingWorkspace(id): workspaceID = id
         default: return
         }
-        _ = nextOperation()
+        _ = generations.next()
         state = .locked(workspaceID: workspaceID, feedback: nil)
         // Taking the shell off screen doesn't close what it presented; an alert stayed over the gate, still tappable.
         presentations.dismissAll()
@@ -269,16 +217,16 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
     func restoreShellBackup() async -> Bool {
         guard case .localSetupError = state, var failure = setupFailure, failure.canRestore, let workspaceID = failure.workspaceID, let accountID = activeAccountID else { return false }
         // Its own operation: a Try again started meanwhile wins, and a late result never overwrites its outcome.
-        let operation = nextOperation()
+        let operation = generations.next()
         do {
             try await setup.restoreShellBackup(accountID: accountID, workspaceID: workspaceID)
         } catch {
-            guard operation == operationGeneration else { return false }
+            guard operation.isCurrent else { return false }
             failure.restoreFailedCode = (error as? LocalSetupError)?.code ?? "restore_failed"
             setupFailure = failure
             return false
         }
-        guard operation == operationGeneration else { return true }
+        guard operation.isCurrent else { return true }
         setupFailure = nil
         await restore()
         return true
@@ -316,7 +264,7 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
         default: return
         }
         guard let accountID = activeAccountID else { return }
-        _ = nextOperation()
+        _ = generations.next()
         let wasRunning = runningWorkspace != nil
         // Leaving the workspace stops its modules, then removes its alerts.
         state = .signingOut
@@ -328,7 +276,7 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
         // session they asked to end with the account half gone. A session that can't be cleared stops the erase for the
         // same reason. A crash right here keeps the data and the account in the picker.
         do {
-            try await sessions.clear()
+            try await authSession.clear()
         } catch {
             failSetup(error)
             return
@@ -376,7 +324,7 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
         guard case .signedOut = state else { return }
         // A session left bound to this account (sign-in finished, setup didn't) goes first, as in signOut, and one that
         // can't be cleared stops the erase.
-        if (try? await sessions.loadAccountID()) == account.accountID { try await sessions.clear() }
+        if (try? await authSession.savedAccountID()) == account.accountID { try await authSession.clear() }
         // Before the folder goes, as in signOut.
         await modules.cleanUpExternalData(accountID: account.accountID, workspaceID: account.workspaceID)
         try await setup.eraseAccount(accountID: account.accountID, workspaceID: account.workspaceID)
@@ -385,7 +333,7 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
     }
 
     /// Set when a picker row was tapped, for that sign-in only: it may turn out to be a different WorkOS user.
-    private var expectedAccount: (operation: Int, accountID: String)?
+    private var expectedAccount: (operation: Generation, accountID: String)?
     /// Shown on the next screen when the person signed in as an account other than the row they tapped.
     private(set) var accountMismatchNotice: String?
 
@@ -399,30 +347,30 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
 
     /// Cold launch: a saved session plus a remembered ready account goes straight to the PIN gate with no network call.
     func restore() async {
-        let operation = nextOperation()
+        let operation = generations.next()
         firstPIN = nil
         do {
             // Only the account the server confirmed for this session may open its gate, so another user's session cannot reach it.
-            if try await sessions.load() != nil, let accountID = try await sessions.loadAccountID(),
+            if try await authSession.hasSavedSession(), let accountID = try await authSession.savedAccountID(),
                let remembered = try await setup.rememberedAccount(accountID: accountID) {
-                guard operation == operationGeneration else { return }
+                guard operation.isCurrent else { return }
                 activeAccountID = remembered.accountID
                 activeAccountEmail = remembered.email
                 await showGate(accountID: remembered.accountID, workspaceID: remembered.workspaceID, operation: operation)
                 return
             }
         } catch {
-            if operation == operationGeneration { failSetup(error) }
+            if operation.isCurrent { failSetup(error) }
             return
         }
-        guard operation == operationGeneration else { return }
+        guard operation.isCurrent else { return }
         await retryBootstrap()
     }
 
     /// Re-reads the persisted lockout so the gate reopens once it has run out.
     func refreshLockout() async {
         guard case let .locked(workspaceID, .lockedOut) = state, let accountID = activeAccountID else { return }
-        await showGate(accountID: accountID, workspaceID: workspaceID, operation: operationGeneration)
+        await showGate(accountID: accountID, workspaceID: workspaceID, operation: generations.current)
     }
 
     /// Sleeps through a lockout and re-checks until the gate reopens. A re-check may report the same time left, so this
@@ -443,11 +391,11 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
             return
         }
         guard let accountID = activeAccountID else { failSetup(nil); return }
-        let operation = nextOperation()
+        let operation = generations.next()
         state = .unlocking(workspaceID: workspaceID)
         do {
             let result = try await setup.unlock(accountID: accountID, workspaceID: workspaceID, pin: pin)
-            guard operation == operationGeneration else { return }
+            guard operation.isCurrent else { return }
             switch result {
             case .unlocked:
                 await startWorkspace(accountID: accountID, workspaceID: workspaceID, operation: operation)
@@ -457,22 +405,15 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
                 state = .locked(workspaceID: workspaceID, feedback: .lockedOut(retryAfterSeconds: Self.seconds(milliseconds)))
             }
         } catch {
-            if operation == operationGeneration { failSetup(error) }
+            if operation.isCurrent { failSetup(error) }
         }
     }
 
     func retryBootstrap() async {
-        let operation = nextOperation()
+        let operation = generations.next()
         firstPIN = nil
-        do {
-            guard let tokens = try await sessions.load() else {
-                if operation == operationGeneration { state = .signedOut }
-                return
-            }
-            try await bootstrapSession(tokens, operation: operation)
-        } catch {
-            if operation == operationGeneration { state = failureState(for: error) }
-        }
+        let outcome = await authSession.confirmSavedSession(isCurrent: { operation.isCurrent }, willBootstrap: { state = .bootstrapping })
+        await apply(outcome, operation: operation, cancelled: .recoverableError)
     }
 
     func submitPIN(_ pin: String) async {
@@ -491,13 +432,13 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
             return
         }
         guard let accountID = activeAccountID else { failSetup(nil); return }
-        let operation = nextOperation()
+        let operation = generations.next()
         state = .savingPIN
         defer { firstPIN = nil }
         do {
             try await setup.createPIN(accountID: accountID, workspaceID: workspaceID, pin: pin)
         } catch {
-            guard operation == operationGeneration else { return }
+            guard operation.isCurrent else { return }
             if let setupError = error as? LocalSetupError, setupError == .credentialAlreadyExists {
                 // Let prepare() mark the account ready before showing the gate. The account is already confirmed, so no network call is needed.
                 await prepareLocalAccount(accountID, operation: operation)
@@ -506,14 +447,14 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
             }
             return
         }
-        guard operation == operationGeneration else { return }
+        guard operation.isCurrent else { return }
         await startWorkspace(accountID: accountID, workspaceID: workspaceID, operation: operation)
     }
 
     /// The only path to Home: open the shell database, then run the module-start hook. After an auto-lock the workspace
     /// is still running, so Home comes straight back: the shell database is never reopened (or migrated) under running
     /// modules, and they aren't started twice.
-    private func startWorkspace(accountID: String, workspaceID: String, operation: Int) async {
+    private func startWorkspace(accountID: String, workspaceID: String, operation: Generation) async {
         if let running = runningWorkspace {
             // Every route here comes from this workspace's gate or PIN creation, and any other state on the way left
             // other workspaces (see `state`), so a running one is this one. Were it ever another, starting this one
@@ -525,31 +466,31 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
         }
         state = .startingWorkspace(workspaceID: workspaceID)
         await leaving?.value
-        guard operation == operationGeneration else { return }
+        guard operation.isCurrent else { return }
         do {
             try await openWorkspace(accountID: accountID, workspaceID: workspaceID).value
         } catch {
-            guard operation == operationGeneration else { return }
+            guard operation.isCurrent else { return }
             let setupError = error as? LocalSetupError
             // Only where the last-good copy is the fix (a failed migration, a corrupt database). Elsewhere the live database is
             // fine or newer, and a restore would silently discard everything since the backup (ISA-29 data-safety review).
             let restorable = setupError?.restoreHelps == true
             let hasBackup = restorable ? await setup.hasShellBackup(accountID: accountID, workspaceID: workspaceID) : false
-            guard operation == operationGeneration else { return }
+            guard operation.isCurrent else { return }
             setupFailure = SetupFailure(error: setupError, workspaceID: workspaceID, canRestore: hasBackup)
             state = .localSetupError
             return
         }
-        guard operation == operationGeneration else { return }
+        guard operation.isCurrent else { return }
         // A choice that can't be read keeps the default rather than keeping the user out.
         let chosen = (try? await setup.autoLock(accountID: accountID, workspaceID: workspaceID)) ?? .defaultValue
-        guard operation == operationGeneration else { return }
+        guard operation.isCurrent else { return }
         autoLock = chosen
         // Before the await: a lock during the start cancels this operation but not the start itself.
         workspaceStarts += 1
         runningWorkspace = RunningWorkspace(accountID: accountID, workspaceID: workspaceID, start: workspaceStarts)
         await modules.startModules(accountID: accountID, workspaceID: workspaceID)
-        if operation == operationGeneration {
+        if operation.isCurrent {
             accountMismatchNotice = nil
             state = .home(workspaceID: workspaceID)
         }
@@ -574,10 +515,10 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
     }
 
     /// Shows the PIN gate, already closed if a persisted lockout is still running.
-    private func showGate(accountID: String, workspaceID: String, operation: Int) async {
+    private func showGate(accountID: String, workspaceID: String, operation: Generation) async {
         // The lockout read only shapes the message; unlock() re-checks it, so a failed read can safely show an open gate.
         let remaining = try? await setup.lockoutRemaining(accountID: accountID, workspaceID: workspaceID)
-        guard operation == operationGeneration else { return }
+        guard operation.isCurrent else { return }
         state = .locked(workspaceID: workspaceID, feedback: remaining.flatMap { $0 }.map { .lockedOut(retryAfterSeconds: Self.seconds($0)) })
     }
 
@@ -585,49 +526,41 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
         Int((milliseconds + 999) / 1_000)
     }
 
-    private func nextOperation() -> Int {
-        operationGeneration += 1
-        return operationGeneration
+    /// Applies how confirming the session ended. `cancelled` is the state a cancelled step leads to: signed out for a
+    /// sign-in the person backed out of, the retry screen otherwise.
+    private func apply(_ outcome: AuthSession.Outcome, operation: Generation, cancelled: State) async {
+        switch outcome {
+        case .superseded:
+            return
+        case let .confirmed(identity):
+            // The operation can be superseded while the binding is saved; a superseded one must not name the open account.
+            if operation.isCurrent { await openConfirmedAccount(identity, operation: operation) }
+        case .noSession:
+            if operation.isCurrent { state = .signedOut }
+        case .cancelled:
+            if operation.isCurrent { state = cancelled }
+        case .rejected:
+            if operation.isCurrent { state = .signInRequired }
+        case .serverRejected:
+            if operation.isCurrent { state = .serverRejected }
+        case .unavailable:
+            if operation.isCurrent { state = .recoverableError }
+        }
     }
 
-    private func bootstrapSession(_ tokens: AuthTokens, operation: Int) async throws {
-        let installationID = try await installations.installationID()
-        guard operation == operationGeneration else { return }
-        state = .bootstrapping
-        let identity: BootstrapIdentity
-        do {
-            identity = try await bootstrap.bootstrap(accessToken: tokens.accessToken, installationID: installationID)
-        } catch BootstrapError.unauthorized {
-            let rotated: AuthTokens
-            if let current = try await sessions.load(), current != tokens {
-                rotated = current
-            } else {
-                do {
-                    rotated = try await refreshSession(using: tokens.refreshToken)
-                } catch BootstrapError.unauthorized {
-                    throw BootstrapError.rejected
-                }
-            }
-            do {
-                identity = try await bootstrap.bootstrap(accessToken: rotated.accessToken, installationID: installationID)
-            } catch BootstrapError.unauthorized {
-                throw BootstrapError.serverRejected
-            }
-        }
-        guard operation == operationGeneration else { return }
-        try await sessions.saveAccountID(identity.accountID)
+    private func openConfirmedAccount(_ identity: BootstrapIdentity, operation: Generation) async {
         activeAccountID = identity.accountID
         activeAccountEmail = identity.email
         await prepareLocalAccount(identity.accountID, email: identity.email, operation: operation)
         // No email this time (the server's lookup failed): Settings uses the one saved earlier, as the picker does.
-        if identity.email == nil, operation == operationGeneration, activeAccountID == identity.accountID {
+        if identity.email == nil, operation.isCurrent, activeAccountID == identity.accountID {
             let saved = await setup.savedEmail(accountID: identity.accountID)
-            if operation == operationGeneration, activeAccountID == identity.accountID { activeAccountEmail = saved }
+            if operation.isCurrent, activeAccountID == identity.accountID { activeAccountEmail = saved }
         }
     }
 
     /// `email` is what this bootstrap's server answer carried; nil (no bootstrap, or none sent) keeps the saved one.
-    private func prepareLocalAccount(_ accountID: String, email: String? = nil, operation: Int) async {
+    private func prepareLocalAccount(_ accountID: String, email: String? = nil, operation: Generation) async {
         if let expected = expectedAccount {
             expectedAccount = nil
             if expected.operation == operation, expected.accountID != accountID {
@@ -636,7 +569,7 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
         }
         do {
             let result = try await setup.prepare(accountID: accountID, email: email)
-            guard operation == operationGeneration else { return }
+            guard operation.isCurrent else { return }
             switch result {
             case .needsPIN(let workspaceID):
                 state = .pinCreation(workspaceID: workspaceID, phase: .create, message: nil)
@@ -644,31 +577,7 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
                 await showGate(accountID: accountID, workspaceID: workspaceID, operation: operation)
             }
         } catch {
-            if operation == operationGeneration { failSetup(error) }
+            if operation.isCurrent { failSetup(error) }
         }
-    }
-
-    private func refreshSession(using refreshToken: String) async throws -> AuthTokens {
-        if let refreshTask { return try await refreshTask.value }
-        let task = Task { @MainActor [auth, sessions] in
-            let rotated = try await auth.refresh(refreshToken)
-            try await sessions.save(rotated)
-            return rotated
-        }
-        refreshTask = task
-        defer { refreshTask = nil }
-        return try await task.value
-    }
-
-    private func failureState(for error: Error) -> State {
-        if let bootstrapError = error as? BootstrapError, bootstrapError == .rejected {
-            return .signInRequired
-        }
-        if let bootstrapError = error as? BootstrapError, bootstrapError == .serverRejected {
-            return .serverRejected
-        }
-        return .recoverableError
     }
 }
-
-enum BootstrapError: Error { case unauthorized, rejected, unavailable, serverRejected }
