@@ -72,10 +72,10 @@ func Check(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	var tables int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('accounts','installations')`).Scan(&tables); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('accounts','installations','recovery_challenges')`).Scan(&tables); err != nil {
 		return err
 	}
-	if tables != 2 {
+	if tables != 3 {
 		return errors.New("required tables are missing")
 	}
 	return db.PingContext(ctx)
