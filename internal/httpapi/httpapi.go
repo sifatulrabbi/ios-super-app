@@ -81,8 +81,11 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-ID", id)
 	w.Header().Set("Content-Type", "application/json")
 	status := http.StatusOK
+	// Every case below matches a fixed route, so the path is one of ours; the default case swaps it for
+	// "unmatched" so a typed path never reaches the log. URL.Path never holds the query string.
+	logPath := r.URL.Path
 	defer func() {
-		a.logger.Info("request", "request_id", id, "method", r.Method, "status", status)
+		a.logger.Info("request", "request_id", id, "method", r.Method, "path", logPath, "status", status)
 	}()
 	switch r.URL.Path {
 	case "/v1/auth/refresh":
@@ -192,6 +195,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/pin-recovery/start", "/v1/pin-recovery/verify":
 		status = a.serveRecovery(w, r, id)
 	default:
+		logPath = "unmatched"
 		status = http.StatusNotFound
 		writeError(w, status, id, "not_found", "Not found", nil)
 	}

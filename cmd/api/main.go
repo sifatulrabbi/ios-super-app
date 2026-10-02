@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,7 +20,16 @@ import (
 	"github.com/sifatulrabbi/ios-super-app/internal/workos"
 )
 
+const defaultListenAddr = "127.0.0.1:8435"
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		if err := runHealthcheck(os.Getenv); err != nil {
+			fmt.Fprintln(os.Stderr, "unhealthy:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	path := os.Getenv("DATABASE_PATH")
 	clientID := os.Getenv("WORKOS_CLIENT_ID")
@@ -106,7 +116,7 @@ func main() {
 	}
 	listenAddr := os.Getenv("LISTEN_ADDR")
 	if listenAddr == "" {
-		listenAddr = "127.0.0.1:8435"
+		listenAddr = defaultListenAddr
 	}
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
