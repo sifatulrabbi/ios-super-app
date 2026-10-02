@@ -13,7 +13,7 @@ import ModuleHost
     private struct CleanupFailed: Error {}
 
     private func entry(_ id: String, cleanup: @escaping @Sendable (AccountContext) async throws -> Void) -> ModuleEntry {
-        let descriptor = ModuleDescriptor(id: ModuleID(id), displayName: id, systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, settingsSchemaVersion: 1, enabledByDefault: true)
+        let descriptor = ModuleDescriptor(id: ModuleID(id), displayName: id, systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, enabledByDefault: true)
         return ModuleEntry(descriptor: descriptor, cleanupExternalData: cleanup, make: { _ in fatalError("No instance is built to clean up") })
     }
 
