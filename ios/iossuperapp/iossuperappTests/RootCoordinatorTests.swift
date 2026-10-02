@@ -328,7 +328,8 @@ extension RootCoordinatorTests {
 
         #expect(coordinator.state == .signedOut)
         #expect(await setup.erased == [Self.workspaceID])
-        #expect(modules.signedOut.map(\.erased) == [true])
+        // Alerts go before the session is cleared; the log is purged only once the erase succeeded.
+        #expect(modules.signedOut.map(\.erased) == [false, true])
     }
 
     /// From the ISA-31 review: clearing the session last let a crash mid-erase reopen on a session the user had ended.
@@ -345,6 +346,80 @@ extension RootCoordinatorTests {
         #expect(modules.signedOut.map(\.erased) == [false], "The log is kept when the account wasn't erased")
         await coordinator.restore()
         #expect(coordinator.state == .signedOut, "No session is left to reopen")
+    }
+
+    /// From the ISA-31 delta review: a failed clear was ignored and the erase went ahead, leaving a live session on an
+    /// erased account.
+    @Test func aSessionThatCannotBeClearedStopsTheEraseBeforeAnyDataGoes() async {
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+        sessions.failClear = true
+
+        await coordinator.signOut(eraseData: true)
+
+        #expect(await setup.erased.isEmpty)
+        #expect(coordinator.state == .localSetupError)
+        #expect(modules.signedOut.map(\.erased) == [false], "Only the alerts went; the log is kept")
+        #expect(sessions.saved != nil)
+    }
+
+    /// Keeping the data has the same rule: the app never says signed out while the session is still stored.
+    @Test func aKeepDataSignOutWhoseSessionCannotBeClearedShowsTheProblem() async {
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        sessions.failClear = true
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+
+        await coordinator.signOut(eraseData: false)
+
+        #expect(coordinator.state == .localSetupError)
+        sessions.failClear = false
+        await coordinator.restore()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "Starting over asks for the PIN")
+    }
+
+    /// From the ISA-31 reviews: a picker choice whose sign-in was cancelled must not judge a later, unrelated sign-in.
+    @Test func aCancelledPickerChoiceNeverJudgesALaterSignIn() async {
+        let auth = StubAuth()
+        auth.cancelNext = true
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        let coordinator = RootCoordinator(auth: auth, sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+        await coordinator.signIn(expecting: RememberedAccountSummary(accountID: "user_other", workspaceID: Self.workspaceID, createdAtMilliseconds: 1))
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+
+        await coordinator.restore()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(coordinator.accountMismatchNotice == nil)
+    }
+
+    @Test func thePickersXStopsWhenTheAccountsSessionCannotBeCleared() async {
+        let setup = StubLocalSetup()
+        let account = RememberedAccountSummary(accountID: "user_one", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        await setup.setAccounts([account])
+        let sessions = StubSessions()
+        sessions.accountID = "user_one"
+        sessions.failClear = true
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+
+        await #expect(throws: (any Error).self) { try await coordinator.eraseRememberedAccount(account) }
+
+        #expect(await setup.erased.isEmpty)
     }
 
     @Test func signingInAsADifferentAccountThanTheRowTappedSaysSo() async {
@@ -1363,7 +1438,9 @@ private actor StubLocalSetup: LocalSetupServicing {
 
     func loadAccountID() async throws -> String? { accountID }
 
+    var failClear = false
     func clear() async throws {
+        if failClear { throw URLError(.cannotRemoveFile) }
         saved = nil
         accountID = nil
     }
