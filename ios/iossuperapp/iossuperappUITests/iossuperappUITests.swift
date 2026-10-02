@@ -152,6 +152,45 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 10))
     }
 
+    /// ISA-59: VoiceOver hears each wrong PIN, the lockout and Forgot PIN's errors as they appear, never the digits.
+    /// A UI test can't hear VoiceOver, so UI-test mode shows every announcement in `uiTestAnnouncements`: its label is
+    /// the count and the latest, its value the whole list.
+    @MainActor
+    func testTheGateAnnouncesEachWrongPINTheLockoutAndForgotPINErrorsWithoutTheDigits() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Enter your app PIN"].waitForExistence(timeout: 10))
+        let announced = app.staticTexts["uiTestAnnouncements"]
+        XCTAssertFalse(announced.exists, "Opening the gate announces nothing")
+
+        enterUnlockPIN(app, "999999")
+        XCTAssertTrue(waitForLabel(announced, "1: Incorrect PIN. Try again."))
+        // The same message again is a new announcement, not a re-render.
+        enterUnlockPIN(app, "999998")
+        XCTAssertTrue(waitForLabel(announced, "2: Incorrect PIN. Try again."))
+        for pin in ["999997", "999996", "999995"] { enterUnlockPIN(app, pin) }
+        XCTAssertTrue(waitForLabel(announced, "5: Too many attempts. Try again in 30 seconds."))
+
+        app.buttons["forgotPIN"].tap()
+        XCTAssertTrue(app.buttons["pinRecoveryConfirmSend"].waitForExistence(timeout: 5))
+        app.buttons["pinRecoveryConfirmSend"].tap()
+        let code = app.textFields["recoveryCodeEntry"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10))
+        code.tap()
+        code.typeText("000000")
+        app.buttons["recoveryCodeSubmit"].tap()
+        XCTAssertTrue(waitForLabel(announced, "6: That code is incorrect. Check the email and try again."))
+
+        let all = announced.value as? String ?? ""
+        XCTAssertEqual(all.components(separatedBy: "\n").count, 6, all)
+        for typed in ["999999", "999998", "999997", "999996", "999995", "000000", "004286"] {
+            XCTAssertFalse(all.contains(typed), "An announcement repeats \(typed): \(all)")
+        }
+    }
+
     @MainActor
     private func createFirstPIN(_ app: XCUIApplication, pin: String, extraArguments: [String] = []) {
         app.launchArguments = ["-ui-test-pin-flow", "-ui-test-reset"] + extraArguments
@@ -788,6 +827,8 @@ final class IOSSuperAppUITests: XCTestCase {
         let notice = app.staticTexts["sessionEndedNotice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 10), "Home's session check ended the session")
         XCTAssertEqual(notice.label, "Your session ended. Sign in again.")
+        // ISA-59: nobody asked for this screen, so VoiceOver hears why it appeared.
+        XCTAssertTrue(waitForLabel(app.staticTexts["uiTestAnnouncements"], "1: Your session ended. Sign in again."))
         app.buttons["Sign in"].tap()
 
         enterUnlockPIN(app, "004286")

@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import Observation
 import ModuleKit
 import ModuleHost
 #if FIXTURE_MODULE
@@ -21,7 +22,7 @@ import FixtureModule
 /// start in the workspace, so the real migrator brings it to the current version on that start (ISA-46).
 /// Forgot PIN always uses `FixturePINRecovery`: the code 123456 verifies, any other is incorrect.
 @MainActor enum UITestComposition {
-    static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, diagnostics: DiagnosticsService) {
+    static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, diagnostics: DiagnosticsService, announcements: UITestAnnouncementLog) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
         if arguments.contains("-ui-test-reset") { try? FileManager.default.removeItem(at: base) }
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -48,6 +49,7 @@ import FixtureModule
             bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline"), rejection: rejection),
             serverLogout: FixtureServerLogout(offline: arguments.contains("-ui-test-offline"))
         )
+        let announcements = UITestAnnouncementLog(forwardingTo: VoiceOverAnnouncer())
         let coordinator = RootCoordinator(
             authSession: authSession,
             setup: LocalAccountSetupService(
@@ -63,10 +65,11 @@ import FixtureModule
             presentations: UIKitPresentationDismissal(),
             pinRecoveryServices: PINRecoveryServices(client: FixturePINRecovery(), installations: FixtureInstallation()),
             sessionMonitor: SessionMonitor(authSession: authSession),
-            log: diagnostics.log
+            log: diagnostics.log,
+            announcer: announcements
         )
         if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL) }
-        return (coordinator, host, diagnostics)
+        return (coordinator, host, diagnostics, announcements)
     }
 
     /// Reads the newest entry of the one UI-test workspace straight from disk, as an iOS tap would carry its IDs.
@@ -102,6 +105,24 @@ import FixtureModule
         guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]
     }
+}
+
+/// UI tests can't hear VoiceOver, so in UI-test mode every announcement is also kept here, and the screens before Home
+/// show the list in a small label (`uiTestAnnouncements`): its label is the count and the latest, its value the whole
+/// list, one per line (ISA-59). The live announcement is still posted.
+@MainActor @Observable final class UITestAnnouncementLog: Announcer {
+    private(set) var messages: [String] = []
+    private let next: any Announcer
+
+    init(forwardingTo next: any Announcer) { self.next = next }
+
+    func announce(_ message: String) {
+        messages.append(message)
+        next.announce(message)
+    }
+
+    /// "<count>: <latest>", or nil before the first announcement.
+    var summary: String? { messages.last.map { "\(messages.count): \($0)" } }
 }
 
 /// Stands in for a broken release migration: `-ui-test-shell-migration-fails` registers one that always throws.
