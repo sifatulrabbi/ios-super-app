@@ -44,6 +44,12 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// Set by the module through `ShellInteraction.setBadge`; nil means no badge.
     public let badge: Int?
     public var id: ModuleID { descriptor.id }
+
+    public init(descriptor: ModuleDescriptor, health: ModuleHealth, badge: Int?) {
+        self.descriptor = descriptor
+        self.health = health
+        self.badge = badge
+    }
 }
 
 /// Starts the enabled modules of one unlocked workspace and tracks each one's health.

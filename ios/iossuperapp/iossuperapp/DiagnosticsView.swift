@@ -7,17 +7,20 @@ import ModuleHost
     private let host: ModuleHost
     private let rootURL: URL
     private let collector: DiagnosticsCollector
+    /// The app's one diagnostic log, next to the local store (`Application Support/Diagnostics`, or the UI-test folder).
+    let log: DiagnosticLog
 
     init(host: ModuleHost, rootURL: URL, collector: DiagnosticsCollector = DiagnosticsCollector(app: DiagnosticsCollector.currentApp)) {
         self.host = host
         self.rootURL = rootURL
         self.collector = collector
+        log = DiagnosticLog(directory: rootURL.deletingLastPathComponent().appendingPathComponent("Diagnostics", isDirectory: true))
     }
 
     func report() async -> DiagnosticReport {
         let account = host.account
         let workspace = account.map { ShellModuleWorkspace(rootURL: rootURL, accountID: $0.workosUserID, workspaceID: $0.workspaceID) }
-        return await collector.collect(modules: host.moduleStatuses, account: account, workspace: workspace)
+        return await collector.collect(modules: host.moduleStatuses, account: account, workspace: workspace, log: log)
     }
 }
 
@@ -27,6 +30,7 @@ struct DiagnosticsView: View {
     var focus: ModuleID?
     @Environment(DiagnosticsService.self) private var diagnostics
     @State private var report: DiagnosticReport?
+    @State private var exportFile: URL?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -36,6 +40,16 @@ struct DiagnosticsView: View {
                 } else {
                     ProgressView()
                 }
+            }
+            .toolbar {
+                if let exportFile {
+                    // One JSON file, already redacted and capped; there's no upload service in V1.
+                    ShareLink(item: exportFile) { Label("Export", systemImage: "square.and.arrow.up") }
+                        .accessibilityIdentifier("diagnosticsExport")
+                }
+            }
+            .task(id: report) {
+                exportFile = report.flatMap { try? DiagnosticExport.write($0) }
             }
             .task {
                 report = await diagnostics.report()
@@ -85,6 +99,19 @@ struct DiagnosticsView: View {
                 row("Size", ByteCountFormatter.string(fromByteCount: shell.databaseBytes, countStyle: .file))
                 row("Migrations", shell.migrations.last ?? "none")
                 row("Backup marker", shell.backupMarker)
+            }
+        }
+        Section("Recent errors") {
+            if report.recentErrors.isEmpty {
+                Text("None").foregroundStyle(.secondary)
+            }
+            ForEach(Array(report.recentErrors.enumerated()), id: \.offset) { _, entry in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(entry.category): \(entry.code)").font(.footnote.monospaced())
+                        .accessibilityIdentifier("diagnosticsRecentError")
+                    if !entry.message.isEmpty { Text(entry.message).font(.caption).foregroundStyle(.secondary) }
+                    Text(Date(timeIntervalSince1970: Double(entry.time) / 1_000), format: .dateTime).font(.caption2).foregroundStyle(.secondary)
+                }
             }
         }
         Section("Module migrations") {

@@ -1,4 +1,5 @@
 import SwiftUI
+import ModuleKit
 import ModuleHost
 
 struct ContentView: View {
@@ -48,6 +49,17 @@ struct ContentView: View {
         }
         .onChange(of: coordinator.state, initial: true) { _, state in
             if case .home = state { NotificationPresenter.shared.setUnlocked(true) } else { NotificationPresenter.shared.setUnlocked(false) }
+            if case .localSetupError = state { Task { await diagnostics.log.record(.error, category: "setup", code: "local_setup_error") } }
+        }
+        // What Diagnostics shows as recent errors. Modules never write here: their failures are logged as codes by the shell.
+        .onChange(of: host.tiles) { old, new in
+            let workspaceID = host.account?.workspaceID
+            for (id, failure) in ModuleFailureEvents.newFailures(old: old, new: new) {
+                Task { await diagnostics.log.record(.error, category: "module", code: failure.code.rawValue, message: id.rawValue, workspaceID: workspaceID) }
+            }
+        }
+        .onChange(of: host.sessionProblem) { _, problem in
+            if let problem { Task { await diagnostics.log.record(.warning, category: "session", code: "session_problem", message: problem) } }
         }
         .onChange(of: scenePhase) { _, phase in
             // A normal trip to the background proves running modules really used their storage; a crash never gets here.
