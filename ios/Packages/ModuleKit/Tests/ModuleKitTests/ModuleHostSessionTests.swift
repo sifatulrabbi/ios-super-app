@@ -258,6 +258,48 @@ import ModuleHost
         #expect(!host.isFullScreen)
     }
 
+    /// ISA-67: a module reads full screen from the shell rather than keeping a copy that the shell's own changes leave stale.
+    @Test func aModuleReadsFullScreenForItsOwnOpenScreenOnly() async throws {
+        let (host, _) = try await readyHost(["dev.alpha", "dev.beta"])
+        let alpha = try #require(log.context("dev.alpha")).shell
+        let beta = try #require(log.context("dev.beta")).shell
+        await host.open(ModuleID("dev.alpha"))
+        alpha.requestFullScreen(true)
+
+        #expect(alpha.isFullScreen)
+        #expect(!beta.isFullScreen, "Full screen belongs to the open module")
+
+        host.exitFullScreen()
+        #expect(!alpha.isFullScreen)
+
+        alpha.requestFullScreen(true)
+        await host.open(ModuleID("dev.beta"))
+        #expect(!alpha.isFullScreen)
+        #expect(!beta.isFullScreen)
+    }
+
+    /// An instance from a failed run never sees the full screen its successor asked for.
+    @Test(.timeLimit(.minutes(1))) func aClosedRunReadsNoFullScreen() async throws {
+        let attempts = Mutex(0)
+        let host = try host([.scripted(id: "dev.flaky", name: "Flaky", log: log) {
+            attempts.withLock { $0 += 1; return $0 } == 1 ? .fail : .succeed
+        }])
+        let id = ModuleID("dev.flaky")
+        await host.start(in: FakeWorkspace(enabled: ["dev.flaky"]))
+        await eventually { host.health(id) == .failed(ModuleFailure(.startupFailed)) }
+        let oldShell = try #require(log.context("dev.flaky")).shell
+        host.retry(id)
+        await eventually { host.health(id) == .ready }
+        await host.open(id)
+        let newShell = try #require(log.context("dev.flaky")).shell
+
+        newShell.requestFullScreen(true)
+
+        #expect(host.isFullScreen)
+        #expect(newShell.isFullScreen)
+        #expect(!oldShell.isFullScreen)
+    }
+
     @Test func aSessionStoreFailureLeavesTheModuleClosedAndReportsNothingOpen() async throws {
         let (host, workspace) = try await readyHost()
         workspace.sessionStore.setFailing(true)

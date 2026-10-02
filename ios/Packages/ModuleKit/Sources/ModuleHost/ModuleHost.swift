@@ -688,6 +688,7 @@ public enum AppLifecycleEvent: Sendable, Hashable {
             },
             onActivityTitle: { [weak self] id, title in self?.setActivityTitle(title, for: id) },
             onFullScreen: { [weak self] id, on in self?.requestFullScreen(on, for: id) },
+            isFullScreen: { [weak self] id in self?.openModule == id && self?.isFullScreen == true },
             onNotificationPosted: { [weak self] in self?.notifications.didPost() },
             onFailure: { [weak self] id, failure, account in self?.onModuleFailure?(id, failure, account) }
         )

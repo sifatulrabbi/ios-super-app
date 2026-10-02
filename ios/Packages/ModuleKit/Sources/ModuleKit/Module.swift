@@ -47,7 +47,7 @@ public protocol ShellModule: AnyObject, Sendable {
     /// Releases resources. Called after a failed or timed-out start, and when the shell stops all modules.
     func stop() async
     /// The module's screen for one session, shown when the user opens its Home tile or its entry in Recents.
-    /// Called only after `start()` succeeded. Detailed session state is the module's own, kept under its storage root by session ID.
+    /// Called only after `start()` succeeded, and again each time the shell builds the screen anew, which every PIN lock does, so hand the view a model the instance holds (see `SessionScreenModel`), never a new one. Saved session state is the module's own, kept under its storage root by session ID.
     @MainActor func makeRootView(session: ModuleSession) -> AnyView
 }
 
