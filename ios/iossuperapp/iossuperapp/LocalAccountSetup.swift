@@ -24,6 +24,9 @@ nonisolated enum LocalSetupError: Error, Equatable {
     case noShellBackup
     /// The shell database failed its integrity check while its pre-migration copy was taken; nothing was migrated.
     case shellDatabaseCorrupt
+    /// Forgot PIN saved the new verifier, but a later step failed, so the old retry count or lockout is still recorded.
+    /// The new PIN is the one that works.
+    case pinReplacedRetryStateKept
 
     /// Failures where putting back the last-good copy is the right fix. Anything else (a full disk, a transient read
     /// error, a newer build's data) leaves a live database that is fine or newer, and restoring would discard it.
@@ -44,6 +47,7 @@ nonisolated enum LocalSetupError: Error, Equatable {
         case .shellNewerThanApp: "shell_newer_than_app"
         case .noShellBackup: "no_shell_backup"
         case .shellDatabaseCorrupt: "shell_database_corrupt"
+        case .pinReplacedRetryStateKept: "pin_replaced_retry_state_kept"
         }
     }
 }
@@ -89,6 +93,9 @@ nonisolated struct PINCredential: Codable, Equatable, Sendable {
 nonisolated protocol PINCredentialStoring: Sendable {
     func load(workspaceID: String) throws -> PINCredential?
     func add(_ credential: PINCredential) throws
+    /// Forgot PIN only: puts this credential in place of the workspace's saved one in one step (adding it when none is
+    /// saved), so the old verifier and the new one are never both missing.
+    func replace(_ credential: PINCredential) throws
     /// Only when the account is erased; removing one that isn't there is not an error.
     func remove(workspaceID: String) throws
 }
@@ -148,6 +155,9 @@ nonisolated protocol LocalSetupServicing: Sendable {
     func lockoutRemaining(accountID: String, workspaceID: String) async throws -> Int64?
     /// Checks the PIN against the Keychain verifier and the persisted retry state; never opens the shell database.
     func unlock(accountID: String, workspaceID: String, pin: String) async throws -> PINUnlockResult
+    /// Forgot PIN, after the server verified the emailed code: replaces only this ready account's PIN verifier and clears
+    /// its failed attempts and lockout. The workspace, its modules' data, and every other account stay as they are.
+    func replacePIN(accountID: String, workspaceID: String, pin: String) async throws
     /// Opens and validates the account's shell database. Callers run this only after the PIN gate.
     func openWorkspace(accountID: String, workspaceID: String) async throws
     /// Whether a last-good copy of the account's shell database exists to restore.
@@ -421,6 +431,36 @@ actor LocalAccountSetupService: LocalSetupServicing {
                 try db.execute(sql: "UPDATE local_accounts SET last_used_at_ms = ? WHERE workspace_id = ?", arguments: [nowMilliseconds(), workspaceID])
             }
             return .unlocked
+        }
+    }
+
+    /// Two writes in a fixed order, because the Keychain and the registry can't share a transaction: the new verifier
+    /// first (one atomic Keychain update), then the retry state is deleted. A crash between them leaves the new PIN valid
+    /// with the old count or lockout still recorded: the person waits it out or runs Forgot PIN again, and the old PIN
+    /// works nowhere. The other order could leave the old PIN with its failed attempts forgotten, which hands a guesser
+    /// a fresh set of tries. Never opens the shell database or touches the workspace folder.
+    func replacePIN(accountID: String, workspaceID: String, pin: String) throws {
+        guard PINInput.isValid(pin) else { throw LocalSetupError.invalidPIN }
+        let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
+        let credential = try pinHasher.create(pin: pin, workspaceID: workspaceID, createdAtMilliseconds: nowMilliseconds())
+        guard credential.isWellFormed else { throw LocalSetupError.invalidCredential }
+        try credentialStore.replace(credential)
+        // From here the new PIN is in the Keychain, so a later failure must not tell the person it wasn't saved. A
+        // read-back that answers with something else still means the write didn't take.
+        let readBack: PINCredential?
+        do {
+            readBack = try credentialStore.load(workspaceID: workspaceID)
+        } catch {
+            throw LocalSetupError.pinReplacedRetryStateKept
+        }
+        guard readBack == credential else { throw LocalSetupError.invalidCredential }
+        do {
+            try registry.write { db in
+                try db.execute(sql: "DELETE FROM pin_retry_state WHERE workspace_id = ?", arguments: [workspaceID])
+                try db.execute(sql: "UPDATE local_accounts SET last_used_at_ms = ? WHERE workspace_id = ?", arguments: [nowMilliseconds(), workspaceID])
+            }
+        } catch {
+            throw LocalSetupError.pinReplacedRetryStateKept
         }
     }
 

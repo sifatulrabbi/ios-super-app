@@ -183,6 +183,20 @@ nonisolated struct KeychainPINCredentialStore: PINCredentialStoring {
         guard status == errSecSuccess else { throw PINKeychainError(status: status) }
     }
 
+    /// One `SecItemUpdate` swaps the item's data in place, so a crash leaves either the old verifier or the new one.
+    func replace(_ credential: PINCredential) throws {
+        guard credential.isWellFormed else { throw LocalSetupError.invalidCredential }
+        let selector: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "pin.\(credential.workspaceID)"
+        ]
+        let data = try JSONEncoder().encode(credential)
+        let status = SecItemUpdate(selector as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound { return try add(credential) }
+        guard status == errSecSuccess else { throw PINKeychainError(status: status) }
+    }
+
     /// Erasing an account only; a missing item is already gone.
     func remove(workspaceID: String) throws {
         guard ULID.isCanonical(workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
