@@ -162,7 +162,8 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
             migration: migration,
             journal: ShellModuleMigrationJournal(open: { try Self.openShellDatabase(directory: directory, workspaceID: workspaceID) }, nowMilliseconds: nowMilliseconds, files: files),
             makeID: { try ULID.new() },
-            launchID: launchID
+            launchID: launchID,
+            files: files
         )
         migrator.fault = fault
         return migrator

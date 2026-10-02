@@ -50,6 +50,8 @@ nonisolated struct ModuleDataMigrator {
     let journal: any ModuleMigrationJournal
     let makeID: @Sendable () throws -> String
     let launchID: String
+    /// The file operations the migration's folder steps use; a test passes one that stops the app at any step (ISA-36).
+    var files: FileOps = .live
     /// Runs at each step. Tests throw from it to stand in for a failure there; `afterRename` throws past the journal update,
     /// leaving the disk exactly as a kill right after the rename would.
     var fault: @Sendable (Step) throws -> Void = { _ in }
@@ -58,7 +60,6 @@ nonisolated struct ModuleDataMigrator {
 
     /// The current `data-vN`, migrating into it first when needed.
     func prepare() async throws -> URL {
-        let files = FileManager.default
         try files.createDirectory(at: moduleFolder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
         // A temp folder is never the active copy (the rename into data-vN is atomic), so leftovers are always safe to remove.
         for name in try files.contentsOfDirectory(atPath: moduleFolder.path) where name.hasPrefix(".migrating-") {
@@ -121,7 +122,6 @@ nonisolated struct ModuleDataMigrator {
     /// After the module has started on `data-vN`: remove the old copy a confirmed migration left, and complete its row.
     /// Only in a launch after the confirmation; a start returning says little about the data, and the old copy is the only other one.
     func finishAfterStart() throws {
-        let files = FileManager.default
         for row in try journal.rows(for: moduleID) where row.state == .switched && belongsToThisBuild(row) {
             guard let confirmed = row.confirmedLaunch, confirmed != launchID else { continue }
             let old = folder(row.fromVersion)
@@ -132,11 +132,10 @@ nonisolated struct ModuleDataMigrator {
 
     /// Only a row that names this build's folder, which exists, and an old folder that isn't it.
     private func belongsToThisBuild(_ row: ModuleMigrationRow) -> Bool {
-        row.toVersion == currentVersion && row.fromVersion != currentVersion && FileManager.default.fileExists(atPath: folder(currentVersion).path)
+        row.toVersion == currentVersion && row.fromVersion != currentVersion && files.fileExists(atPath: folder(currentVersion).path)
     }
 
     private func migrate(from k: Int, using migration: ModuleStorageMigration) async throws -> URL {
-        let files = FileManager.default
         let id = try makeID()
         try journal.insertStarted(id: id, moduleID: moduleID, from: k, to: currentVersion)
         let temp = moduleFolder.appendingPathComponent(".migrating-\(id)", isDirectory: true)
