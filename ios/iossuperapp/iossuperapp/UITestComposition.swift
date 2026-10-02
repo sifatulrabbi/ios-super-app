@@ -15,6 +15,7 @@ import FixtureModule
 /// `-ui-test-shell-migration-fails` makes the next workspace open fail its shell migration (after the backup is taken);
 /// `-ui-test-open-latest-notification` holds the newest Notification Center entry as if its iOS alert was just tapped,
 /// before the PIN, standing in for the tap itself.
+/// Forgot PIN always uses `FixturePINRecovery`: the code 123456 verifies, any other is incorrect.
 @MainActor enum UITestComposition {
     static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, diagnostics: DiagnosticsService) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
@@ -50,7 +51,8 @@ import FixtureModule
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log) { workspace in
                 arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
             },
-            presentations: UIKitPresentationDismissal()
+            presentations: UIKitPresentationDismissal(),
+            pinRecoveryServices: PINRecoveryServices(client: FixturePINRecovery(), installations: FixtureInstallation())
         )
         if arguments.contains("-ui-test-open-latest-notification") { holdLatestNotification(rootURL: rootURL) }
         return (coordinator, host, diagnostics)
@@ -147,6 +149,20 @@ private nonisolated final class FixtureSystemNotifications: SystemNotifications,
     }
 }
 
+/// Forgot PIN without a server: every start succeeds, and only the code 123456 verifies (000000 and any other code is
+/// an incorrect one).
+@MainActor private struct FixturePINRecovery: PINRecoveryClient {
+    static let code = "123456"
+
+    func start(installationID: String) async throws -> PINRecoveryChallenge {
+        PINRecoveryChallenge(challengeID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", expiresAt: Date().addingTimeInterval(600))
+    }
+
+    func verify(installationID: String, challengeID: String, code: String) async throws {
+        guard code == Self.code else { throw PINRecoveryError.invalidCode }
+    }
+}
+
 private nonisolated final class FixturePINCredentials: PINCredentialStoring, @unchecked Sendable {
     private let lock = NSLock()
     private let file: URL
@@ -161,6 +177,14 @@ private nonisolated final class FixturePINCredentials: PINCredentialStoring, @un
         try lock.withLock {
             var values = stored()
             guard values[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
+            values[credential.workspaceID] = credential
+            try JSONEncoder().encode(values).write(to: file)
+        }
+    }
+
+    func replace(_ credential: PINCredential) throws {
+        try lock.withLock {
+            var values = stored()
             values[credential.workspaceID] = credential
             try JSONEncoder().encode(values).write(to: file)
         }
