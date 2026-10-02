@@ -607,6 +607,100 @@ extension RootCoordinatorTests {
         #expect(modules.signedOut.map(\.erased) == [true])
     }
 
+    // MARK: Server logout (ISA-44)
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aChosenSignOutLogsOutOnTheServerOnceWhileTheSessionIsStillSaved(_ eraseData: Bool) async {
+        let setup = StubLocalSetup()
+        let sessions = StubSessions()
+        let logout = RecordingServerLogout()
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: ModuleStartSpy(setup: nil), setup: setup, sessions: sessions, serverLogout: logout)
+        var sessionSavedDuringLogout: Bool?
+        logout.onCall = { sessionSavedDuringLogout = sessions.saved != nil }
+
+        await coordinator.signOut(eraseData: eraseData)
+
+        #expect(logout.callCount == 1)
+        #expect(logout.accessTokens == ["access"])
+        #expect(logout.installationIDs == ["01ARZ3NDEKTSV4RRFFQ69G5FAV"])
+        #expect(sessionSavedDuringLogout == true, "Before the session is cleared")
+        #expect(coordinator.state == .signedOut)
+        #expect(sessions.saved == nil)
+        #expect(await setup.erased == (eraseData ? [Self.workspaceID] : []))
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aFailingServerLogoutChangesNothingAboutTheSignOut(_ eraseData: Bool) async {
+        let setup = StubLocalSetup()
+        let sessions = StubSessions()
+        let modules = ModuleStartSpy(setup: nil)
+        let logout = RecordingServerLogout(.fail)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: modules, setup: setup, sessions: sessions, serverLogout: logout)
+
+        await coordinator.signOut(eraseData: eraseData)
+
+        #expect(logout.callCount == 1)
+        #expect(coordinator.state == .signedOut)
+        #expect(sessions.saved == nil && sessions.accountID == nil)
+        #expect(modules.stops == 1)
+        #expect(await setup.erased == (eraseData ? [Self.workspaceID] : []))
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aHangingServerLogoutStillSignsOutWithinTheTimeout(_ eraseData: Bool) async {
+        let setup = StubLocalSetup()
+        let sessions = StubSessions()
+        let logout = RecordingServerLogout(.hang)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: ModuleStartSpy(setup: nil), setup: setup, sessions: sessions, serverLogout: logout, serverLogoutTimeout: .milliseconds(100))
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        await coordinator.signOut(eraseData: eraseData)
+
+        #expect(clock.now - started < .seconds(2))
+        #expect(logout.callCount == 1)
+        #expect(coordinator.state == .signedOut)
+        #expect(sessions.saved == nil)
+        #expect(await setup.erased == (eraseData ? [Self.workspaceID] : []))
+        logout.releaseHung()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func signingOutFromTheGateLogsOutOnTheServerToo() async {
+        let logout = RecordingServerLogout()
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil), serverLogout: logout)
+        await coordinator.restore()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+
+        await coordinator.signOut(eraseData: false)
+
+        #expect(logout.callCount == 1)
+        #expect(coordinator.state == .signedOut)
+    }
+
+    /// The picker's X runs while signed out: even a session left bound to that account is only cleared, never logged out.
+    @Test(.timeLimit(.minutes(1))) func thePickersXNeverLogsOutOnTheServer() async throws {
+        let setup = StubLocalSetup()
+        let account = RememberedAccountSummary(accountID: "user_one", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        await setup.setAccounts([account])
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_one"
+        let logout = RecordingServerLogout()
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil), serverLogout: logout)
+        await coordinator.loadRememberedAccounts()
+
+        try await coordinator.eraseRememberedAccount(account)
+
+        #expect(sessions.saved == nil, "The bound session was cleared")
+        #expect(await setup.erased == [Self.workspaceID])
+        #expect(logout.callCount == 0)
+    }
+
     @Test func thePickerLabelShowsOnlyTheLastFourCharacters() {
         let account = RememberedAccountSummary(accountID: "user_01HZSECRET9XYZ", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
         #expect(account.label == "Account ending 9XYZ")
@@ -670,14 +764,14 @@ extension RootCoordinatorTests {
 
     // `setup` is optional rather than defaulted: an actor built in a default argument made the compiler try to mark its
     // initializer nonisolated, and the whole test target failed to build.
-    private func unlockedCoordinator(autoLock: AutoLock?, clock: TestClock, modules: ModuleStartSpy, setup given: StubLocalSetup? = nil, presentations: PresentationSpy? = nil, sessions givenSessions: StubSessions? = nil, bootstrap: StubBootstrap? = nil, auth: StubAuth? = nil) async -> RootCoordinator {
+    private func unlockedCoordinator(autoLock: AutoLock?, clock: TestClock, modules: ModuleStartSpy, setup given: StubLocalSetup? = nil, presentations: PresentationSpy? = nil, sessions givenSessions: StubSessions? = nil, bootstrap: StubBootstrap? = nil, auth: StubAuth? = nil, serverLogout: RecordingServerLogout? = nil, serverLogoutTimeout: Duration = .seconds(3)) async -> RootCoordinator {
         let setup = given ?? StubLocalSetup()
         await setup.setRemembered(Self.remembered)
         await setup.setStoredAutoLock(autoLock)
         let sessions = givenSessions ?? StubSessions()
         sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
         sessions.accountID = "user_server"
-        let coordinator = RootCoordinator(auth: auth ?? StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules, presentations: presentations, now: { clock.now })
+        let coordinator = RootCoordinator(auth: auth ?? StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules, presentations: presentations, serverLogout: serverLogout, serverLogoutTimeout: serverLogoutTimeout, now: { clock.now })
         await coordinator.restore()
         await coordinator.submitUnlockPIN("004286")
         return coordinator
@@ -1987,8 +2081,8 @@ private actor StubLocalSetup: LocalSetupServicing {
 
 /// The construction these tests were written against: each coordinator gets its own AuthSession over the stubs.
 private extension RootCoordinator {
-    convenience init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, now: @escaping () -> Date = Date.init) {
-        self.init(authSession: AuthSession(auth: auth, sessions: sessions, installations: installations, bootstrap: bootstrap), setup: setup, modules: modules, presentations: presentations, now: now)
+    convenience init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, serverLogout: (any ServerLogoutClient)? = nil, serverLogoutTimeout: Duration = .seconds(3), now: @escaping () -> Date = Date.init) {
+        self.init(authSession: AuthSession(auth: auth, sessions: sessions, installations: installations, bootstrap: bootstrap, serverLogout: serverLogout, serverLogoutTimeout: serverLogoutTimeout), setup: setup, modules: modules, presentations: presentations, now: now)
     }
 }
 

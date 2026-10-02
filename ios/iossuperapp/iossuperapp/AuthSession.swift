@@ -36,6 +36,13 @@ nonisolated struct BootstrapIdentity: Equatable, Sendable {
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity
 }
 
+/// The Go API's best-effort logout (ISA-44): marks the installation signed out and revokes the WorkOS session server-side.
+@MainActor protocol ServerLogoutClient {
+    /// Throws `ServerAuthError.unauthorized` for a 401, so AuthSession refreshes once and retries. Any other failure only
+    /// means the server side didn't happen; signing out never depends on it.
+    func logOut(accessToken: String, installationID: String) async throws
+}
+
 /// What any Go API route throws for a 401: on a request, the access token was refused (AuthSession refreshes once and
 /// retries); on the refresh route, the refresh token was refused.
 enum ServerAuthError: Error { case unauthorized }
@@ -80,16 +87,22 @@ enum AuthSessionError: Error, Equatable {
     private let sessions: SessionStore
     private let installations: InstallationStore
     private let bootstrap: BootstrapClient
+    private let serverLogout: (any ServerLogoutClient)?
+    private let serverLogoutTimeout: Duration
     /// The refresh in flight. Every caller that meets a 401 meanwhile waits for it, so one refresh token is spent once.
     private var refreshTask: Task<AuthTokens, Error>?
     /// Bumped by every `clear()`, before the store is cleared, so a refresh that started earlier knows not to save.
     private var clearGeneration = 0
 
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient) {
+    /// `serverLogout`, when set, is what `endServerSession()` calls; nil makes that a no-op. `serverLogoutTimeout` is the
+    /// longest a sign-out waits for it.
+    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, serverLogout: (any ServerLogoutClient)? = nil, serverLogoutTimeout: Duration = .seconds(3)) {
         self.auth = auth
         self.sessions = sessions
         self.installations = installations
         self.bootstrap = bootstrap
+        self.serverLogout = serverLogout
+        self.serverLogoutTimeout = serverLogoutTimeout
     }
 
     // MARK: Signing in and confirming
@@ -143,10 +156,12 @@ enum AuthSessionError: Error, Equatable {
         return try await withRefreshOnUnauthorized(tokens, request)
     }
 
-    private func withRefreshOnUnauthorized<T>(_ tokens: AuthTokens, _ request: (String) async throws -> T) async throws -> T {
+    /// `isCurrent` is checked when a 401 comes back: once false, nothing is refreshed or retried (`.noSession`).
+    private func withRefreshOnUnauthorized<T>(_ tokens: AuthTokens, isCurrent: () -> Bool = { true }, _ request: (String) async throws -> T) async throws -> T {
         do {
             return try await request(tokens.accessToken)
         } catch ServerAuthError.unauthorized {
+            guard isCurrent() else { throw AuthSessionError.noSession }
             let rotated: AuthTokens
             // Signed out meanwhile: refreshing now would save tokens for a session the person just ended.
             guard let current = try await sessions.load() else { throw AuthSessionError.noSession }
@@ -179,7 +194,8 @@ enum AuthSessionError: Error, Equatable {
             return rotated
         }
         refreshTask = task
-        defer { refreshTask = nil }
+        // Only this refresh: a sign-out may have dropped it meanwhile, and a newer one may be in flight.
+        defer { if refreshTask == task { refreshTask = nil } }
         return try await task.value
     }
 
@@ -202,9 +218,80 @@ enum AuthSessionError: Error, Equatable {
     /// The account the server last confirmed for the saved session.
     func savedAccountID() async throws -> String? { try await sessions.loadAccountID() }
 
-    /// Forgets the tokens and the account binding. Any refresh in flight then saves nothing and ends as `.noSession`.
+    /// Forgets the tokens and the account binding. Any refresh in flight then saves nothing and ends as `.noSession`, and
+    /// no later caller joins it: a refresh a timed-out server logout left hanging must not answer the next sign-in.
     func clear() async throws {
         clearGeneration += 1
+        refreshTask = nil
         try await sessions.clear()
+    }
+
+    // MARK: Server logout (ISA-44)
+
+    /// How `endServerSession()` ended. Only tests read it; a sign-out goes on the same way whatever it is.
+    enum ServerLogoutResult: Equatable {
+        /// The server answered 200.
+        case done
+        /// No logout client, or no saved session to log out with.
+        case skipped
+        /// Offline, a server error, a refused token or refresh, or the installation ID couldn't be read.
+        case failed
+        /// No answer within the timeout. The request is cancelled; the server may still finish it.
+        case timedOut
+    }
+
+    /// Best effort: asks the server to sign this installation out and revoke the WorkOS session, while the tokens are
+    /// still saved. A 401 refreshes once and retries, as any authorized request does. Never throws, and returns within
+    /// `serverLogoutTimeout` even if the request hangs and ignores cancellation, so a sign-out never waits longer.
+    @discardableResult
+    func endServerSession() async -> ServerLogoutResult {
+        guard let serverLogout else { return .skipped }
+        // Bound to the session being signed out: a logout still out after the timeout must never refresh or retry with
+        // whatever session is saved by the time its 401 comes back (a new sign-in's), or it would end that one instead.
+        let clearsAtStart = clearGeneration
+        let work = Task { @MainActor [installations, sessions] () -> ServerLogoutResult in
+            do {
+                let installationID = try await installations.installationID()
+                guard let tokens = try await sessions.load() else { return .skipped }
+                try await self.withRefreshOnUnauthorized(tokens, isCurrent: { self.clearGeneration == clearsAtStart && !Task.isCancelled }) { accessToken in
+                    try await serverLogout.logOut(accessToken: accessToken, installationID: installationID)
+                }
+                return .done
+            } catch AuthSessionError.noSession {
+                return .skipped
+            } catch {
+                return .failed
+            }
+        }
+        return await Self.result(of: work, within: serverLogoutTimeout)
+    }
+
+    /// The work's result, or `.timedOut` once `limit` passes, whichever comes first. Neither side waits for the other:
+    /// a timed-out work is cancelled and left to finish on its own.
+    private static func result(of work: Task<ServerLogoutResult, Never>, within limit: Duration) async -> ServerLogoutResult {
+        await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            let timer = Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                guard !Task.isCancelled else { return }
+                work.cancel()
+                once.resume(.timedOut)
+            }
+            Task { @MainActor in
+                let result = await work.value
+                timer.cancel()
+                once.resume(result)
+            }
+        }
+    }
+
+    /// Resumes its continuation the first time only.
+    private final class ResumeOnce {
+        private var continuation: CheckedContinuation<ServerLogoutResult, Never>?
+        init(_ continuation: CheckedContinuation<ServerLogoutResult, Never>) { self.continuation = continuation }
+        func resume(_ result: ServerLogoutResult) {
+            continuation?.resume(returning: result)
+            continuation = nil
+        }
     }
 }
