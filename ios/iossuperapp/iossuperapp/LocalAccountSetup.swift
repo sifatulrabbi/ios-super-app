@@ -189,6 +189,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
     private let extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)]
     /// Shapes the backup a migration takes. Tests use it to simulate low free space or a kill midway.
     private let configureBackup: @Sendable (inout ShellDatabaseBackup) -> Void
+    /// The file operations account erase and its sweep use; a test passes one that stops the app at any step (ISA-36).
+    private let files: FileOps
 
     init(
         rootURL: URL,
@@ -198,7 +200,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
         bootClock: BootClock = .system,
         extraWorkspaceMigrations: [(identifier: String, migrate: @Sendable (Database) throws -> Void)] = [],
-        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in }
+        configureBackup: @escaping @Sendable (inout ShellDatabaseBackup) -> Void = { _ in },
+        files: FileOps = .live
     ) {
         self.rootURL = rootURL
         self.credentialStore = credentialStore
@@ -208,6 +211,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
         self.bootClock = bootClock
         self.extraWorkspaceMigrations = extraWorkspaceMigrations
         self.configureBackup = configureBackup
+        self.files = files
     }
 
     /// Puts the last-good copy of a ready account's `shell.sqlite` back, moving the current files aside. Never automatic:
@@ -343,8 +347,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
         let folder = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
         let erasing = erasingURL(workspaceID)
-        if FileManager.default.fileExists(atPath: folder.path) {
-            try FileManager.default.moveItem(at: folder, to: erasing)
+        if files.fileExists(atPath: folder.path) {
+            try files.moveItem(at: folder, to: erasing)
         }
         try finishErasure(workspaceID: workspaceID, registry: registry)
     }
@@ -354,14 +358,15 @@ actor LocalAccountSetupService: LocalSetupServicing {
     }
 
     private func finishErasure(workspaceID: String, registry: DatabaseQueue) throws {
+        try files.checkpoint("finishErasure.deleteRegistryRows")
         try registry.write { db in
             try db.execute(sql: "DELETE FROM pin_retry_state WHERE workspace_id = ?", arguments: [workspaceID])
             try db.execute(sql: "DELETE FROM local_accounts WHERE workspace_id = ?", arguments: [workspaceID])
         }
         try credentialStore.remove(workspaceID: workspaceID)
         let erasing = erasingURL(workspaceID)
-        if FileManager.default.fileExists(atPath: erasing.path) {
-            try FileManager.default.removeItem(at: erasing)
+        if files.fileExists(atPath: erasing.path) {
+            try files.removeItem(at: erasing)
         }
     }
 
@@ -370,12 +375,12 @@ actor LocalAccountSetupService: LocalSetupServicing {
     /// any account from signing in or the picker from listing the others (ISA-31 review).
     private func finishErasures() {
         let accounts = rootURL.appendingPathComponent("Accounts", isDirectory: true)
-        let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: accounts.path)) ?? []).compactMap { name -> String? in
+        let leftovers = ((try? files.contentsOfDirectory(atPath: accounts.path)) ?? []).compactMap { name -> String? in
             guard name.hasPrefix(".erasing-") else { return nil }
             let workspaceID = String(name.dropFirst(".erasing-".count))
             return ULID.isCanonical(workspaceID) ? workspaceID : nil
         }
-        guard !leftovers.isEmpty, FileManager.default.fileExists(atPath: registryURL.path),
+        guard !leftovers.isEmpty, files.fileExists(atPath: registryURL.path),
               let registry = try? openRegistry(at: registryURL) else { return }
         for workspaceID in leftovers { try? finishErasure(workspaceID: workspaceID, registry: registry) }
     }
