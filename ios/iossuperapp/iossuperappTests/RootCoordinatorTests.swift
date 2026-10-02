@@ -363,6 +363,89 @@ extension RootCoordinatorTests {
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
     }
 
+    @Test func aWorkspaceFailureIsRecordedWithItsCodeAndWhetherABackupCanBeRestored() async {
+        let setup = StubLocalSetup()
+        await setup.setFailOpen(true)
+        await setup.setOpenError(.shellMigrationFailed)
+        await setup.setBackupExists(true)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(coordinator.state == .localSetupError)
+        #expect(coordinator.setupFailure == .init(error: .shellMigrationFailed, workspaceID: Self.workspaceID, canRestore: true))
+        #expect(coordinator.setupFailure?.code == "shell_migration_failed")
+    }
+
+    @Test func restoringTheBackupGoesBackToThePINGateNeverStraightHome() async {
+        let setup = StubLocalSetup()
+        await setup.setFailOpen(true)
+        await setup.setOpenError(.shellMigrationFailed)
+        await setup.setBackupExists(true)
+        let modules = ModuleStartSpy(setup: setup)
+        let coordinator = await rememberedCoordinator(setup: setup, modules: modules)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+
+        await coordinator.restoreShellBackup()
+
+        #expect(await setup.restoredWorkspaces == [Self.workspaceID])
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(coordinator.setupFailure == nil)
+        #expect(modules.startedWorkspaces.isEmpty, "Nothing opens until the PIN")
+    }
+
+    /// Restoring would discard what a newer build wrote, so that failure only offers updating the app.
+    @Test func aWorkspaceFromANewerBuildIsNeverOfferedARestore() async {
+        let setup = StubLocalSetup()
+        await setup.setFailOpen(true)
+        await setup.setOpenError(.shellNewerThanApp)
+        await setup.setBackupExists(true)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(coordinator.setupFailure?.canRestore == false)
+        await coordinator.restoreShellBackup()
+        #expect(await setup.restoredWorkspaces.isEmpty)
+    }
+
+    @Test func withoutABackupNoRestoreIsOffered() async {
+        let setup = StubLocalSetup()
+        await setup.setFailOpen(true)
+        await setup.setOpenError(.damagedWorkspace)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(coordinator.setupFailure?.canRestore == false)
+    }
+
+    @Test func aFailedRestoreStaysOnTheRecoveryScreenAndSaysWhy() async {
+        let setup = StubLocalSetup()
+        await setup.setFailOpen(true)
+        await setup.setOpenError(.shellMigrationFailed)
+        await setup.setBackupExists(true)
+        await setup.setRestoreError(.damagedWorkspace)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+
+        await coordinator.restoreShellBackup()
+
+        #expect(coordinator.state == .localSetupError)
+        #expect(coordinator.setupFailure?.restoreFailedCode == "damaged_workspace")
+    }
+
+    @Test func everySetupErrorHasAStableCodeAndAPlainExplanation() {
+        let all: [LocalSetupError] = [.invalidIdentity, .invalidWorkspaceID, .damagedWorkspace, .missingCredential, .invalidCredential, .credentialAlreadyExists, .invalidPIN, .shellBackupFailed, .shellMigrationFailed, .shellNewerThanApp, .noShellBackup]
+        #expect(Set(all.map(\.code)).count == all.count)
+        #expect(all.allSatisfy { $0.code.allSatisfy { $0.isLowercase || $0 == "_" } })
+        #expect(SetupRecoveryView.explanation(for: .shellNewerThanApp).contains("Update the app"))
+        #expect(SetupRecoveryView.explanation(for: nil) == "Something went wrong while opening your workspace.")
+    }
+
     @Test func unlockStorageFailureStaysOffHome() async {
         let setup = StubLocalSetup()
         await setup.setFailUnlock(true)
@@ -782,6 +865,20 @@ private actor StubLocalSetup: LocalSetupServicing {
     func setRemembered(_ account: RememberedAccount?) { remembered = account }
     func queueUnlockResults(_ results: [PINUnlockResult]) { unlockResults = results }
     func setFailOpen(_ value: Bool) { failOpen = value }
+    private var openError: LocalSetupError = .damagedWorkspace
+    func setOpenError(_ error: LocalSetupError) { openError = error }
+    private var backupExists = false
+    func setBackupExists(_ value: Bool) { backupExists = value }
+    private var restoreError: LocalSetupError?
+    func setRestoreError(_ error: LocalSetupError?) { restoreError = error }
+    var restoredWorkspaces: [String] = []
+    func hasShellBackup(accountID: String, workspaceID: String) async -> Bool { backupExists }
+    func restoreShellBackup(accountID: String, workspaceID: String) async throws {
+        if let restoreError { throw restoreError }
+        restoredWorkspaces.append(workspaceID)
+        // A restored database opens normally.
+        failOpen = false
+    }
     func setFailUnlock(_ value: Bool) { failUnlock = value }
     func setSuspendUnlock(_ value: Bool) { suspendUnlock = value }
     func waitForUnlockStart() async {
@@ -811,7 +908,7 @@ private actor StubLocalSetup: LocalSetupServicing {
     }
 
     func openWorkspace(accountID: String, workspaceID: String) async throws {
-        if failOpen { throw LocalSetupError.damagedWorkspace }
+        if failOpen { throw openError }
         openCount += 1
     }
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws {

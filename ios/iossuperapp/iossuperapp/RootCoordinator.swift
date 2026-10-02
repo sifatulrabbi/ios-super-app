@@ -68,6 +68,21 @@ struct BootstrapIdentity: Equatable {
     }
 
     private(set) var state: State = .signedOut
+
+    /// What went wrong when the state is `.localSetupError`, for the recovery screen.
+    struct SetupFailure: Equatable {
+        /// nil when the failure wasn't one of the setup service's own errors.
+        var error: LocalSetupError?
+        var code: String { error?.code ?? "local_setup_error" }
+        /// Set when the failure happened opening this workspace's shell database.
+        var workspaceID: String?
+        /// A last-good copy exists and restoring it is safe for this failure.
+        var canRestore: Bool
+        /// The last restore attempt failed; its code.
+        var restoreFailedCode: String?
+    }
+
+    private(set) var setupFailure: SetupFailure?
     private let auth: AuthProvider
     private let sessions: SessionStore
     private let installations: InstallationStore
@@ -106,6 +121,28 @@ struct BootstrapIdentity: Equatable {
         }
     }
 
+    /// A setup failure outside opening a workspace: nothing to restore, but the screen still shows what failed.
+    private func failSetup(_ error: Error?) {
+        setupFailure = SetupFailure(error: error as? LocalSetupError, workspaceID: nil, canRestore: false)
+        state = .localSetupError
+    }
+
+    /// Puts back the last-good shell database after the user chose to on the recovery screen, then starts over, so the
+    /// PIN gate comes back before anything opens. Safe because this failure happened opening the workspace, before the
+    /// module host started, so nothing has the database open. The damaged copy is moved aside, never deleted.
+    func restoreShellBackup() async {
+        guard case .localSetupError = state, var failure = setupFailure, failure.canRestore, let workspaceID = failure.workspaceID, let accountID = activeAccountID else { return }
+        do {
+            try await setup.restoreShellBackup(accountID: accountID, workspaceID: workspaceID)
+        } catch {
+            failure.restoreFailedCode = (error as? LocalSetupError)?.code ?? "restore_failed"
+            setupFailure = failure
+            return
+        }
+        setupFailure = nil
+        await restore()
+    }
+
     /// Cold launch: a saved session plus a remembered ready account goes straight to the PIN gate with no network call.
     func restore() async {
         let operation = nextOperation()
@@ -120,7 +157,7 @@ struct BootstrapIdentity: Equatable {
                 return
             }
         } catch {
-            if operation == operationGeneration { state = .localSetupError }
+            if operation == operationGeneration { failSetup(error) }
             return
         }
         guard operation == operationGeneration else { return }
@@ -150,7 +187,7 @@ struct BootstrapIdentity: Equatable {
             state = .locked(workspaceID: workspaceID, feedback: .invalidFormat)
             return
         }
-        guard let accountID = activeAccountID else { state = .localSetupError; return }
+        guard let accountID = activeAccountID else { failSetup(nil); return }
         let operation = nextOperation()
         state = .unlocking(workspaceID: workspaceID)
         do {
@@ -165,7 +202,7 @@ struct BootstrapIdentity: Equatable {
                 state = .locked(workspaceID: workspaceID, feedback: .lockedOut(retryAfterSeconds: Self.seconds(milliseconds)))
             }
         } catch {
-            if operation == operationGeneration { state = .localSetupError }
+            if operation == operationGeneration { failSetup(error) }
         }
     }
 
@@ -198,7 +235,7 @@ struct BootstrapIdentity: Equatable {
             state = .pinCreation(workspaceID: workspaceID, phase: .confirm, message: "PINs did not match. Try again.")
             return
         }
-        guard let accountID = activeAccountID else { state = .localSetupError; return }
+        guard let accountID = activeAccountID else { failSetup(nil); return }
         let operation = nextOperation()
         state = .savingPIN
         defer { firstPIN = nil }
@@ -210,7 +247,7 @@ struct BootstrapIdentity: Equatable {
                 // Let prepare() mark the account ready before showing the gate. The account is already confirmed, so no network call is needed.
                 await prepareLocalAccount(accountID, operation: operation)
             } else {
-                state = .localSetupError
+                failSetup(error)
             }
             return
         }
@@ -224,7 +261,14 @@ struct BootstrapIdentity: Equatable {
         do {
             try await setup.openWorkspace(accountID: accountID, workspaceID: workspaceID)
         } catch {
-            if operation == operationGeneration { state = .localSetupError }
+            guard operation == operationGeneration else { return }
+            let setupError = error as? LocalSetupError
+            // Restoring would throw away what a newer build wrote; that failure needs an app update instead.
+            let restorable = setupError != .shellNewerThanApp
+            let hasBackup = restorable ? await setup.hasShellBackup(accountID: accountID, workspaceID: workspaceID) : false
+            guard operation == operationGeneration else { return }
+            setupFailure = SetupFailure(error: setupError, workspaceID: workspaceID, canRestore: hasBackup)
+            state = .localSetupError
             return
         }
         guard operation == operationGeneration else { return }
@@ -290,7 +334,7 @@ struct BootstrapIdentity: Equatable {
                 await showGate(accountID: accountID, workspaceID: workspaceID, operation: operation)
             }
         } catch {
-            if operation == operationGeneration { state = .localSetupError }
+            if operation == operationGeneration { failSetup(error) }
         }
     }
 

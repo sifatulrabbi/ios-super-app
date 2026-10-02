@@ -555,6 +555,32 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testAFailedShellMigrationShowsRecoveryAndRestoreReturnsToThePIN() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline", "-ui-test-shell-migration-fails"]
+        app.launch()
+        enterUnlockPIN(app, "004286")
+
+        XCTAssertTrue(waitForLabel(app.staticTexts["setupFailureCode"], "Code: shell_migration_failed"))
+        XCTAssertTrue(app.staticTexts["Nothing was deleted."].exists)
+        XCTAssertTrue(app.buttons["setupRetry"].exists)
+        XCTAssertTrue(app.buttons["setupExport"].waitForExistence(timeout: 5))
+        let restore = app.buttons["setupRestore"]
+        XCTAssertTrue(restore.exists, "The backup taken before the failed migration can be restored")
+
+        restore.tap()
+        let alert = app.alerts["Restore last backup?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Restore"].tap()
+
+        XCTAssertTrue(app.secureTextFields["unlockPINEntry"].waitForExistence(timeout: 10), "Restoring goes back to the PIN, never straight in")
+    }
+
+    @MainActor
     private func openPermissions(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["settingsPermissions"]

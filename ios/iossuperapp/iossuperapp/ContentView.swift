@@ -53,7 +53,11 @@ struct ContentView: View {
         }
         .onChange(of: coordinator.state, initial: true) { _, state in
             if case .home = state { NotificationPresenter.shared.setUnlocked(true) } else { NotificationPresenter.shared.setUnlocked(false) }
-            if case .localSetupError = state { Task { await diagnostics.log.record(.error, .setup, .localSetupError) } }
+            if case .localSetupError = state {
+                let code = coordinator.setupFailure?.error.map(DiagnosticLog.Code.init) ?? .localSetupError
+                let workspaceID = coordinator.setupFailure?.workspaceID
+                Task { await diagnostics.log.record(.error, .setup, code, workspaceID: workspaceID) }
+            }
         }
         .onChange(of: host.sessionProblem) { _, problem in
             let workspaceID = host.account?.workspaceID
@@ -133,10 +137,11 @@ struct ContentView: View {
             case .home:
                 EmptyView()
             case .localSetupError:
-                Text("Could not finish local setup").font(.title.bold())
-                Text("Your workspace and PIN were not reset. Please try again.")
-                Button("Retry") { Task { await coordinator.restore() } }
-                    .buttonStyle(.borderedProminent)
+                SetupRecoveryView(failure: coordinator.setupFailure, diagnostics: diagnostics) {
+                    Task { await coordinator.restore() }
+                } onRestore: {
+                    await coordinator.restoreShellBackup()
+                }
             case .recoverableError:
                 Text("Could not finish setup").font(.title.bold())
                 Text("Check your connection and try again.")

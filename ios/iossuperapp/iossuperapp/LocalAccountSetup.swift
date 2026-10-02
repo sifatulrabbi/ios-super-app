@@ -22,6 +22,23 @@ nonisolated enum LocalSetupError: Error, Equatable {
     /// A newer build migrated this account's shell database; this build refuses to run on it and keeps the backup.
     case shellNewerThanApp
     case noShellBackup
+
+    /// A stable code for the recovery screen and the diagnostic log; never changes once shipped.
+    var code: String {
+        switch self {
+        case .invalidIdentity: "invalid_identity"
+        case .invalidWorkspaceID: "invalid_workspace_id"
+        case .damagedWorkspace: "damaged_workspace"
+        case .missingCredential: "missing_credential"
+        case .invalidCredential: "invalid_credential"
+        case .credentialAlreadyExists: "credential_already_exists"
+        case .invalidPIN: "invalid_pin"
+        case .shellBackupFailed: "shell_backup_failed"
+        case .shellMigrationFailed: "shell_migration_failed"
+        case .shellNewerThanApp: "shell_newer_than_app"
+        case .noShellBackup: "no_shell_backup"
+        }
+    }
 }
 
 nonisolated struct PINCredential: Codable, Equatable, Sendable {
@@ -62,6 +79,10 @@ nonisolated protocol LocalSetupServicing: Sendable {
     func unlock(accountID: String, workspaceID: String, pin: String) async throws -> PINUnlockResult
     /// Opens and validates the account's shell database. Callers run this only after the PIN gate.
     func openWorkspace(accountID: String, workspaceID: String) async throws
+    /// Whether a last-good copy of the account's shell database exists to restore.
+    func hasShellBackup(accountID: String, workspaceID: String) async -> Bool
+    /// Puts the last-good copy back. The current database is moved aside, never deleted.
+    func restoreShellBackup(accountID: String, workspaceID: String) async throws
 }
 
 actor LocalAccountSetupService: LocalSetupServicing {
@@ -102,6 +123,11 @@ actor LocalAccountSetupService: LocalSetupServicing {
     func restoreShellBackup(accountID: String, workspaceID: String) throws {
         _ = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
         try ShellDatabaseBackup(databaseURL: shellDatabaseURL(workspaceID)).restore(stamp: String(nowMilliseconds()))
+    }
+
+    func hasShellBackup(accountID: String, workspaceID: String) -> Bool {
+        guard ULID.isCanonical(workspaceID) else { return false }
+        return FileManager.default.fileExists(atPath: ShellDatabaseBackup(databaseURL: shellDatabaseURL(workspaceID)).backupURL.path)
     }
 
     private var registryURL: URL { rootURL.appendingPathComponent("global.sqlite") }
