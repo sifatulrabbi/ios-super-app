@@ -5,6 +5,9 @@ services:
     environment:
       WORKOS_CLIENT_ID: ${WORKOS_CLIENT_ID:?Set WORKOS_CLIENT_ID in .env}
       WORKOS_API_KEY: ${WORKOS_API_KEY:?Set WORKOS_API_KEY in .env}
+      APP_ENV: ${APP_ENV:-production}
+      RECOVERY_EMAIL_SENDER: ${RECOVERY_EMAIL_SENDER:-}
+      RECOVERY_CODE_KEY: ${RECOVERY_CODE_KEY:-}
     ports:
       - "127.0.0.1:8435:8435"
     volumes:

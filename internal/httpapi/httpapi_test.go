@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math/big"
 	"net/http"
@@ -41,6 +42,7 @@ type testApp struct {
 	jwks          *httptest.Server
 	jwksHits      *atomic.Int64
 	discoveryHits *atomic.Int64
+	verifier      *workos.Verifier
 }
 
 type stubRefresher struct{ token string }
@@ -128,7 +130,7 @@ func newTestApp(t *testing.T) *testApp {
 	}
 	logs := &bytes.Buffer{}
 	handler := httpapi.New(bootstrap.New(verifier, db, func() time.Time { return now }), db.Ready, slog.New(slog.NewJSONHandler(logs, nil)))
-	return &testApp{handler: handler, db: db, key: key, issuer: config.Issuer, now: now, logs: logs, jwks: jwks, jwksHits: hits, discoveryHits: discoveryHits}
+	return &testApp{handler: handler, db: db, key: key, issuer: config.Issuer, now: now, logs: logs, jwks: jwks, jwksHits: hits, discoveryHits: discoveryHits, verifier: verifier}
 }
 
 func (a *testApp) token(t *testing.T, overrides map[string]any) string {
@@ -224,6 +226,58 @@ func TestBootstrapCreatesOneAccountScopedInstallationAndRetriesReturnItsID(t *te
 		if bound != 1 {
 			t.Fatalf("%s has %d installations", userID, bound)
 		}
+	}
+}
+
+type stubEmails struct {
+	email string
+	err   error
+	asked string
+}
+
+func (s *stubEmails) Email(_ context.Context, userID string) (string, error) {
+	s.asked = userID
+	return s.email, s.err
+}
+
+func (a *testApp) useEmails(emails bootstrap.EmailLookup) {
+	a.handler = httpapi.New(bootstrap.NewWithEmails(a.verifier, a.db, emails, func() time.Time { return a.now }), a.db.Ready, slog.New(slog.NewJSONHandler(a.logs, nil)))
+}
+
+const validBootstrapBody = `{"installation_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","device":{"platform":"ios","model":"iPhone","os_version":"26.0","app_version":"1.0.0","app_build":"1"}}`
+
+// The email comes from the lookup for the verified subject; an email claim in the token is ignored.
+func TestBootstrapReturnsTheLookedUpEmailNotATokenClaim(t *testing.T) {
+	app := newTestApp(t)
+	emails := &stubEmails{email: "one@example.com"}
+	app.useEmails(emails)
+	rec := app.request(t, app.token(t, map[string]any{"email": "forged@example.com"}), validBootstrapBody)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap: %d %s", rec.Code, rec.Body.String())
+	}
+	data := responseData(t, rec)["data"].(map[string]any)
+	if data["email"] != "one@example.com" || emails.asked != "user_one" {
+		t.Fatalf("wrong email: %v asked=%q", data, emails.asked)
+	}
+}
+
+func TestBootstrapOmitsEmailWhenUnavailable(t *testing.T) {
+	for name, emails := range map[string]bootstrap.EmailLookup{
+		"no lookup":     nil,
+		"lookup failed": &stubEmails{err: errors.New("upstream down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := newTestApp(t)
+			app.useEmails(emails)
+			rec := app.request(t, app.token(t, nil), validBootstrapBody)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("bootstrap: %d %s", rec.Code, rec.Body.String())
+			}
+			data := responseData(t, rec)["data"].(map[string]any)
+			if _, present := data["email"]; present || data["account_id"] != "user_one" {
+				t.Fatalf("unexpected data: %v", data)
+			}
+		})
 	}
 }
 
