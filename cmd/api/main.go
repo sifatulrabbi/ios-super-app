@@ -54,6 +54,11 @@ func main() {
 		logger.Error("invalid WorkOS refresh configuration")
 		os.Exit(1)
 	}
+	userEmails, err := workos.NewUserEmails(apiKey)
+	if err != nil {
+		logger.Error("invalid WorkOS user lookup configuration")
+		os.Exit(1)
+	}
 	listenAddr := os.Getenv("LISTEN_ADDR")
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:8435"
@@ -63,7 +68,7 @@ func main() {
 		logger.Error("listen failed", "address", listenAddr, "error", err)
 		os.Exit(1)
 	}
-	server := &http.Server{Handler: httpapi.NewWithRefresh(bootstrap.New(verifier, db, time.Now), refresher, db.Ready, logger), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
+	server := &http.Server{Handler: httpapi.NewWithRefresh(bootstrap.NewWithEmails(verifier, db, userEmails, time.Now), refresher, db.Ready, logger), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
 	stop, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 	go func() {

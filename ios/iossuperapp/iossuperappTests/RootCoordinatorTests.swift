@@ -586,6 +586,60 @@ extension RootCoordinatorTests {
         #expect(account.label == "Account ending 9XYZ")
     }
 
+    // ISA-38: with two accounts, "Account ending XXXX" can't tell them apart; the email the server confirmed can.
+    @Test func thePickerLabelShowsTheEmailWhenTheServerGaveOne() {
+        let account = RememberedAccountSummary(accountID: "user_01HZSECRET9XYZ", workspaceID: Self.workspaceID, createdAtMilliseconds: 1, email: "one@example.com")
+        #expect(account.label == "one@example.com")
+        let blank = RememberedAccountSummary(accountID: "user_01HZSECRET9XYZ", workspaceID: Self.workspaceID, createdAtMilliseconds: 1, email: " ")
+        #expect(blank.label == "Account ending 9XYZ", "A blank email falls back like a missing one")
+    }
+
+    @Test func signInHandsTheServerEmailToSetupAndSettingsNamesTheAccountByIt() async {
+        let setup = StubLocalSetup()
+        let bootstrap = StubBootstrap()
+        bootstrap.email = "server@example.com"
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: bootstrap, setup: setup, modules: ModuleStartSpy(setup: nil))
+
+        await coordinator.signIn()
+
+        #expect(await setup.preparedEmails == ["server@example.com"])
+        #expect(coordinator.signedInLabel == "server@example.com")
+    }
+
+    @Test func signInWithoutAServerEmailKeepsTheFallbackLabel() async {
+        let setup = StubLocalSetup()
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+
+        await coordinator.signIn()
+
+        #expect(await setup.preparedEmails == [nil])
+        #expect(coordinator.signedInLabel == "Account ending rver")
+    }
+
+    @Test func signInWithoutAServerEmailNamesTheAccountByItsSavedEmail() async {
+        let setup = StubLocalSetup()
+        await setup.setAccounts([RememberedAccountSummary(accountID: "user_server", workspaceID: Self.workspaceID, createdAtMilliseconds: 1, email: "saved@example.com")])
+        await setup.setStatus(.existingPINRequired(workspaceID: Self.workspaceID))
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+
+        await coordinator.signIn()
+
+        #expect(coordinator.signedInLabel == "saved@example.com")
+        #expect(await setup.rememberedAccountsReads == 0, "The picker's list read (which finishes erasures) is not used for this")
+    }
+
+    @Test func coldLaunchNamesTheAccountByItsSavedEmailAndSignOutForgetsIt() async {
+        let setup = StubLocalSetup()
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await setup.setRemembered(RememberedAccount(accountID: "user_server", workspaceID: Self.workspaceID, email: "saved@example.com"))
+
+        await coordinator.restore()
+        #expect(coordinator.signedInLabel == "saved@example.com")
+        await coordinator.signOut(eraseData: false)
+
+        #expect(coordinator.signedInLabel == "this account")
+    }
+
     // MARK: Auto-lock
 
     // `setup` is optional rather than defaulted: an actor built in a default argument made the compiler try to mark its
@@ -1411,7 +1465,11 @@ private actor StubLocalSetup: LocalSetupServicing {
         createGate?.resume()
         createGate = nil
     }
-    func prepare(accountID: String) async throws -> LocalSetupStatus { status }
+    var preparedEmails: [String?] = []
+    func prepare(accountID: String, email: String?) async throws -> LocalSetupStatus {
+        preparedEmails.append(email)
+        return status
+    }
 
     private var createError: Error?
     func setCreateError(_ error: Error?) { createError = error }
@@ -1451,7 +1509,12 @@ private actor StubLocalSetup: LocalSetupServicing {
     var erased: [String] = []
     private var eraseError: LocalSetupError? = nil
     func setEraseError(_ error: LocalSetupError?) { eraseError = error }
-    func rememberedAccounts() async throws -> [RememberedAccountSummary] { accounts }
+    func rememberedAccounts() async throws -> [RememberedAccountSummary] {
+        rememberedAccountsReads += 1
+        return accounts
+    }
+    var rememberedAccountsReads = 0
+    func savedEmail(accountID: String) async -> String? { accounts.first { $0.accountID == accountID }?.email }
     func eraseAccount(accountID: String, workspaceID: String) async throws {
         if let eraseError { throw eraseError }
         erased.append(workspaceID)
@@ -1606,6 +1669,7 @@ private actor StubLocalSetup: LocalSetupServicing {
     private var suspendedRequestGate: CheckedContinuation<Void, Never>?
 
     var accountID = "user_server"
+    var email: String?
 
     func bootstrap(accessToken: String, installationID: String) async throws -> BootstrapIdentity {
         requestCount += 1
@@ -1630,7 +1694,7 @@ private actor StubLocalSetup: LocalSetupServicing {
         if shouldRejectAsUnauthorized {
             throw BootstrapError.unauthorized
         }
-        return BootstrapIdentity(accountID: accountID, deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        return BootstrapIdentity(accountID: accountID, deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: email)
     }
 
     func waitForRequestCount(_ target: Int) async {

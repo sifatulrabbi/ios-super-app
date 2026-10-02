@@ -1,0 +1,77 @@
+package workos
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var ErrEmailUnavailable = errors.New("email unavailable")
+
+var userIDPattern = regexp.MustCompile(`^user_[A-Za-z0-9]{1,120}$`)
+
+// UserEmails reads a user's email from the WorkOS User Management API with the
+// server-only API key. It is called only with a user ID taken from an access
+// token the Verifier accepted, so the email comes from WorkOS, never the client.
+type UserEmails struct {
+	client  *http.Client
+	baseURL string
+	apiKey  string
+}
+
+func NewUserEmails(apiKey string) (*UserEmails, error) {
+	if apiKey == "" {
+		return nil, errors.New("missing WorkOS API key")
+	}
+	// Shorter than the refresher's 10s: the email is optional, so a slow WorkOS must not hold up sign-in. The
+	// bootstrap service bounds each lookup tighter still (2s); this is the client's own ceiling.
+	return &UserEmails{client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, baseURL: "https://api.workos.com", apiKey: apiKey}, nil
+}
+
+func (u *UserEmails) Email(ctx context.Context, userID string) (string, error) {
+	if !userIDPattern.MatchString(userID) {
+		return "", ErrEmailUnavailable
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(u.baseURL, "/")+"/user_management/users/"+userID, nil)
+	if err != nil {
+		return "", ErrEmailUnavailable
+	}
+	request.Header.Set("Authorization", "Bearer "+u.apiKey)
+	response, err := u.client.Do(request)
+	if err != nil {
+		return "", ErrEmailUnavailable
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", ErrEmailUnavailable
+	}
+	var user struct {
+		ID    string `json:"id"`
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 32*1024)).Decode(&user); err != nil {
+		return "", ErrEmailUnavailable
+	}
+	if user.ID != userID || !plausibleEmail(user.Email) {
+		return "", ErrEmailUnavailable
+	}
+	return user.Email, nil
+}
+
+func plausibleEmail(value string) bool {
+	if len(value) < 3 || len(value) > 320 || strings.Count(value, "@") != 1 {
+		return false
+	}
+	for _, r := range value {
+		if r <= ' ' || r == 0x7f {
+			return false
+		}
+	}
+	at := strings.IndexByte(value, '@')
+	return at > 0 && at < len(value)-1
+}

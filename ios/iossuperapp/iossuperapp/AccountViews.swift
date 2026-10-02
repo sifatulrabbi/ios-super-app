@@ -24,7 +24,7 @@ struct AccountPickerView: View {
                             Task { await coordinator.signIn(expecting: account) }
                         } label: {
                             VStack(alignment: .leading) {
-                                Text(account.label).font(.headline)
+                                Text(account.label).font(.headline).lineLimit(1).truncationMode(.middle)
                                 Text("Added \(Date(timeIntervalSince1970: Double(account.createdAtMilliseconds) / 1_000), format: .dateTime.day().month().year())")
                                     .font(.caption).foregroundStyle(.secondary)
                             }

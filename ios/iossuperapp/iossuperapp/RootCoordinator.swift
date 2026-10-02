@@ -6,9 +6,12 @@ struct AuthTokens: Codable, Equatable {
     let refreshToken: String
 }
 
-struct BootstrapIdentity: Equatable {
+nonisolated struct BootstrapIdentity: Equatable, Sendable {
     let accountID: String
     let deviceID: String
+    /// The WorkOS user's email as the server read it for the verified user; nil when the server had none. A display
+    /// label only: never an identifier, never logged.
+    var email: String? = nil
 }
 
 @MainActor protocol AuthProvider {
@@ -106,6 +109,8 @@ struct BootstrapIdentity: Equatable {
     private var refreshTask: Task<AuthTokens, Error>?
     private var operationGeneration = 0
     private var activeAccountID: String?
+    /// The open account's email, for Settings' label only. Set and cleared with `activeAccountID`.
+    private var activeAccountEmail: String?
     private var firstPIN: String?
     /// The open account's auto-lock choice, read when its workspace opens.
     private(set) var autoLock = AutoLock.defaultValue
@@ -237,8 +242,8 @@ struct BootstrapIdentity: Equatable {
     /// The accounts set up on this iPhone, for the signed-out screen's picker.
     private(set) var rememberedAccounts: [RememberedAccountSummary] = []
 
-    /// How Settings names the signed-in account: the same non-identifying label as the picker.
-    var signedInLabel: String { activeAccountID.map { "Account ending \($0.suffix(4))" } ?? "this account" }
+    /// How Settings names the signed-in account: the same label as the picker.
+    var signedInLabel: String { activeAccountID.map { AccountDisplay.label(accountID: $0, email: activeAccountEmail) } ?? "this account" }
 
     func loadRememberedAccounts() async {
         rememberedAccounts = (try? await setup.rememberedAccounts()) ?? []
@@ -270,6 +275,7 @@ struct BootstrapIdentity: Equatable {
             return
         }
         activeAccountID = nil
+        activeAccountEmail = nil
         expectedAccount = nil
         accountMismatchNotice = nil
         if eraseData {
@@ -339,6 +345,7 @@ struct BootstrapIdentity: Equatable {
                let remembered = try await setup.rememberedAccount(accountID: accountID) {
                 guard operation == operationGeneration else { return }
                 activeAccountID = remembered.accountID
+                activeAccountEmail = remembered.email
                 await showGate(accountID: remembered.accountID, workspaceID: remembered.workspaceID, operation: operation)
                 return
             }
@@ -517,10 +524,17 @@ struct BootstrapIdentity: Equatable {
         guard operation == operationGeneration else { return }
         try await sessions.saveAccountID(identity.accountID)
         activeAccountID = identity.accountID
-        await prepareLocalAccount(identity.accountID, operation: operation)
+        activeAccountEmail = identity.email
+        await prepareLocalAccount(identity.accountID, email: identity.email, operation: operation)
+        // No email this time (the server's lookup failed): Settings uses the one saved earlier, as the picker does.
+        if identity.email == nil, operation == operationGeneration, activeAccountID == identity.accountID {
+            let saved = await setup.savedEmail(accountID: identity.accountID)
+            if operation == operationGeneration, activeAccountID == identity.accountID { activeAccountEmail = saved }
+        }
     }
 
-    private func prepareLocalAccount(_ accountID: String, operation: Int) async {
+    /// `email` is what this bootstrap's server answer carried; nil (no bootstrap, or none sent) keeps the saved one.
+    private func prepareLocalAccount(_ accountID: String, email: String? = nil, operation: Int) async {
         if let expected = expectedAccount {
             expectedAccount = nil
             if expected.operation == operation, expected.accountID != accountID {
@@ -528,7 +542,7 @@ struct BootstrapIdentity: Equatable {
             }
         }
         do {
-            let result = try await setup.prepare(accountID: accountID)
+            let result = try await setup.prepare(accountID: accountID, email: email)
             guard operation == operationGeneration else { return }
             switch result {
             case .needsPIN(let workspaceID):
