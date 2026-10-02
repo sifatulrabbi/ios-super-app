@@ -25,7 +25,8 @@ struct ShellWorkspaceMigrationTests {
             DROP TABLE module_sessions;
             DROP TABLE module_migrations;
             DROP TABLE notifications;
-            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications');
+            DROP TABLE shell_settings;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications', 'workspace-v6-shell-settings');
             """)
         #expect(try SQL.tables(database) == ["workspace_metadata"])
 
@@ -33,7 +34,7 @@ struct ShellWorkspaceMigrationTests {
 
         #expect(try SQL.tables(database).isSuperset(of: ["workspace_metadata", "module_state", "module_settings", "module_sessions", "module_migrations", "notifications"]))
         #expect(try SQL.strings(database, "SELECT workspace_id || ':' || workos_user_id || ':' || created_at_ms FROM workspace_metadata") == ["\(Self.workspaceID):user_server:1800000000000"])
-        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations ORDER BY identifier") == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions", "workspace-v4-module-migrations", "workspace-v5-notifications"])
+        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations ORDER BY identifier") == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions", "workspace-v4-module-migrations", "workspace-v5-notifications", "workspace-v6-shell-settings"])
     }
 
     @Test func aWorkspaceFromTheMigrationsBuildGainsTheNotificationsTableWithItsRowsUntouched() async throws {
@@ -42,7 +43,8 @@ struct ShellWorkspaceMigrationTests {
         // What an ISA-22/23 build left: v1 to v4, with settings and a journal row.
         try SQL.exec(database, """
             DROP TABLE notifications;
-            DELETE FROM grdb_migrations WHERE identifier = 'workspace-v5-notifications';
+            DROP TABLE shell_settings;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v5-notifications', 'workspace-v6-shell-settings');
             INSERT INTO module_settings (module_id, schema_version, payload_json, updated_at_ms) VALUES ('dev.fixture', 1, '{"step":10}', 1);
             INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms) VALUES ('m1', 'dev.fixture', 1, 2, 'completed', 1);
             """)
@@ -62,7 +64,8 @@ struct ShellWorkspaceMigrationTests {
             DROP TABLE module_sessions;
             DROP TABLE module_migrations;
             DROP TABLE notifications;
-            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications');
+            DROP TABLE shell_settings;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications', 'workspace-v6-shell-settings');
             INSERT INTO module_state (module_id, enabled, updated_at_ms) VALUES ('dev.fixture', 0, 1);
             """)
 
@@ -70,6 +73,34 @@ struct ShellWorkspaceMigrationTests {
 
         #expect(try SQL.tables(database).contains("module_sessions"))
         #expect(try SQL.strings(database, "SELECT module_id || ':' || enabled FROM module_state") == ["dev.fixture:0"])
+    }
+
+    @Test func autoLockIsKeptPerAccountAcrossReopeningAndDefaultsToFiveMinutes() async throws {
+        let (service, root, database) = try await readyWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        #expect(try await service.autoLock(accountID: "user_server", workspaceID: Self.workspaceID) == .fiveMinutes)
+
+        try await service.setAutoLock(.oneHour, accountID: "user_server", workspaceID: Self.workspaceID)
+        let reopened = LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials())
+
+        #expect(try await reopened.autoLock(accountID: "user_server", workspaceID: Self.workspaceID) == .oneHour)
+        #expect(try SQL.strings(database, "SELECT value FROM shell_settings WHERE key = 'auto_lock'") == ["oneHour"])
+    }
+
+    @Test func anUnknownAutoLockValueFallsBackToTheDefaultInsteadOfFailingTheUnlock() async throws {
+        let (service, root, database) = try await readyWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try SQL.exec(database, "INSERT INTO shell_settings (key, value, updated_at_ms) VALUES ('auto_lock', 'everyTuesday', 1)")
+
+        #expect(try await service.autoLock(accountID: "user_server", workspaceID: Self.workspaceID) == .fiveMinutes)
+    }
+
+    @Test func anotherAccountCannotReadOrChangeThisAccountsAutoLock() async throws {
+        let (service, root, _) = try await readyWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        await #expect(throws: LocalSetupError.self) { try await service.setAutoLock(.never, accountID: "someone_else", workspaceID: Self.workspaceID) }
     }
 
     @Test func aNewWorkspaceHasTheModuleTablesFromTheStart() async throws {
@@ -112,7 +143,8 @@ struct ShellWorkspaceMigrationTests {
             DROP TABLE module_sessions;
             DROP TABLE module_migrations;
             DROP TABLE notifications;
-            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications');
+            DROP TABLE shell_settings;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions', 'workspace-v4-module-migrations', 'workspace-v5-notifications', 'workspace-v6-shell-settings');
             UPDATE workspace_metadata SET workos_user_id = 'another_user';
             """)
 

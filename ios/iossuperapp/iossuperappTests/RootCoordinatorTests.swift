@@ -280,6 +280,117 @@ extension RootCoordinatorTests {
         return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules ?? ModuleStartSpy(setup: setup))
     }
 
+    // MARK: Auto-lock
+
+    // `setup` is optional rather than defaulted: an actor built in a default argument made the compiler try to mark its
+    // initializer nonisolated, and the whole test target failed to build.
+    private func unlockedCoordinator(autoLock: AutoLock?, clock: TestClock, modules: ModuleStartSpy, setup given: StubLocalSetup? = nil) async -> RootCoordinator {
+        let setup = given ?? StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        await setup.setStoredAutoLock(autoLock)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules, now: { clock.now })
+        modules.coordinator = coordinator
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+        return coordinator
+    }
+
+    @Test(arguments: ["immediate", "fiveMinutes", "thirtyMinutes", "oneHour"])
+    func eachChoiceLocksAfterItsTimeAndNotBefore(_ name: String) async throws {
+        let choice = try #require(AutoLock(rawValue: name))
+        let seconds = try #require(choice.seconds)
+        #expect(seconds == ["immediate": 0, "fiveMinutes": 300, "thirtyMinutes": 1_800, "oneHour": 3_600][name])
+        let clock = TestClock()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: choice, clock: clock, modules: modules)
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+
+        if seconds > 0 {
+            coordinator.didEnterBackground()
+            clock.advance(seconds - 1)
+            await coordinator.willEnterForeground()
+            #expect(coordinator.state == .home(workspaceID: Self.workspaceID), "Not yet")
+        }
+        coordinator.didEnterBackground()
+        clock.advance(seconds)
+        await coordinator.willEnterForeground()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(modules.stops == 1)
+    }
+
+    @Test func neverDoesNotLockWhileTheProcessLives() async {
+        let clock = TestClock()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: clock, modules: modules)
+
+        coordinator.didEnterBackground()
+        clock.advance(7 * 24 * 3_600)
+        await coordinator.willEnterForeground()
+
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(modules.stops == 0)
+    }
+
+    @Test func theModulesStopBeforeThePINGateShowsAndUnlockStartsThemAgain() async {
+        let clock = TestClock()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules)
+        #expect(modules.startedWorkspaces.count == 1)
+
+        coordinator.didEnterBackground()
+        await coordinator.willEnterForeground()
+        #expect(modules.stateDuringStop == .home(workspaceID: Self.workspaceID), "Stopped while still on Home, before the gate")
+
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(modules.startedWorkspaces.count == 2)
+    }
+
+    @Test func theDefaultIsFiveMinutesWhenNoChoiceWasMade() async {
+        let clock = TestClock()
+        let coordinator = await unlockedCoordinator(autoLock: nil, clock: clock, modules: ModuleStartSpy(setup: nil))
+        #expect(coordinator.autoLock == .fiveMinutes)
+    }
+
+    @Test func aChoiceIsSavedForTheOpenAccountAndUsedFromThenOn() async throws {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: clock, modules: modules, setup: setup)
+
+        try await coordinator.setAutoLock(.immediate)
+        coordinator.didEnterBackground()
+        await coordinator.willEnterForeground()
+
+        #expect(await setup.storedAutoLock == .immediate)
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    /// Only time away from Home counts: returning to the PIN gate or a setup screen locks nothing that isn't locked.
+    @Test func goingAwayFromAnyOtherScreenNeverLocks() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        await setup.setStoredAutoLock(.immediate)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules, now: { clock.now })
+        await coordinator.restore()
+
+        coordinator.didEnterBackground()
+        clock.advance(10_000)
+        await coordinator.willEnterForeground()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(modules.stops == 0)
+    }
+
     @Test func coldLaunchWithRememberedAccountShowsPINGateWithoutTheNetwork() async {
         let setup = StubLocalSetup()
         let bootstrap = StubBootstrap()
@@ -816,6 +927,21 @@ struct UnlockRequest: Equatable {
         startedAccounts.append(accountID)
         if let setup { openCountAtStart.append(await setup.openCount) }
     }
+
+    var stops = 0
+    /// What the coordinator showed while the modules were being stopped, to prove the stop comes first.
+    var stateDuringStop: RootCoordinator.State?
+    weak var coordinator: RootCoordinator?
+    func stopModules() async {
+        stops += 1
+        stateDuringStop = coordinator?.state
+    }
+}
+
+/// A clock the test moves by hand.
+@MainActor private final class TestClock {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+    func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
 }
 
 private nonisolated struct RootTestPINHasher: PINHashing {
@@ -901,6 +1027,10 @@ private actor StubLocalSetup: LocalSetupServicing {
     func setRestoreError(_ error: LocalSetupError?) { restoreError = error }
     var restoredWorkspaces: [String] = []
     func hasShellBackup(accountID: String, workspaceID: String) async -> Bool { backupExists }
+    var storedAutoLock: AutoLock? = nil
+    func setStoredAutoLock(_ value: AutoLock?) { storedAutoLock = value }
+    func autoLock(accountID: String, workspaceID: String) async throws -> AutoLock { storedAutoLock ?? .defaultValue }
+    func setAutoLock(_ value: AutoLock, accountID: String, workspaceID: String) async throws { storedAutoLock = value }
     func restoreShellBackup(accountID: String, workspaceID: String) async throws {
         if let restoreError { throw restoreError }
         restoredWorkspaces.append(workspaceID)

@@ -581,6 +581,26 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testAutoLockImmediatelyAsksForThePINAfterLeavingTheAppAndModulesComeBack() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        app.buttons["shellSettings"].tap()
+        let picker = app.buttons["settingsAutoLock"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.tap()
+        app.buttons["Immediately"].tap()
+        XCTAssertTrue(waitForLabel(picker, "Auto-lock, Immediately") || picker.label.contains("Immediately"), picker.label)
+
+        XCUIDevice.shared.press(.home)
+        app.activate()
+
+        XCTAssertTrue(app.secureTextFields["unlockPINEntry"].waitForExistence(timeout: 10), "Leaving the app locked it")
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"), "The modules start again after unlock")
+    }
+
+    @MainActor
     private func openPermissions(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["settingsPermissions"]

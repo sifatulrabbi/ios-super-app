@@ -49,7 +49,7 @@ struct DiagnosticsCollectorTests {
         #expect(report.modules[0].releaseVersion == "1.2.3")
         #expect(report.modules[0].storageBytes == 1_000, "Only this account's folder is counted")
         #expect(report.modules[1].storageBytes == nil)
-        #expect(report.shell?.migrations.last == "workspace-v5-notifications")
+        #expect(report.shell?.migrations.last == "workspace-v6-shell-settings")
         #expect(report.shell?.backupMarker == "none")
         #expect((report.shell?.databaseBytes ?? 0) > 0)
         #expect(report.migrations == [.init(moduleID: "dev.fixture", fromSchema: 1, toSchema: 2, state: "failed", errorCode: "step_failed", startedAtMilliseconds: 9)])
@@ -128,7 +128,7 @@ struct DiagnosticsCollectorTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = try await workspace(root)
 
-        #expect(try await workspace.shellMigrations() == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions", "workspace-v4-module-migrations", "workspace-v5-notifications"])
+        #expect(try await workspace.shellMigrations() == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions", "workspace-v4-module-migrations", "workspace-v5-notifications", "workspace-v6-shell-settings"])
     }
 
     @Test func withNoWorkspaceTheReportStillShowsTheAppAndModules() async {

@@ -48,6 +48,34 @@ nonisolated enum LocalSetupError: Error, Equatable {
     }
 }
 
+/// How long the app may stay in the background before it asks for the PIN again. Per account; a new process always asks.
+nonisolated enum AutoLock: String, CaseIterable, Sendable {
+    case immediate, fiveMinutes, thirtyMinutes, oneHour, never
+
+    static let defaultValue = AutoLock.fiveMinutes
+
+    /// Time away that locks; nil never locks while the process lives.
+    var seconds: TimeInterval? {
+        switch self {
+        case .immediate: 0
+        case .fiveMinutes: 5 * 60
+        case .thirtyMinutes: 30 * 60
+        case .oneHour: 60 * 60
+        case .never: nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .immediate: "Immediately"
+        case .fiveMinutes: "After 5 minutes"
+        case .thirtyMinutes: "After 30 minutes"
+        case .oneHour: "After 1 hour"
+        case .never: "Never"
+        }
+    }
+}
+
 nonisolated struct PINCredential: Codable, Equatable, Sendable {
     let version: Int
     let workspaceID: String
@@ -90,6 +118,9 @@ nonisolated protocol LocalSetupServicing: Sendable {
     func hasShellBackup(accountID: String, workspaceID: String) async -> Bool
     /// Puts the last-good copy back. The current database is moved aside, never deleted.
     func restoreShellBackup(accountID: String, workspaceID: String) async throws
+    /// The account's auto-lock choice; the default when none was made. Only after `openWorkspace`.
+    func autoLock(accountID: String, workspaceID: String) async throws -> AutoLock
+    func setAutoLock(_ value: AutoLock, accountID: String, workspaceID: String) async throws
 }
 
 actor LocalAccountSetupService: LocalSetupServicing {
@@ -130,6 +161,34 @@ actor LocalAccountSetupService: LocalSetupServicing {
     func restoreShellBackup(accountID: String, workspaceID: String) throws {
         _ = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
         try ShellDatabaseBackup(databaseURL: shellDatabaseURL(workspaceID)).restore(stamp: String(nowMilliseconds()))
+    }
+
+    func autoLock(accountID: String, workspaceID: String) throws -> AutoLock {
+        let queue = try openedShellDatabase(accountID: accountID, workspaceID: workspaceID)
+        let stored = try queue.read { try String.fetchOne($0, sql: "SELECT value FROM shell_settings WHERE key = 'auto_lock'") }
+        // An unknown value (from a newer build, say) falls back to the default rather than failing the unlock.
+        return stored.flatMap(AutoLock.init(rawValue:)) ?? .defaultValue
+    }
+
+    func setAutoLock(_ value: AutoLock, accountID: String, workspaceID: String) throws {
+        let queue = try openedShellDatabase(accountID: accountID, workspaceID: workspaceID)
+        let now = nowMilliseconds()
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO shell_settings (key, value, updated_at_ms) VALUES ('auto_lock', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms
+                """, arguments: [value.rawValue, now])
+        }
+    }
+
+    /// The account's shell database, already validated by `openWorkspace`; never created here.
+    private func openedShellDatabase(accountID: String, workspaceID: String) throws -> DatabaseQueue {
+        _ = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
+        let url = shellDatabaseURL(workspaceID)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw LocalSetupError.damagedWorkspace }
+        var configuration = Configuration()
+        configuration.busyMode = .timeout(5)
+        return try DatabaseQueue(path: url.path, configuration: configuration)
     }
 
     func hasShellBackup(accountID: String, workspaceID: String) -> Bool {
@@ -504,6 +563,16 @@ actor LocalAccountSetupService: LocalSetupServicing {
             // Newest first is (created_at_ms, rowid): rowid only grows because nothing is deleted, so it orders posts made in
             // the same millisecond, which ULIDs don't. An index on created_at_ms already carries rowid.
             try db.execute(sql: "CREATE INDEX notifications_newest_first ON notifications (created_at_ms)")
+        }
+        migrator.registerMigration("workspace-v6-shell-settings") { db in
+            // The shell's own per-account choices, such as auto-lock. Module settings stay in module_settings.
+            try db.execute(sql: """
+                CREATE TABLE shell_settings (
+                    key TEXT NOT NULL PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                )
+                """)
         }
         for migration in extra { migrator.registerMigration(migration.identifier, migrate: migration.migrate) }
         return migrator

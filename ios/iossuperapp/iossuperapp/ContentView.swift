@@ -42,6 +42,7 @@ struct ContentView: View {
             if case let .home(workspaceID) = coordinator.state {
                 ShellView(host: host, workspaceID: workspaceID)
                     .environment(diagnostics)
+                    .environment(coordinator)
             } else {
                 gate
             }
@@ -64,8 +65,16 @@ struct ContentView: View {
             if problem != nil { Task { await diagnostics.log.record(.warning, .session, .sessionProblem, workspaceID: workspaceID) } }
         }
         .onChange(of: scenePhase) { _, phase in
-            // A normal trip to the background proves running modules really used their storage; a crash never gets here.
-            if phase == .background { Task { await host.confirmRunningModules() } }
+            switch phase {
+            case .background:
+                // A normal trip to the background proves running modules really used their storage; a crash never gets here.
+                Task { await host.confirmRunningModules() }
+                coordinator.didEnterBackground()
+            case .active:
+                Task { await coordinator.willEnterForeground() }
+            default:
+                break
+            }
         }
     }
 

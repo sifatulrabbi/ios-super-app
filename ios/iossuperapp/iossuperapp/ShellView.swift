@@ -130,6 +130,7 @@ private struct ShellBar: View {
 
 struct SettingsView: View {
     let host: ModuleHost
+    @Environment(RootCoordinator.self) private var coordinator
     @State private var problem: String?
     /// Choices still being saved, shown right away and locked until the save finishes, so a second tap can't race the first.
     @State private var saving: [ModuleID: Bool] = [:]
@@ -158,6 +159,22 @@ struct SettingsView: View {
             }
             if let problem {
                 Text(problem).foregroundStyle(.red).accessibilityIdentifier("settingsProblem")
+            }
+            Section {
+                Picker("Auto-lock", selection: Binding(get: { coordinator.autoLock }, set: { value in
+                    Task {
+                        do {
+                            try await coordinator.setAutoLock(value)
+                        } catch {
+                            problem = "Could not save the auto-lock choice. Nothing was changed."
+                        }
+                    }
+                })) {
+                    ForEach(AutoLock.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .accessibilityIdentifier("settingsAutoLock")
+            } footer: {
+                Text("A new launch of the app always asks for your PIN.")
             }
             Section {
                 NavigationLink("Permissions") { PermissionsView(system: host.systemNotifications) }
