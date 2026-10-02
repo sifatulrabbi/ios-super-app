@@ -36,8 +36,10 @@ enum AppModules {
 @MainActor struct ModuleHostStartHook: ModuleStartHook {
     let host: ModuleHost
     let rootURL: URL
+    /// Lets the UI-test composition wrap the real workspace; the app uses it as is.
+    var adaptWorkspace: @MainActor (ShellModuleWorkspace) -> any ModuleWorkspace = { $0 }
 
     func startModules(accountID: String, workspaceID: String) async {
-        await host.start(in: ShellModuleWorkspace(rootURL: rootURL, accountID: accountID, workspaceID: workspaceID))
+        await host.start(in: adaptWorkspace(ShellModuleWorkspace(rootURL: rootURL, accountID: accountID, workspaceID: workspaceID)))
     }
 }

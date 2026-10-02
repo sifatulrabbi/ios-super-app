@@ -24,6 +24,34 @@ struct ShellModuleWorkspaceTests {
         FileManager.default.temporaryDirectory.appendingPathComponent("isa17-\(UUID().uuidString)", isDirectory: true)
     }
 
+    @Test func aSavedChoiceOverridesTheDefaultAndStaysPerAccount() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try await readyWorkspace(root: root)
+        let second = try await readyWorkspace(root: root, accountID: "user_other", workspaceID: Self.otherWorkspaceID)
+        let on = Self.descriptor("dev.on"), off = Self.descriptor("dev.off", enabledByDefault: false)
+
+        try await first.setEnabled(false, for: on.id)
+        try await first.setEnabled(true, for: off.id)
+        try await first.setEnabled(true, for: off.id)
+
+        #expect(try await first.enabledModules(among: [on, off]) == [off.id])
+        #expect(try await second.enabledModules(among: [on, off]) == [on.id], "The other account keeps the defaults")
+        let reopened = ShellModuleWorkspace(rootURL: root, accountID: "user_server", workspaceID: Self.workspaceID)
+        #expect(try await reopened.enabledModules(among: [on, off]) == [off.id], "The choice is saved, not held in memory")
+    }
+
+    @Test func savingAChoiceNeverCreatesAMissingShellDatabase() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await readyWorkspace(root: root)
+        let database = root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite")
+        try FileManager.default.removeItem(at: database)
+
+        await #expect(throws: (any Error).self) { try await workspace.setEnabled(true, for: ModuleID("dev.on")) }
+        #expect(!FileManager.default.fileExists(atPath: database.path))
+    }
+
     @Test func modulesFollowTheirDefaultUntilTheAccountSavesAChoice() async throws {
         let root = newRoot()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -71,6 +71,12 @@ public final class FixtureModule: ShellModule {
     }
 }
 
+extension FixtureModule: ShellModuleSettingsUI {
+    @MainActor public func makeSettingsView() -> AnyView {
+        AnyView(FixtureSettingsView(model: FixtureSettingsModel(context: context)))
+    }
+}
+
 /// The fixture's typed, shell-owned setting: how much "Add" adds.
 public enum FixtureSettings: ModuleSettingsDefinition {
     public struct Value: Codable, Sendable, Equatable {
@@ -132,17 +138,6 @@ struct FixtureCounter: Sendable {
         }
     }
 
-    func toggleStep() async {
-        let next = step == 1 ? 10 : 1
-        do {
-            try await context.settings.set(FixtureSettings.Value(step: next), for: FixtureSettings.self)
-            step = next
-            problem = nil
-        } catch {
-            problem = "Could not save settings."
-        }
-    }
-
     func ping() async {
         do {
             reply = try await context.capabilities.perform(FixtureEcho.self, input: "ping \(count)")
@@ -167,8 +162,6 @@ struct FixtureView: View {
             Button("Add \(model.step)") { model.increment() }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("fixtureIncrement")
-            Button(model.step == 1 ? "Count by 10" : "Count by 1") { Task { await model.toggleStep() } }
-                .accessibilityIdentifier("fixtureToggleStep")
             Button("Ping through the shell") { Task { await model.ping() } }
                 .accessibilityIdentifier("fixturePing")
             if let reply = model.reply {
@@ -179,12 +172,50 @@ struct FixtureView: View {
             Button("Back to Home") { model.returnHome() }
                 .accessibilityIdentifier("fixtureHome")
             if let problem = model.problem { Text(problem).foregroundStyle(.red) }
-            Text("Count is saved in this module's private storage; the step is a shell-owned setting.")
+            Text("Count is saved in this module's private storage. Change the step in Settings.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
         .padding(28)
         .task { await model.loadSettings() }
+    }
+}
+
+@MainActor @Observable final class FixtureSettingsModel {
+    private let context: ModuleContext
+    private(set) var step = FixtureSettings.defaultValue.step
+    private(set) var problem: String?
+
+    init(context: ModuleContext) { self.context = context }
+
+    func load() async {
+        do { step = try await context.settings.value(FixtureSettings.self).step } catch { problem = "Could not read settings." }
+    }
+
+    func setCountsByTen(_ on: Bool) async {
+        let next = on ? 10 : 1
+        do {
+            try await context.settings.set(FixtureSettings.Value(step: next), for: FixtureSettings.self)
+            step = next
+            problem = nil
+        } catch {
+            problem = "Could not save settings."
+        }
+    }
+}
+
+/// Shown inside the shell's Settings screen.
+struct FixtureSettingsView: View {
+    @State var model: FixtureSettingsModel
+
+    var body: some View {
+        Form {
+            Toggle("Count by 10", isOn: Binding(get: { model.step == 10 }, set: { on in Task { await model.setCountsByTen(on) } }))
+                .accessibilityIdentifier("fixtureCountByTen")
+            if let problem = model.problem { Text(problem).foregroundStyle(.red) }
+        }
+        .navigationTitle("Fixture")
+        .task { await model.load() }
     }
 }

@@ -229,6 +229,22 @@ final class FakeWorkspace: ModuleWorkspace {
 
     var enabledReads: Int { state.withLock { $0.enabledReads } }
     func setEnabled(_ enabled: Set<String>?) { state.withLock { $0.enabled = enabled } }
+
+    private let saves = Mutex<(failing: Bool, count: Int)>((false, 0))
+    var enabledSaves: Int { saves.withLock { $0.count } }
+    func setSavesFail(_ failing: Bool) { saves.withLock { $0.failing = failing } }
+
+    func setEnabled(_ enabled: Bool, for id: ModuleID) async throws {
+        try saves.withLock {
+            if $0.failing { throw ScriptError() }
+            $0.count += 1
+        }
+        state.withLock {
+            var set = $0.enabled ?? []
+            if enabled { set.insert(id.rawValue) } else { set.remove(id.rawValue) }
+            $0.enabled = set
+        }
+    }
     func setFailingStorage(_ ids: Set<String>) { state.withLock { $0.failingStorage = ids } }
 
     func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> {
@@ -252,6 +268,11 @@ final class FakeWorkspace: ModuleWorkspace {
             return created
         }
     }
+}
+
+/// Test-only default for the small single-purpose workspaces in these tests; `FakeWorkspace` implements it for real.
+extension ModuleWorkspace {
+    func setEnabled(_ enabled: Bool, for id: ModuleID) async throws {}
 }
 
 /// Records what a module asked the shell to do.

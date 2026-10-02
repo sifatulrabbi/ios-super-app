@@ -49,4 +49,6 @@ public protocol ModuleWorkspace: Sendable {
     func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL
     /// The account's shell-owned settings row for this module.
     func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage
+    /// Saves the account's choice to enable or disable a module.
+    func setEnabled(_ enabled: Bool, for id: ModuleID) async throws
 }

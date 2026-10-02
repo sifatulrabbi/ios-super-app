@@ -45,6 +45,16 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         return root
     }
 
+    func setEnabled(_ enabled: Bool, for id: ModuleID) async throws {
+        let now = nowMilliseconds()
+        try await Self.openShellDatabase(directory: workspaceDirectory, workspaceID: account.workspaceID).write { db in
+            try db.execute(sql: """
+                INSERT INTO module_state (module_id, enabled, updated_at_ms) VALUES (?, ?, ?)
+                ON CONFLICT(module_id) DO UPDATE SET enabled = excluded.enabled, updated_at_ms = excluded.updated_at_ms
+                """, arguments: [id.rawValue, enabled ? 1 : 0, now])
+        }
+    }
+
     func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage {
         let directory = workspaceDirectory
         let workspaceID = account.workspaceID

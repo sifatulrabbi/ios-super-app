@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import ModuleKit
 import ModuleHost
 #if FIXTURE_MODULE
 import FixtureModule
@@ -7,7 +8,8 @@ import FixtureModule
 
 /// UI-test wiring with fake WorkOS and Go API adapters. State lives in a fixed folder so it survives a real process restart.
 /// Launch arguments: `-ui-test-reset` wipes that folder first; `-ui-test-offline` makes every bootstrap call fail like lost connectivity;
-/// `-ui-test-fixture-start <succeed|failOnce|hang>` scripts the fixture module's start; `-ui-test-startup-limit <seconds>` shortens the 30 s module startup limit.
+/// `-ui-test-fixture-start <succeed|failOnce|hang>` scripts the fixture module's start; `-ui-test-startup-limit <seconds>` shortens the 30 s module startup limit;
+/// `-ui-test-unreadable-module-state` makes reading the enabled modules fail.
 @MainActor enum UITestComposition {
     static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
@@ -31,7 +33,9 @@ import FixtureModule
                 rootURL: rootURL,
                 credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json"))
             ),
-            modules: ModuleHostStartHook(host: host, rootURL: rootURL)
+            modules: ModuleHostStartHook(host: host, rootURL: rootURL) { workspace in
+                arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
+            }
         )
         return (coordinator, host)
     }
@@ -40,6 +44,17 @@ import FixtureModule
         guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]
     }
+}
+
+/// The real workspace, except that reading which modules are enabled always fails.
+private nonisolated struct UnreadableStateWorkspace: ModuleWorkspace {
+    struct Unreadable: Error {}
+    let base: ShellModuleWorkspace
+    var account: AccountContext { base.account }
+    func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> { throw Unreadable() }
+    func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { try await base.storageRoot(for: descriptor) }
+    func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { base.settingsStorage(for: descriptor) }
+    func setEnabled(_ enabled: Bool, for id: ModuleID) async throws { try await base.setEnabled(enabled, for: id) }
 }
 
 @MainActor private struct FixtureAuth: AuthProvider {

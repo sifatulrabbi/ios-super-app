@@ -92,7 +92,14 @@ struct SplitMix64: RandomNumberGenerator {
             case 6:
                 // Make this workspace's enabled-list read fail, or recover, so reload has something to do.
                 workspaces[workspace].setEnabled(random.next() % 2 == 0 ? nil : enabledSets[workspace])
-            case 7: workspaces[workspace].setFailingStorage(random.next() % 3 == 0 ? [ids[Int(random.next() % 2)]] : [])
+            case 7:
+                if random.next() % 2 == 0 {
+                    workspaces[workspace].setFailingStorage(random.next() % 3 == 0 ? [ids[Int(random.next() % 2)]] : [])
+                } else {
+                    // Settings toggles alpha only, so beta stays disabled for account B.
+                    let enable = random.next() % 2 == 0
+                    pending.run { try? await host.setEnabled(enable, for: ModuleID("dev.alpha")) }
+                }
             case 8: timer.fire()
             default: gates.openRandom(Int(random.next() % 64))
             }

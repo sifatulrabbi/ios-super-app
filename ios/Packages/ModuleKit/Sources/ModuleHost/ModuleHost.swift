@@ -131,6 +131,59 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         openModule = id
     }
 
+    // MARK: Enablement
+
+    public enum EnablementError: Error, Equatable {
+        case noWorkspace
+        case unknownModule
+        /// Saving the choice took longer than the state-read limit; nothing changed.
+        case saveTimedOut
+    }
+
+    /// Every module this build contains, in Home order, whether or not the account has it enabled.
+    public var availableModules: [ModuleDescriptor] { registry.descriptors }
+
+    /// Whether the open workspace's account has this module enabled.
+    public func isEnabled(_ id: ModuleID) -> Bool { active.contains(id) }
+
+    /// Saves the account's choice, then starts or stops the module. Runs in order with `start(in:)` and `stopAll()`.
+    /// Disabling stops the module and closes its screen but keeps its data and settings. If saving fails, nothing changes.
+    public func setEnabled(_ enabled: Bool, for id: ModuleID) async throws {
+        guard registry.entries.contains(where: { $0.descriptor.id == id }) else {
+            guard workspace != nil else { throw EnablementError.noWorkspace }
+            throw EnablementError.unknownModule
+        }
+        let failure = FailureBox()
+        await session(cancelledByStopAll: false) { host in
+            do { try await host.applyEnabled(enabled, for: id) } catch { failure.error = error }
+        }
+        if let error = failure.error { throw error }
+    }
+
+    private final class FailureBox {
+        var error: (any Error)?
+    }
+
+    private func applyEnabled(_ enabled: Bool, for id: ModuleID) async throws {
+        guard let workspace else { throw EnablementError.noWorkspace }
+        // Bounded like the enabled-list read, so a stalled write can't hold stopAll behind it in the session chain.
+        let saving = Task { try await workspace.setEnabled(enabled, for: id) }
+        guard await waitAtMost(stateReadLimit, for: { _ = await saving.result }) else {
+            saving.cancel()
+            throw EnablementError.saveTimedOut
+        }
+        try await saving.value
+        if enabled, !active.contains(id) {
+            active = registry.entries.map(\.descriptor.id).filter { active.contains($0) || $0 == id }
+            lane(for: id).enqueueStart(in: workspace)
+        } else if !enabled, active.contains(id) {
+            active.removeAll { $0 == id }
+            if openModule == id { openModule = nil }
+            lanes[id]?.requestStop()
+        }
+        publish()
+    }
+
     /// Starts a failed module again with a fresh instance. Ignored in any other state.
     public func retry(_ id: ModuleID) {
         guard let workspace, active.contains(id), let lane = lanes[id], lane.canRetry else { return }
@@ -181,8 +234,14 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         }
         guard self.workspace?.account == workspace.account else { return }
         loadFailure = nil
+        // Reconcile with what is already active: Settings can enable a module while an earlier read had failed.
+        let previous = Set(active)
         active = registry.entries.map(\.descriptor.id).filter { enabled.contains($0) }
-        for id in active { lane(for: id).enqueueStart(in: workspace) }
+        for id in active where !previous.contains(id) { lane(for: id).enqueueStart(in: workspace) }
+        for id in previous where !enabled.contains(id) {
+            if openModule == id { openModule = nil }
+            lanes[id]?.requestStop()
+        }
         publish()
     }
 
@@ -321,6 +380,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         enqueue { lane in
             lane.queuedStarts -= 1
             guard lane.stopEpoch == epoch else { return }
+            // An instance that is already running is kept, so no caller can ever start a second one beside it.
+            if case .ready = lane.state { return }
             await lane.runStart(in: workspace, epoch: epoch)
         }
         onChange()

@@ -2,9 +2,11 @@ import SwiftUI
 import ModuleKit
 import ModuleHost
 
-/// Minimal Home: a flat grid of enabled modules in name order. Each tile shows its own startup state, so Home never waits for a module.
+/// Home: the fixed shell items, then a flat grid of enabled modules in name order. Each module tile shows its own startup
+/// state, so Home never waits for a module.
 struct HomeView: View {
     @Bindable var host: ModuleHost
+    @Binding var destination: ShellDestination?
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 16)]
 
@@ -13,6 +15,10 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("Workspace ready").foregroundStyle(.secondary)
+                    LazyVGrid(columns: columns, spacing: 16) {
+                        FixedItemTile(title: "Settings", systemImage: "gearshape", identifier: "shellSettings") { destination = .settings }
+                        FixedItemTile(title: "Notifications", systemImage: "bell", identifier: "shellNotifications") { destination = .notifications }
+                    }
                     if let failure = host.loadFailure {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Could not load your modules").font(.headline)
@@ -21,7 +27,7 @@ struct HomeView: View {
                                 .accessibilityIdentifier("moduleReload")
                         }
                     } else if host.tiles.isEmpty {
-                        Text("No modules are enabled in this build.").foregroundStyle(.secondary)
+                        Text("No modules are enabled. Turn them on in Settings.").foregroundStyle(.secondary)
                     } else {
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(host.tiles) { tile in
@@ -43,7 +49,35 @@ struct HomeView: View {
                     Text("This module is not running.").foregroundStyle(.secondary)
                 }
             }
+            .navigationDestination(item: $destination) { destination in
+                switch destination {
+                case .settings: SettingsView(host: host)
+                case .notifications: NotificationsView()
+                }
+            }
         }
+    }
+}
+
+/// A shell item that is always on Home, ahead of the modules, and can't be disabled.
+private struct FixedItemTile: View {
+    let title: String
+    let systemImage: String
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 10) {
+                Image(systemName: systemImage).font(.largeTitle)
+                Text(title).font(.headline)
+            }
+            .frame(maxWidth: .infinity, minHeight: 110)
+            .padding(12)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
     }
 }
 
