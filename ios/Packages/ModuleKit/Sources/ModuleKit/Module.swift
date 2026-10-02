@@ -25,18 +25,16 @@ public struct ModuleDescriptor: Hashable, Sendable {
     public let releaseVersion: String
     /// Version of the module's private data format. The storage root is `data-v<storageSchemaVersion>`.
     public let storageSchemaVersion: Int
-    /// Version of the module's shell-owned settings format.
-    public let settingsSchemaVersion: Int
+    // The settings format version lives only on the module's `ModuleSettingsDefinition.schemaVersion`.
     /// Whether an account with no saved choice for this module has it enabled.
     public let enabledByDefault: Bool
 
-    public init(id: ModuleID, displayName: String, systemImage: String, releaseVersion: String, storageSchemaVersion: Int, settingsSchemaVersion: Int, enabledByDefault: Bool) {
+    public init(id: ModuleID, displayName: String, systemImage: String, releaseVersion: String, storageSchemaVersion: Int, enabledByDefault: Bool) {
         self.id = id
         self.displayName = displayName
         self.systemImage = systemImage
         self.releaseVersion = releaseVersion
         self.storageSchemaVersion = storageSchemaVersion
-        self.settingsSchemaVersion = settingsSchemaVersion
         self.enabledByDefault = enabledByDefault
     }
 }

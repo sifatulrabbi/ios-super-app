@@ -12,7 +12,6 @@ public final class FixtureModule: ShellModule {
         systemImage: "testtube.2",
         releaseVersion: "1.0.0",
         storageSchemaVersion: 1,
-        settingsSchemaVersion: 1,
         enabledByDefault: true
     )
 
