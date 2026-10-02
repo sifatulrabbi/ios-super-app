@@ -55,6 +55,8 @@ import Observation
         didSet {
             leaveRunningWorkspaceIfNeeded()
             dropPINRecoveryIfGateLeft()
+            // Every route to Home passes here, so reaching it (a first open, an unlock) is when the session is checked.
+            if case .home = state, oldValue != state { checkSessionIfDue() }
         }
     }
 
@@ -88,13 +90,18 @@ import Observation
     private var backgroundedAt: Date?
     private let now: () -> Date
 
-    init(authSession: AuthSession, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, pinRecoveryServices: PINRecoveryServices? = nil, now: @escaping () -> Date = Date.init) {
+    /// `pinRecoveryServices` enables Forgot PIN on the gate; nil leaves it off.
+    /// `sessionMonitor` must wrap this same `authSession`, so its refresh is shared with sign-in's; nil checks nothing.
+    /// `log` records what the shell itself decided (an ended session, a Forgot PIN save that failed); nil records nothing.
+    init(authSession: AuthSession, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, pinRecoveryServices: PINRecoveryServices? = nil, sessionMonitor: SessionMonitor? = nil, log: DiagnosticLog? = nil, now: @escaping () -> Date = Date.init) {
         self.pinRecoveryServices = pinRecoveryServices
         self.now = now
         self.presentations = presentations ?? NoPresentationDismissal()
         self.authSession = authSession
         self.setup = setup
         self.modules = modules ?? NoModuleStartHook()
+        self.sessionMonitor = sessionMonitor
+        self.log = log
     }
 
     func signIn() async {
@@ -107,6 +114,7 @@ import Observation
 
     /// `gateOnCancel`, when set, is the PIN gate a cancelled sign-in returns to instead of the signed-out picker.
     private func performSignIn(expecting expected: String?, gateOnCancel: (accountID: String, workspaceID: String)? = nil) async {
+        sessionEndedNotice = nil
         let operation = generations.next()
         // Bound to this sign-in, so one that was cancelled, failed, or superseded never judges a later one.
         expectedAccount = expected.map { (operation, $0) }
@@ -148,6 +156,8 @@ import Observation
     /// start is cancelled; if it had already asked the modules to start, they keep starting, and the next unlock finds
     /// them as if from Home; otherwise the next unlock opens and starts the workspace in full.
     func willEnterForeground() {
+        // Runs after the lock decision below: a return that locks checks nothing until the unlock reaches Home again.
+        defer { if case .home = state { checkSessionIfDue() } }
         let since = backgroundedAt
         backgroundedAt = nil
         guard let since, let limit = autoLock.seconds, now().timeIntervalSince(since) >= limit else { return }
@@ -267,6 +277,12 @@ import Observation
     /// only that account's local data is removed; then the session is forgotten. Keeping the data keeps the workspace,
     /// PIN, and lockout, so signing in again as the same user asks for the existing PIN.
     func signOut(eraseData: Bool) async {
+        await signOut(eraseData: eraseData, sessionEnded: false)
+    }
+
+    /// `sessionEnded`: the session check found the session over (ISA-42), so this keep-data sign-out lands on the
+    /// sign-in screen with a notice instead of the picker.
+    private func signOut(eraseData: Bool, sessionEnded: Bool) async {
         let workspaceID: String
         switch state {
         case let .home(id): workspaceID = id
@@ -280,6 +296,9 @@ import Observation
         let wasRunning = runningWorkspace != nil
         // Leaving the workspace stops its modules, then removes its alerts.
         state = .signingOut
+        // Nobody asked for this one, so whatever was open over Home (an erase alert, a module's alert, the diagnostics
+        // share sheet) closes in this same update, as on a lock; it must not stay over "Sign in again".
+        if sessionEnded { presentations.dismissAll() }
         await leaving?.value
         // Alerts go first: harmless if the app dies here, and none is left for a signed-out account. From a cold-launch
         // gate nothing ran, but alerts from an earlier process may still be waiting.
@@ -317,7 +336,70 @@ import Observation
         autoLock = .defaultValue
         setupFailure = nil
         await loadRememberedAccounts()
-        state = .signedOut
+        sessionEndedNotice = sessionEnded ? Self.sessionEndedMessage : nil
+        state = sessionEnded ? .signInRequired : .signedOut
+    }
+
+    // MARK: Session check (ISA-42)
+
+    /// Shown on the sign-in screen after the session check signed the account out; cleared by the next sign-in.
+    private(set) var sessionEndedNotice: String?
+    static let sessionEndedMessage = "Your session ended. Sign in again."
+    private let sessionMonitor: SessionMonitor?
+    private let log: DiagnosticLog?
+    /// The last check this coordinator started, so tests can wait for it.
+    private var sessionCheck: Task<Void, Never>?
+
+    /// Waits for the last session check (and what it led to, including a check it started again) to finish, for tests.
+    func waitForSessionCheck() async {
+        while let check = sessionCheck {
+            await check.value
+            if sessionCheck == check { return }
+        }
+    }
+
+    /// Asks the monitor for a check of the open account's session; it decides whether one is due. Only from Home: never
+    /// behind the gate, while unlocking, or while the workspace opens. A result that arrives once Home was left (a lock,
+    /// a sign-out, another account) is dropped, even if Home came back meanwhile; then this asks again, since a Home that
+    /// came back while the check was out found one in flight and started none. Not a loop: it acts only on Home, and
+    /// only when a check is due.
+    private func checkSessionIfDue() {
+        guard let sessionMonitor, case let .home(workspaceID) = state, let accountID = activeAccountID else { return }
+        // The current operation, not a new one: a check must never cancel what the person is doing.
+        let operation = generations.current
+        let isCurrent: @MainActor () -> Bool = { [weak self] in
+            operation.isCurrent && self?.state == .home(workspaceID: workspaceID) && self?.activeAccountID == accountID
+        }
+        guard let check = sessionMonitor.checkIfDue(accountID: accountID, isCurrent: isCurrent) else { return }
+        sessionCheck = Task { [weak self] in
+            let result = await check.value
+            guard isCurrent() else {
+                self?.checkSessionIfDue()
+                return
+            }
+            await self?.apply(result, accountID: accountID, workspaceID: workspaceID, isCurrent: isCurrent)
+        }
+    }
+
+    private func apply(_ result: SessionMonitor.Result, accountID: String, workspaceID: String, isCurrent: @MainActor () -> Bool) async {
+        switch result {
+        case .unchanged:
+            // Offline or a server problem: the workspace stays usable and nothing is shown or logged (V1 spec story 14).
+            return
+        case let .confirmed(identity):
+            // Backfills the email for an account restored from a saved session (ISA-38). Only a label: never logged.
+            // Re-checked right before the write; `saveEmail` also never creates a row, so an erased account can't come back.
+            guard let email = identity.email, email != activeAccountEmail, isCurrent() else { return }
+            try? await setup.saveEmail(accountID: accountID, email: email)
+            if isCurrent() { activeAccountEmail = email }
+        case let .ended(reason):
+            // Confirmed online: back to sign-in, keeping the workspace, PIN, and data (V1 spec story 15). Logged after the
+            // sign-out, so no await sits between the check above and it, and only when it really signed out (a session
+            // that can't be cleared shows the setup error instead); only the typed reason and the workspace go in.
+            await signOut(eraseData: false, sessionEnded: true)
+            guard state == .signInRequired else { return }
+            await log?.record(.warning, .session, DiagnosticLog.Code(reason), workspaceID: workspaceID)
+        }
     }
 
     /// The account the picker's X is erasing, while it runs. The modules' cleanups can take a while with the screen still
@@ -546,12 +628,17 @@ import Observation
             return
         case let .confirmed(identity):
             // The operation can be superseded while the binding is saved; a superseded one must not name the open account.
-            if operation.isCurrent { await openConfirmedAccount(identity, operation: operation) }
+            guard operation.isCurrent else { return }
+            // This bootstrap just confirmed the session (a sign-in, a cold launch): it counts as the account's check, so
+            // the Home it leads to doesn't bootstrap a second time (ISA-42).
+            sessionMonitor?.recordConfirmation(accountID: identity.accountID)
+            await openConfirmedAccount(identity, operation: operation)
         case .noSession:
             if operation.isCurrent { state = .signedOut }
         case .cancelled:
             if operation.isCurrent { state = cancelled }
-        case .rejected:
+        // A refused bootstrap (a 4xx other than 401) asks for a new sign-in here, as it did before the session check split it out.
+        case .rejected, .requestRefused:
             if operation.isCurrent { state = .signInRequired }
         case .serverRejected:
             if operation.isCurrent { state = .serverRejected }
@@ -604,7 +691,7 @@ import Observation
     func startPINRecovery() {
         guard case let .locked(workspaceID, _) = state, let accountID = activeAccountID, let services = pinRecoveryServices else { return }
         pinRecovery?.cancel()
-        pinRecovery = PINRecoveryFlow(accountID: accountID, workspaceID: workspaceID, email: activeAccountEmail, services: services, sessionMatches: { [weak self] in
+        pinRecovery = PINRecoveryFlow(accountID: accountID, workspaceID: workspaceID, email: activeAccountEmail, services: services, log: log, sessionMatches: { [weak self] in
             await self?.sessionBelongs(to: accountID) == true
         }, complete: { [weak self] flow, pin in
             try await self?.finishPINRecovery(flow, pin: pin)

@@ -170,6 +170,10 @@ nonisolated protocol LocalSetupServicing: Sendable {
     func rememberedAccounts() async throws -> [RememberedAccountSummary]
     /// The email saved for this account. Reads only: it finishes no erasure and changes no account row. Nil when none is saved.
     func savedEmail(accountID: String) async -> String?
+    /// Saves a newly confirmed email on the account's existing registry row. Unlike `prepare`, it never creates an
+    /// account, the registry, or a workspace: no row (an erased account, say) means nothing happens. A blank email keeps
+    /// the saved one.
+    func saveEmail(accountID: String, email: String?) async throws
     /// Removes one account's local data. Only after the user confirmed it, naming the account.
     func eraseAccount(accountID: String, workspaceID: String) async throws
 }
@@ -323,6 +327,13 @@ actor LocalAccountSetupService: LocalSetupServicing {
         guard FileManager.default.fileExists(atPath: registryURL.path),
               let registry = try? openRegistry(at: registryURL) else { return nil }
         return (try? registry.read { try AccountRow.load($0, accountID: accountID) })??.email
+    }
+
+    func saveEmail(accountID: String, email: String?) throws {
+        guard let email = AccountDisplay.normalizedEmail(email), FileManager.default.fileExists(atPath: registryURL.path) else { return }
+        try openRegistry(at: registryURL).write { db in
+            try db.execute(sql: "UPDATE local_accounts SET email = ? WHERE workos_user_id = ?", arguments: [email, accountID])
+        }
     }
 
     /// Removes one account from this iPhone: its workspace folder (shell database, backup, module data), PIN verifier,

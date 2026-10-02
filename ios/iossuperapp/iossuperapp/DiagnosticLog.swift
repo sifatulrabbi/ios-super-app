@@ -46,6 +46,19 @@ actor DiagnosticLog {
             case .timedOut: self = .externalCleanupTimedOut
             }
         }
+
+        /// The session check confirmed online that the session ended, and the account was signed out keeping its data.
+        static let sessionEndedRefreshRejected = Code(constant: "session_ended_refresh_rejected")
+        static let sessionEndedServerRejected = Code(constant: "session_ended_server_rejected")
+        static let sessionEndedAccountChanged = Code(constant: "session_ended_account_changed")
+
+        init(_ reason: SessionMonitor.EndReason) {
+            switch reason {
+            case .refreshRejected: self = .sessionEndedRefreshRejected
+            case .serverRejected: self = .sessionEndedServerRejected
+            case .accountChanged: self = .sessionEndedAccountChanged
+            }
+        }
     }
 
     struct Entry: Codable, Equatable, Sendable {

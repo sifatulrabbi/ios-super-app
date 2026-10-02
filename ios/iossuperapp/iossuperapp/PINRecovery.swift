@@ -51,8 +51,6 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
 @MainActor struct PINRecoveryServices {
     let client: any PINRecoveryClient
     let installations: any InstallationStore
-    /// Where a failed save is recorded, as a typed code only; nil logs nothing.
-    var log: DiagnosticLog? = nil
 }
 
 // MARK: The URLSession adapter
@@ -236,14 +234,14 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
     private var firstPIN: String?
 
     /// `sessionMatches` says whether the saved session still belongs to `accountID`; it is asked before a code is sent.
-    /// `complete` gets this flow and the confirmed PIN.
-    init(accountID: String, workspaceID: String, email: String? = nil, services: PINRecoveryServices, sessionMatches: @escaping () async -> Bool, complete: @escaping (PINRecoveryFlow, String) async throws -> Void) {
+    /// `log` records a failed save as a typed code only; nil logs nothing. `complete` gets this flow and the confirmed PIN.
+    init(accountID: String, workspaceID: String, email: String? = nil, services: PINRecoveryServices, log: DiagnosticLog? = nil, sessionMatches: @escaping () async -> Bool, complete: @escaping (PINRecoveryFlow, String) async throws -> Void) {
         self.accountID = accountID
         self.workspaceID = workspaceID
         self.email = email
         self.client = services.client
         self.installations = services.installations
-        self.log = services.log
+        self.log = log
         self.sessionMatches = sessionMatches
         self.complete = complete
     }

@@ -39,7 +39,9 @@ struct ContentView: View {
             setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log),
             presentations: UIKitPresentationDismissal(),
-            pinRecoveryServices: PINRecoveryServices(client: HTTPPINRecoveryClient(authSession: authSession, apiURL: AppConfiguration.apiURL), installations: installations, log: diagnostics.log)
+            pinRecoveryServices: PINRecoveryServices(client: HTTPPINRecoveryClient(authSession: authSession, apiURL: AppConfiguration.apiURL), installations: installations),
+            sessionMonitor: SessionMonitor(authSession: authSession),
+            log: diagnostics.log
         ))
     }
 
@@ -187,7 +189,11 @@ struct ContentView: View {
                 Button("Sign in again") { Task { await coordinator.signIn() } }
             case .signInRequired:
                 Text("Sign in again").font(.title.bold())
-                Text("Your session could not be verified.")
+                if let notice = coordinator.sessionEndedNotice {
+                    Text(notice).accessibilityIdentifier("sessionEndedNotice")
+                } else {
+                    Text("Your session could not be verified.")
+                }
                 Button("Sign in") { Task { await coordinator.signIn() } }
                     .buttonStyle(.borderedProminent)
             case .serverRejected:

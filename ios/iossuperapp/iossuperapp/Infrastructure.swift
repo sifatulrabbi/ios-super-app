@@ -254,8 +254,19 @@ nonisolated enum ULID {
         request.httpBody = try JSONEncoder().encode(Input(installationID: installationID))
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw BootstrapError.unavailable }
-        if response.statusCode == 401 { throw ServerAuthError.unauthorized }
-        guard response.statusCode == 200 else { throw response.statusCode >= 500 ? BootstrapError.unavailable : BootstrapError.rejected }
+        if let failure = Self.failure(statusCode: response.statusCode) { throw failure }
         return try Self.identity(from: data)
+    }
+
+    /// What a bootstrap status other than 200 means. Only a 401 speaks about the session (AuthSession refreshes once and
+    /// retries); 5xx is `unavailable`; anything else (another 4xx, an unexpected 1xx-3xx) is `refused`. Sign-in shows
+    /// `refused` exactly as it showed the old `rejected` for these; the session check treats it as transient.
+    nonisolated static func failure(statusCode: Int) -> Error? {
+        switch statusCode {
+        case 200: nil
+        case 401: ServerAuthError.unauthorized
+        case 500...: BootstrapError.unavailable
+        default: BootstrapError.refused
+        }
     }
 }

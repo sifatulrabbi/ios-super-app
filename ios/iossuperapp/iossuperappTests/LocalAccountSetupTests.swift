@@ -195,6 +195,46 @@ struct LocalAccountSetupTests {
         #expect(await service.savedEmail(accountID: "user_unknown") == nil)
     }
 
+    // ISA-42: the session check fills in the email through saveEmail, which only updates a row that already exists.
+    @Test(.timeLimit(.minutes(1))) func saveEmailUpdatesAnExistingAccountAndKeepsTheSavedOneForABlankEmail() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa42-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials(), makeWorkspaceID: { "01ARZ3NDEKTSV4RRFFQ69G5FAV" })
+        _ = try await service.prepare(accountID: "user_server", email: nil)
+        try await service.createPIN(accountID: "user_server", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", pin: "004286")
+
+        try await service.saveEmail(accountID: "user_server", email: "  Saved@Example.com ")
+        #expect(await service.savedEmail(accountID: "user_server") == AccountDisplay.normalizedEmail("  Saved@Example.com "))
+        #expect(try await service.rememberedAccounts().map(\.accountID) == ["user_server"])
+
+        try await service.saveEmail(accountID: "user_server", email: "   ")
+        #expect(await service.savedEmail(accountID: "user_server") == AccountDisplay.normalizedEmail("Saved@Example.com"))
+    }
+
+    // Unlike prepare, it never creates an account: a check that lands after the account was erased must not bring its row back.
+    @Test(.timeLimit(.minutes(1))) func saveEmailForAnAccountThatIsNotThereCreatesNothing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa42-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = LocalAccountSetupService(rootURL: root, credentialStore: MemoryPINCredentials(), makeWorkspaceID: { "01ARZ3NDEKTSV4RRFFQ69G5FAV" })
+
+        // No registry yet: nothing is created on disk.
+        try await service.saveEmail(accountID: "user_gone", email: "gone@example.com")
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("global.sqlite").path))
+
+        // A registry with another account: no row is added for this one.
+        _ = try await service.prepare(accountID: "user_server", email: nil)
+        try await service.createPIN(accountID: "user_server", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", pin: "004286")
+        try await service.saveEmail(accountID: "user_gone", email: "gone@example.com")
+        #expect(await service.savedEmail(accountID: "user_gone") == nil)
+        #expect(await service.savedEmail(accountID: "user_server") == nil)
+
+        // An erased account stays erased.
+        try await service.eraseAccount(accountID: "user_server", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        try await service.saveEmail(accountID: "user_server", email: "back@example.com")
+        #expect(await service.savedEmail(accountID: "user_server") == nil)
+        #expect(try await service.rememberedAccounts().isEmpty)
+    }
+
     @Test func registryFromBeforeTheEmailColumnMigratesWithNoEmailAndTheFallbackLabel() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa38-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

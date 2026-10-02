@@ -55,6 +55,9 @@ func main() {
 		logger.Error("invalid WorkOS refresh configuration")
 		os.Exit(1)
 	}
+	refresher.OnConfigError = func(fault workos.ConfigFault) {
+		logger.Error(fault.Message(), "status", fault.Status, "code", fault.Code)
+	}
 	userEmails, err := workos.NewUserEmails(apiKey)
 	if err != nil {
 		logger.Error("invalid WorkOS user lookup configuration")

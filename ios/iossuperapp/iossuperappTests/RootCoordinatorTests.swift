@@ -1893,6 +1893,7 @@ private actor StubLocalSetup: LocalSetupServicing {
     }
     var rememberedAccountsReads = 0
     func savedEmail(accountID: String) async -> String? { accounts.first { $0.accountID == accountID }?.email }
+    func saveEmail(accountID: String, email: String?) async throws {}
     func eraseAccount(accountID: String, workspaceID: String) async throws {
         if let eraseError { throw eraseError }
         erased.append(workspaceID)

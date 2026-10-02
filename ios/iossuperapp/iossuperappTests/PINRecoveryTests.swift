@@ -405,7 +405,7 @@ struct PINRecoveryFlowTests {
     }
 
     private static func flow(_ client: ScriptedRecoveryClient, email: String? = nil, sessionMatches: @escaping () async -> Bool = { true }, log: DiagnosticLog? = nil, complete: @escaping (String) async throws -> Void = { _ in }) -> PINRecoveryFlow {
-        PINRecoveryFlow(accountID: "user_server", workspaceID: RecoveryWorld.workspaceID, email: email, services: PINRecoveryServices(client: client, installations: RecoveryStubInstallations(), log: log), sessionMatches: sessionMatches) { _, pin in try await complete(pin) }
+        PINRecoveryFlow(accountID: "user_server", workspaceID: RecoveryWorld.workspaceID, email: email, services: PINRecoveryServices(client: client, installations: RecoveryStubInstallations()), log: log, sessionMatches: sessionMatches) { _, pin in try await complete(pin) }
     }
 }
 
@@ -712,6 +712,7 @@ private actor HoldingReplaceSetup: LocalSetupServicing {
     func setAutoLock(_ value: AutoLock, accountID: String, workspaceID: String) async throws { try await base.setAutoLock(value, accountID: accountID, workspaceID: workspaceID) }
     func rememberedAccounts() async throws -> [RememberedAccountSummary] { try await base.rememberedAccounts() }
     func savedEmail(accountID: String) async -> String? { await base.savedEmail(accountID: accountID) }
+    func saveEmail(accountID: String, email: String?) async throws { try await base.saveEmail(accountID: accountID, email: email) }
     func eraseAccount(accountID: String, workspaceID: String) async throws { try await base.eraseAccount(accountID: accountID, workspaceID: workspaceID) }
 }
 
