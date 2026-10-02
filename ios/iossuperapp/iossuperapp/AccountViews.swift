@@ -10,7 +10,7 @@ struct AccountPickerView: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            Text("iOS Super App").font(.largeTitle.bold())
+            Text("iOS Super App").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
             if coordinator.rememberedAccounts.isEmpty {
                 Text("Sign in to prepare this iPhone.")
                 Button("Sign in or create account") { Task { await coordinator.signIn() } }
