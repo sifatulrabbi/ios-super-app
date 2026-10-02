@@ -52,6 +52,9 @@ func (s *stubRefresher) Refresh(_ context.Context, token string) (workos.Tokens,
 	if token == "expired" {
 		return workos.Tokens{}, workos.ErrRefreshRejected
 	}
+	if token == "misconfigured" {
+		return workos.Tokens{}, workos.ErrRefreshUnavailable
+	}
 	return workos.Tokens{AccessToken: "rotated-access", RefreshToken: "rotated-refresh"}, nil
 }
 
@@ -80,6 +83,18 @@ func TestRefreshEndpointUsesEnvelopeAndNeverLogsCredentials(t *testing.T) {
 	app.handler.ServeHTTP(rec, request)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected rejected token, got %d", rec.Code)
+	}
+
+	// An unavailable refresh (for example WorkOS refusing our client secret) must stay a retryable 503 so the app keeps the session.
+	request = httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader(`{"refresh_token":"misconfigured"}`))
+	request.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	app.handler.ServeHTTP(rec, request)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected retryable unavailable refresh, got %d", rec.Code)
+	}
+	if body := responseData(t, rec); body["error"].(map[string]any)["code"] != "service_unavailable" {
+		t.Fatalf("unexpected error envelope: %v", body)
 	}
 }
 
