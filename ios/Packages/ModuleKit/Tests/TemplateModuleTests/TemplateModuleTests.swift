@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import ModuleKit
 import ModuleHost
@@ -118,6 +119,85 @@ import ModuleHost
         #expect(second.greeting == "Hi")
         #expect(second.visits == 2)
         #expect(second.problem == nil)
+    }
+
+    /// ISA-67: the model lives in the instance, so building the screen again (every PIN lock does) or closing it and
+    /// reopening it from Home gets the same model, and its `load()` (run by each build) counts the session once. A new
+    /// session gets a new model and counts; a stop lets the model go.
+    @Test(.timeLimit(.minutes(1))) func aSessionCountsOnceAcrossALockAndAReturnFromHome() async throws {
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        let id = TemplateModule.descriptor.id
+        await host.start(in: TemporaryWorkspace())
+        #expect(await eventually { host.health(id) == .ready })
+        let module = try #require(host.module(id) as? TemplateModule)
+
+        await host.open(id)
+        let session = try #require(host.session(for: id))
+        _ = module.makeRootView(session: session)
+        let model = try #require(module.screen.current)
+        await model.load()
+        // What a lock does: the shell asks for the screen again, and the view's task loads again.
+        _ = module.makeRootView(session: session)
+        await module.screen.model(for: session).load()
+        // Back to Home, then the tile again.
+        host.closeScreen()
+        await host.open(id)
+        _ = module.makeRootView(session: try #require(host.session(for: id)))
+        await module.screen.model(for: try #require(host.session(for: id))).load()
+
+        #expect(module.screen.current === model)
+        #expect(model.visits == 1)
+
+        // A new session, as after closing the old one in Recents.
+        _ = module.makeRootView(session: ModuleSession(id: "session-2"))
+        let next = try #require(module.screen.current)
+        await next.load()
+        #expect(next !== model)
+        #expect(next.visits == 2)
+
+        await host.stopAll()
+        #expect(module.screen.current == nil)
+    }
+
+    /// A load that starts while another is still saving (the view's task restarting quickly) doesn't count again.
+    @Test(.timeLimit(.minutes(1))) func aLoadDuringAnotherCountsTheSessionOnce() async throws {
+        let services = try TestServices()
+        let (entered, enteredSignal) = AsyncStream<Void>.makeStream()
+        let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+        let saves = Mutex(0)
+        let model = TemplateViewModel(context: services.context(id: TemplateModule.descriptor.id)) {
+            saves.withLock { $0 += 1 }
+            enteredSignal.yield()
+            for await _ in release { break }
+            return TemplateData(visits: 1)
+        }
+
+        let first = Task { await model.load() }
+        for await _ in entered { break }
+        // The first load is now held inside its save.
+        await model.load()
+        releaseSignal.yield()
+        await first.value
+
+        #expect(saves.withLock { $0 } == 1)
+        #expect(model.visits == 1)
+        #expect(model.problem == nil)
+    }
+
+    /// A failed visit isn't counted, so the next load tries again.
+    @Test(.timeLimit(.minutes(1))) func aLoadThatFailedTriesTheVisitAgain() async throws {
+        let services = try TestServices()
+        let file = services.root.appendingPathComponent(TemplateStore.fileName)
+        try Data("not json".utf8).write(to: file)
+        let model = TemplateViewModel(context: services.context(id: TemplateModule.descriptor.id))
+        await model.load()
+        #expect(model.problem != nil)
+
+        try FileManager.default.removeItem(at: file)
+        await model.load()
+
+        #expect(model.problem == nil)
+        #expect(model.visits == 1)
     }
 
     /// The screen's file work goes through this `@concurrent` helper, so it stays off the main actor.
