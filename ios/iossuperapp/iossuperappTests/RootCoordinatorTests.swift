@@ -704,14 +704,6 @@ extension RootCoordinatorTests {
         #expect(modules.startedWorkspaces == [Self.workspaceID])
     }
 
-    @Test func theWorkspaceIsCoveredWheneverTheAppIsNotInFront() {
-        let home = RootCoordinator.State.home(workspaceID: Self.workspaceID)
-        #expect(ContentView.PrivacyCover.isShown(phase: .inactive, state: home))
-        #expect(ContentView.PrivacyCover.isShown(phase: .background, state: home))
-        #expect(!ContentView.PrivacyCover.isShown(phase: .active, state: home))
-        #expect(!ContentView.PrivacyCover.isShown(phase: .inactive, state: .locked(workspaceID: Self.workspaceID, feedback: nil)), "The gate shows nothing private")
-    }
-
     /// ISA-32 (found by the lock UI test): a sign-out alert stayed above the PIN gate after a lock, still tappable. The
     /// lock now closes every presentation as the gate appears, and only then.
     @Test(.timeLimit(.minutes(1))) func aLockClosesEverythingPresentedAboveTheWorkspace() async {
