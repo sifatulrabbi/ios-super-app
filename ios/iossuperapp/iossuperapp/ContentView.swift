@@ -15,9 +15,8 @@ struct ContentView: View {
             let composition = UITestComposition.make()
             _coordinator = State(initialValue: composition.coordinator)
             _host = State(initialValue: composition.host)
-            let diagnostics = DiagnosticsService(host: composition.host, rootURL: composition.rootURL)
-            Self.logFailures(of: composition.host, to: diagnostics.log)
-            _diagnostics = State(initialValue: diagnostics)
+            Self.logFailures(of: composition.host, to: composition.diagnostics.log)
+            _diagnostics = State(initialValue: composition.diagnostics)
             return
         }
         #endif
@@ -33,7 +32,7 @@ struct ContentView: View {
             installations: KeychainInstallationStore(),
             bootstrap: HTTPBootstrapClient(),
             setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),
-            modules: ModuleHostStartHook(host: host, rootURL: rootURL)
+            modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log)
         ))
     }
 
@@ -107,12 +106,13 @@ struct ContentView: View {
     /// Everything before Home: sign-in, PIN creation, the PIN gate, and setup errors.
     private var gate: some View {
         VStack(spacing: 20) {
+            if let notice = coordinator.accountMismatchNotice {
+                Text(notice).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("accountMismatchNotice")
+            }
             switch coordinator.state {
             case .signedOut:
-                Text("iOS Super App").font(.largeTitle.bold())
-                Text("Sign in to prepare this iPhone.")
-                Button("Sign in or create account") { Task { await coordinator.signIn() } }
-                    .buttonStyle(.borderedProminent)
+                AccountPickerView(coordinator: coordinator)
             case .authenticating:
                 ProgressView("Signing in…")
             case .bootstrapping:
@@ -158,12 +158,18 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(feedback?.isLockedOut == true)
                 .accessibilityIdentifier("unlockSubmit")
+                // Keeps this account's data; signing in as it again asks for this PIN.
+                Button("Use another account") { Task { await coordinator.signOut(eraseData: false) } }
+                    .font(.footnote)
+                    .accessibilityIdentifier("gateUseAnotherAccount")
             case .unlocking:
                 ProgressView("Checking PIN…")
             case .startingWorkspace:
                 ProgressView("Opening your workspace…")
             case .home:
                 EmptyView()
+            case .signingOut:
+                ProgressView("Signing out…")
             case .localSetupError:
                 SetupRecoveryView(
                     failure: coordinator.setupFailure,

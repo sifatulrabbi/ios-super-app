@@ -281,6 +281,177 @@ extension RootCoordinatorTests {
         return RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap ?? StubBootstrap(), setup: setup, modules: modules ?? ModuleStartSpy(setup: setup))
     }
 
+    // MARK: Signing out
+
+    @Test func keepDataSignOutStopsModulesForgetsTheSessionAndKeepsTheAccount() async {
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: modules, setup: setup)
+        await setup.setAccounts([RememberedAccountSummary(accountID: "user_server", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)])
+
+        await coordinator.signOut(eraseData: false)
+
+        #expect(coordinator.state == .signedOut)
+        #expect(modules.stops == 1)
+        #expect(modules.signedOut.map(\.workspaceID) == [Self.workspaceID])
+        #expect(modules.signedOut.map(\.erased) == [false])
+        #expect(await setup.erased.isEmpty, "The workspace and PIN stay")
+        #expect(coordinator.rememberedAccounts.map(\.workspaceID) == [Self.workspaceID], "It is offered in the picker")
+    }
+
+    @Test func signingInAgainAfterKeepingDataAsksForTheExistingPIN() async {
+        let setup = StubLocalSetup()
+        let bootstrap = StubBootstrap()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap, setup: setup, modules: ModuleStartSpy(setup: nil))
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+        await coordinator.signOut(eraseData: false)
+        #expect(sessions.saved == nil)
+        #expect(sessions.accountID == nil)
+        await setup.setStatus(.existingPINRequired(workspaceID: Self.workspaceID))
+
+        await coordinator.signIn()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+    }
+
+    @Test func eraseSignOutRemovesOnlyThatAccountAndItsLogAndAlerts() async {
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: modules, setup: setup)
+
+        await coordinator.signOut(eraseData: true)
+
+        #expect(coordinator.state == .signedOut)
+        #expect(await setup.erased == [Self.workspaceID])
+        // Alerts go before the session is cleared; the log is purged only once the erase succeeded.
+        #expect(modules.signedOut.map(\.erased) == [false, true])
+    }
+
+    /// From the ISA-31 review: clearing the session last let a crash mid-erase reopen on a session the user had ended.
+    @Test func aFailedEraseHasAlreadyEndedTheSessionSoARelaunchIsSignedOut() async {
+        let setup = StubLocalSetup()
+        await setup.setEraseError(.damagedWorkspace)
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: modules, setup: setup)
+
+        await coordinator.signOut(eraseData: true)
+
+        #expect(coordinator.state == .localSetupError)
+        #expect(coordinator.setupFailure?.code == "damaged_workspace")
+        #expect(modules.signedOut.map(\.erased) == [false], "The log is kept when the account wasn't erased")
+        await coordinator.restore()
+        #expect(coordinator.state == .signedOut, "No session is left to reopen")
+    }
+
+    /// From the ISA-31 delta review: a failed clear was ignored and the erase went ahead, leaving a live session on an
+    /// erased account.
+    @Test func aSessionThatCannotBeClearedStopsTheEraseBeforeAnyDataGoes() async {
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+        sessions.failClear = true
+
+        await coordinator.signOut(eraseData: true)
+
+        #expect(await setup.erased.isEmpty)
+        #expect(coordinator.state == .localSetupError)
+        #expect(modules.signedOut.map(\.erased) == [false], "Only the alerts went; the log is kept")
+        #expect(sessions.saved != nil)
+    }
+
+    /// Keeping the data has the same rule: the app never says signed out while the session is still stored.
+    @Test func aKeepDataSignOutWhoseSessionCannotBeClearedShowsTheProblem() async {
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        sessions.failClear = true
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+
+        await coordinator.signOut(eraseData: false)
+
+        #expect(coordinator.state == .localSetupError)
+        sessions.failClear = false
+        await coordinator.restore()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "Starting over asks for the PIN")
+    }
+
+    /// From the ISA-31 reviews: a picker choice whose sign-in was cancelled must not judge a later, unrelated sign-in.
+    @Test func aCancelledPickerChoiceNeverJudgesALaterSignIn() async {
+        let auth = StubAuth()
+        auth.cancelNext = true
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        let coordinator = RootCoordinator(auth: auth, sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+        await coordinator.signIn(expecting: RememberedAccountSummary(accountID: "user_other", workspaceID: Self.workspaceID, createdAtMilliseconds: 1))
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+
+        await coordinator.restore()
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(coordinator.accountMismatchNotice == nil)
+    }
+
+    @Test func thePickersXStopsWhenTheAccountsSessionCannotBeCleared() async {
+        let setup = StubLocalSetup()
+        let account = RememberedAccountSummary(accountID: "user_one", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        await setup.setAccounts([account])
+        let sessions = StubSessions()
+        sessions.accountID = "user_one"
+        sessions.failClear = true
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+
+        await #expect(throws: (any Error).self) { try await coordinator.eraseRememberedAccount(account) }
+
+        #expect(await setup.erased.isEmpty)
+    }
+
+    @Test func signingInAsADifferentAccountThanTheRowTappedSaysSo() async {
+        let setup = StubLocalSetup()
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+
+        await coordinator.signIn(expecting: RememberedAccountSummary(accountID: "user_other", workspaceID: Self.workspaceID, createdAtMilliseconds: 1))
+
+        #expect(coordinator.accountMismatchNotice != nil)
+    }
+
+    @Test func thePickersXErasesOneRememberedAccountWhileSignedOut() async throws {
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        let first = RememberedAccountSummary(accountID: "user_one", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        let second = RememberedAccountSummary(accountID: "user_two", workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ", createdAtMilliseconds: 2)
+        await setup.setAccounts([first, second])
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules)
+        await coordinator.loadRememberedAccounts()
+
+        try await coordinator.eraseRememberedAccount(first)
+
+        #expect(await setup.erased == [Self.workspaceID])
+        #expect(coordinator.rememberedAccounts == [second])
+        #expect(modules.signedOut.map(\.erased) == [true])
+    }
+
+    @Test func thePickerLabelShowsOnlyTheLastFourCharacters() {
+        let account = RememberedAccountSummary(accountID: "user_01HZSECRET9XYZ", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        #expect(account.label == "Account ending 9XYZ")
+    }
+
     // MARK: Auto-lock
 
     // `setup` is optional rather than defaulted: an actor built in a default argument made the compiler try to mark its
@@ -1032,6 +1203,9 @@ struct UnlockRequest: Equatable {
         heldStop = nil
     }
 
+    var signedOut: [(workspaceID: String, erased: Bool)] = []
+    func accountSignedOut(workspaceID: String, erased: Bool) async { signedOut.append((workspaceID, erased)) }
+
     func stopModules() async {
         stops += 1
         stateDuringStop = coordinator?.state
@@ -1074,6 +1248,8 @@ private final class RootTestPINCredentials: PINCredentialStoring, @unchecked Sen
         guard values[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
         values[credential.workspaceID] = credential
     }
+
+    func remove(workspaceID: String) throws { values[workspaceID] = nil }
 }
 
 private actor StubLocalSetup: LocalSetupServicing {
@@ -1128,6 +1304,18 @@ private actor StubLocalSetup: LocalSetupServicing {
     func setRestoreError(_ error: LocalSetupError?) { restoreError = error }
     var restoredWorkspaces: [String] = []
     func hasShellBackup(accountID: String, workspaceID: String) async -> Bool { backupExists }
+    var accounts: [RememberedAccountSummary] = []
+    func setAccounts(_ value: [RememberedAccountSummary]) { accounts = value }
+    var erased: [String] = []
+    private var eraseError: LocalSetupError? = nil
+    func setEraseError(_ error: LocalSetupError?) { eraseError = error }
+    func rememberedAccounts() async throws -> [RememberedAccountSummary] { accounts }
+    func eraseAccount(accountID: String, workspaceID: String) async throws {
+        if let eraseError { throw eraseError }
+        erased.append(workspaceID)
+        accounts.removeAll { $0.workspaceID == workspaceID }
+        if remembered?.workspaceID == workspaceID { remembered = nil }
+    }
     var storedAutoLock: AutoLock? = nil
     func setStoredAutoLock(_ value: AutoLock?) { storedAutoLock = value }
     func autoLock(accountID: String, workspaceID: String) async throws -> AutoLock { storedAutoLock ?? .defaultValue }
@@ -1249,6 +1437,13 @@ private actor StubLocalSetup: LocalSetupServicing {
     func saveAccountID(_ accountID: String?) async throws { self.accountID = accountID }
 
     func loadAccountID() async throws -> String? { accountID }
+
+    var failClear = false
+    func clear() async throws {
+        if failClear { throw URLError(.cannotRemoveFile) }
+        saved = nil
+        accountID = nil
+    }
 }
 
 @MainActor private final class StubInstallations: InstallationStore {

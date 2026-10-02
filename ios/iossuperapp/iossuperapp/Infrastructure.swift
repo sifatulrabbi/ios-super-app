@@ -164,6 +164,11 @@ private struct KeychainError: Error { let status: OSStatus }
     func loadAccountID() async throws -> String? {
         try SecureItem.load(accountIDItem).flatMap { String(data: $0, encoding: .utf8) }
     }
+    func clear() async throws {
+        // The binding first: tokens left without a binding are never trusted for an account.
+        try SecureItem.delete(accountIDItem)
+        try SecureItem.delete(account)
+    }
 }
 
 @MainActor struct KeychainInstallationStore: InstallationStore {

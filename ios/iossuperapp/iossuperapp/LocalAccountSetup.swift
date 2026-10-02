@@ -88,11 +88,22 @@ nonisolated struct PINCredential: Codable, Equatable, Sendable {
 nonisolated protocol PINCredentialStoring: Sendable {
     func load(workspaceID: String) throws -> PINCredential?
     func add(_ credential: PINCredential) throws
+    /// Only when the account is erased; removing one that isn't there is not an error.
+    func remove(workspaceID: String) throws
 }
 
 nonisolated struct RememberedAccount: Equatable, Sendable {
     let accountID: String
     let workspaceID: String
+}
+
+/// One row of the account picker. The label shows only the user ID's last 4 characters and the date it was added.
+nonisolated struct RememberedAccountSummary: Equatable, Sendable, Identifiable {
+    let accountID: String
+    let workspaceID: String
+    let createdAtMilliseconds: Int64
+    var id: String { workspaceID }
+    var label: String { "Account ending \(accountID.suffix(4))" }
 }
 
 nonisolated enum PINUnlockResult: Equatable, Sendable {
@@ -121,6 +132,9 @@ nonisolated protocol LocalSetupServicing: Sendable {
     /// The account's auto-lock choice; the default when none was made. Only after `openWorkspace`.
     func autoLock(accountID: String, workspaceID: String) async throws -> AutoLock
     func setAutoLock(_ value: AutoLock, accountID: String, workspaceID: String) async throws
+    func rememberedAccounts() async throws -> [RememberedAccountSummary]
+    /// Removes one account's local data. Only after the user confirmed it, naming the account.
+    func eraseAccount(accountID: String, workspaceID: String) async throws
 }
 
 actor LocalAccountSetupService: LocalSetupServicing {
@@ -201,6 +215,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
     func prepare(accountID: String) throws -> LocalSetupStatus {
         guard !accountID.isEmpty else { throw LocalSetupError.invalidIdentity }
         try prepareRoot()
+        // Before the account lookup: an interrupted erase of this same account must not come back as a damaged workspace.
+        finishErasures()
         let globalURL = registryURL
         if !FileManager.default.fileExists(atPath: globalURL.path),
            let entries = try? FileManager.default.contentsOfDirectory(atPath: rootURL.appendingPathComponent("Accounts").path),
@@ -248,7 +264,64 @@ actor LocalAccountSetupService: LocalSetupServicing {
         }
     }
 
+    /// Every account set up on this iPhone, for the account picker. Identifiers and dates only.
+    func rememberedAccounts() throws -> [RememberedAccountSummary] {
+        finishErasures()
+        guard FileManager.default.fileExists(atPath: registryURL.path) else { return [] }
+        return try openRegistry(at: registryURL).read { db in
+            try Row.fetchAll(db, sql: "SELECT workspace_id, workos_user_id, created_at_ms FROM local_accounts WHERE setup_state = 'ready' ORDER BY last_used_at_ms DESC").compactMap { row in
+                guard let workspaceID = row["workspace_id"] as String?, ULID.isCanonical(workspaceID), let accountID = row["workos_user_id"] as String?, let created = row["created_at_ms"] as Int64? else { return nil }
+                return RememberedAccountSummary(accountID: accountID, workspaceID: workspaceID, createdAtMilliseconds: created)
+            }
+        }
+    }
+
+    /// Removes one account from this iPhone: its workspace folder (shell database, backup, module data), PIN verifier,
+    /// retry state, and registry row. Nothing of any other account is touched. The folder is renamed `.erasing-<id>` first,
+    /// which marks the intent; whatever a crash leaves after that is finished by `finishErasures()` on the next launch.
+    func eraseAccount(accountID: String, workspaceID: String) throws {
+        let registry = try openReadyAccountRegistry(accountID: accountID, workspaceID: workspaceID)
+        let folder = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
+        let erasing = erasingURL(workspaceID)
+        if FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.moveItem(at: folder, to: erasing)
+        }
+        try finishErasure(workspaceID: workspaceID, registry: registry)
+    }
+
+    private func erasingURL(_ workspaceID: String) -> URL {
+        rootURL.appendingPathComponent("Accounts", isDirectory: true).appendingPathComponent(".erasing-\(workspaceID)", isDirectory: true)
+    }
+
+    private func finishErasure(workspaceID: String, registry: DatabaseQueue) throws {
+        try registry.write { db in
+            try db.execute(sql: "DELETE FROM pin_retry_state WHERE workspace_id = ?", arguments: [workspaceID])
+            try db.execute(sql: "DELETE FROM local_accounts WHERE workspace_id = ?", arguments: [workspaceID])
+        }
+        try credentialStore.remove(workspaceID: workspaceID)
+        let erasing = erasingURL(workspaceID)
+        if FileManager.default.fileExists(atPath: erasing.path) {
+            try FileManager.default.removeItem(at: erasing)
+        }
+    }
+
+    /// Finishes erasures a crash interrupted. A `.erasing-<id>` folder only exists once the user chose to erase. Best
+    /// effort, one leftover at a time: a leftover that can't be finished now is tried again next time, and never stops
+    /// any account from signing in or the picker from listing the others (ISA-31 review).
+    private func finishErasures() {
+        let accounts = rootURL.appendingPathComponent("Accounts", isDirectory: true)
+        let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: accounts.path)) ?? []).compactMap { name -> String? in
+            guard name.hasPrefix(".erasing-") else { return nil }
+            let workspaceID = String(name.dropFirst(".erasing-".count))
+            return ULID.isCanonical(workspaceID) ? workspaceID : nil
+        }
+        guard !leftovers.isEmpty, FileManager.default.fileExists(atPath: registryURL.path),
+              let registry = try? openRegistry(at: registryURL) else { return }
+        for workspaceID in leftovers { try? finishErasure(workspaceID: workspaceID, registry: registry) }
+    }
+
     func rememberedAccount(accountID: String) throws -> RememberedAccount? {
+        finishErasures()
         guard FileManager.default.fileExists(atPath: registryURL.path) else { return nil }
         let registry = try openRegistry(at: registryURL)
         guard let account = try registry.read({ try AccountRow.load($0, accountID: accountID) }) else { return nil }

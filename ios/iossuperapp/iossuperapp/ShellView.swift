@@ -198,6 +198,7 @@ struct SettingsView: View {
                 NavigationLink("Diagnostics") { DiagnosticsView() }
                     .accessibilityIdentifier("settingsDiagnostics")
             }
+            SignOutSection(coordinator: coordinator, accountLabel: coordinator.signedInLabel)
         }
         .navigationTitle("Settings")
     }
