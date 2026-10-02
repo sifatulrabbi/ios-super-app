@@ -57,8 +57,61 @@ nonisolated struct DiagnosticReport: Codable, Equatable, Sendable {
     var modules: [Module]
     var shell: Shell?
     var migrations: [Migration]
-    /// Current problems as codes, such as "dev.fixture: startupFailed".
+    /// Current problems as codes, such as "dev.fixture: startup_failed".
     var problems: [String]
+    /// The latest warnings and errors from the diagnostic log (typed entries, no free text), newest first.
+    var recentErrors: [DiagnosticLog.Entry] = []
+    /// Set by export when entries were left out to stay under the size cap.
+    var omittedEntries: Int?
+}
+
+/// One file for the share sheet, never larger than `cap`: the oldest log entries go first, then migration history, and a
+/// report that still doesn't fit is refused (`TooLarge`).
+nonisolated enum DiagnosticExport {
+    static let cap = 512 * 1_024
+
+    /// Even with every log entry and migration row dropped, the report didn't fit.
+    struct TooLarge: Error {}
+
+    static func encode(_ report: DiagnosticReport, cap: Int = cap) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        var trimmed = report
+        var data = try encoder.encode(trimmed)
+        var omitted = 0
+        while data.count > cap, !trimmed.recentErrors.isEmpty || !trimmed.migrations.isEmpty {
+            // Drop a quarter (at least one) at a time: entries are newest first, so the oldest are at the end.
+            if !trimmed.recentErrors.isEmpty {
+                let drop = max(1, trimmed.recentErrors.count / 4)
+                trimmed.recentErrors.removeLast(drop)
+                omitted += drop
+            } else {
+                let drop = max(1, trimmed.migrations.count / 4)
+                trimmed.migrations.removeLast(drop)
+                omitted += drop
+            }
+            trimmed.omittedEntries = omitted
+            data = try encoder.encode(trimmed)
+        }
+        guard data.count <= cap else { throw TooLarge() }
+        return data
+    }
+
+    /// The one export file, replaced on every write and removed when Diagnostics closes, so exports never pile up.
+    static func fileURL(in directory: URL = FileManager.default.temporaryDirectory) -> URL {
+        directory.appendingPathComponent("diagnostics-export", isDirectory: true).appendingPathComponent("diagnostics.json")
+    }
+
+    static func write(_ report: DiagnosticReport, to directory: URL = FileManager.default.temporaryDirectory) throws -> URL {
+        let url = fileURL(in: directory)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try encode(report).write(to: url, options: .atomic)
+        return url
+    }
+
+    static func remove(in directory: URL = FileManager.default.temporaryDirectory) {
+        try? FileManager.default.removeItem(at: fileURL(in: directory))
+    }
 }
 
 /// The modules as the host sees them right now.
@@ -85,7 +138,10 @@ nonisolated struct DiagnosticsCollector: Sendable {
     var app: DiagnosticReport.App
     var now: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
 
-    func collect(modules: [ModuleStatus], account: AccountContext?, workspace: (any WorkspaceDiagnostics)?) async -> DiagnosticReport {
+    /// Recent log entries kept in a report.
+    static let recentErrorLimit = 50
+
+    func collect(modules: [ModuleStatus], account: AccountContext?, workspace: (any WorkspaceDiagnostics)?, log: DiagnosticLog? = nil) async -> DiagnosticReport {
         var reported: [DiagnosticReport.Module] = []
         var problems: [String] = []
         for status in modules {
@@ -118,7 +174,8 @@ nonisolated struct DiagnosticsCollector: Sendable {
             modules: reported,
             shell: shell,
             migrations: migrations,
-            problems: problems
+            problems: problems,
+            recentErrors: await log?.recent(minimumLevel: .warning, limit: Self.recentErrorLimit, workspaceID: account?.workspaceID) ?? []
         )
     }
 

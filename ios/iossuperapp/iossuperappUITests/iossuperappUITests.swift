@@ -529,6 +529,10 @@ final class IOSSuperAppUITests: XCTestCase {
         app.buttons["moduleDiagnostics.dev.fixture"].tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "failed: startup_failed"))
         XCTAssertTrue(app.staticTexts["dev.fixture: startup_failed"].exists)
+        XCTAssertTrue(app.buttons["diagnosticsExport"].waitForExistence(timeout: 5), "The report can be exported")
+        let logged = app.staticTexts.matching(identifier: "diagnosticsRecentError").matching(NSPredicate(format: "label == %@", "module: startup_failed")).firstMatch
+        for _ in 0..<4 where !logged.exists { app.swipeUp() }
+        XCTAssertTrue(logged.waitForExistence(timeout: 5), "The failure was logged as a recent error")
 
         app.buttons["shellHome"].tap()
         app.buttons["moduleRetry.dev.fixture"].tap()

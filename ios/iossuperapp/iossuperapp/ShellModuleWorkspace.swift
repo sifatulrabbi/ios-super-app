@@ -210,7 +210,7 @@ extension ShellModuleWorkspace: WorkspaceDiagnostics {
     func shellMigrations() async throws -> [String] {
         try await Self.openShellDatabase(directory: workspaceDirectory, workspaceID: account.workspaceID, readonly: true).read { db in
             // In the order they were applied: sorting the names as text would put v10 before v2.
-            try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
+            try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid").map(Self.safeCode)
         }
     }
 
