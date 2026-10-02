@@ -7,6 +7,9 @@ AGENTS.local.md
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+# `make backup` output: the database and the Forgot PIN key.
+/backups/
+recovery.key
 xcuserdata/
 DerivedData/
 .build/
