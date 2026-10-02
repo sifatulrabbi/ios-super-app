@@ -247,6 +247,27 @@ struct ModuleDataMigratorTests {
         #expect(try states(root) == ["switched:1->2"])
     }
 
+    /// ISA-36 fault table, row M3. Kill after the rename into `data-v2`, before the emptied `.migrating-` folder was removed
+    /// and before the row was marked `switched`: both data folders, an empty temp, and a `started` row. The next start
+    /// sweeps the temp, pairs the folders through the row, and runs on `data-v2` with `data-v1` kept.
+    @Test(.timeLimit(.minutes(1))) func aKillAfterTheRenameBeforeTheTempIsRemovedIsRecoveredByTheNextStart() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await workspace(root)
+        try seed(root, version: 1)
+        try seed(root, version: 2)
+        try FileManager.default.createDirectory(at: moduleFolder(root).appendingPathComponent(".migrating-01J0000000000000000000000A", isDirectory: true), withIntermediateDirectories: true)
+        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms) VALUES ('01J0000000000000000000000A', 'dev.fixture', 1, 2, 'started', 1)")
+
+        let url = try await workspace(root, launch: "launch-2").prepareStorage(for: descriptor(2), migration: Self.migration())
+
+        #expect(url.lastPathComponent == "data-v2")
+        #expect(try entries(root) == ["data-v1", "data-v2"], "The temp is gone; the original waits for cleanup")
+        #expect(value(root, version: 2) == "v2")
+        #expect(value(root, version: 1) == "v1")
+        #expect(try states(root) == ["switched:1->2"])
+    }
+
     /// Power loss mid-copy: a temp folder and a `started` row with no target. The temp is discarded and the migration redone.
     @Test func aLeftoverTempFolderFromAPowerLossIsDiscardedAndTheMigrationRedone() async throws {
         let root = root()
