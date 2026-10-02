@@ -40,7 +40,7 @@ struct DiagnosticsView: View {
                 if let report {
                     content(report)
                 } else {
-                    ProgressView()
+                    ProgressView().accessibilityLabel("Loading diagnostics")
                 }
             }
             .toolbar {

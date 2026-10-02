@@ -17,6 +17,7 @@ struct SetupRecoveryView: View {
     var body: some View {
         VStack(spacing: 16) {
             Text("Could not open your workspace").font(.title.bold()).multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
             Text(Self.explanation(for: failure?.error)).multilineTextAlignment(.center)
             Text("Nothing was deleted.").font(.callout.bold())
             Text("Code: \(failure?.code ?? "local_setup_error")")

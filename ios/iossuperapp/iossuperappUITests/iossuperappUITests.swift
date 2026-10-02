@@ -610,6 +610,10 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Could not start"))
         XCTAssertTrue(app.buttons["moduleRetry.dev.fixture"].exists)
         XCTAssertTrue(app.buttons["moduleClearData.dev.fixture"].exists)
+        // ISA-50: the recovery actions name their module, and every control on the failed tile is labeled.
+        XCTAssertEqual(app.buttons["moduleRetry.dev.fixture"].label, "Retry Fixture")
+        XCTAssertEqual(app.buttons["moduleDiagnostics.dev.fixture"].label, "Fixture diagnostics")
+        assertEveryControlIsLabeled(app, on: "Home with a failed module")
 
         app.buttons["moduleDiagnostics.dev.fixture"].tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "failed: startup_failed"))
@@ -863,6 +867,191 @@ final class IOSSuperAppUITests: XCTestCase {
     private func waitForLabel(_ element: XCUIElement, _ label: String, timeout: TimeInterval = 10) -> Bool {
         let predicate = NSPredicate(format: "label == %@", label)
         return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
+    }
+
+    /// ISA-50: every shell screen is usable with VoiceOver. On each one, every button, text field and secure field that
+    /// can be touched has a label, and the PIN fields say how many digits are typed, never which.
+    @MainActor
+    func testEveryShellScreenLabelsItsControlsAndPINFieldsCountDigits() throws {
+        // Report every unlabeled control in one run, not just the first.
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-reset"]
+        app.launch()
+
+        // Sign-in, then PIN creation and confirmation.
+        XCTAssertTrue(app.buttons["Sign in or create account"].waitForExistence(timeout: 10))
+        assertEveryControlIsLabeled(app, on: "sign-in")
+        app.buttons["Sign in or create account"].tap()
+        let entry = app.secureTextFields["pinEntry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        entry.typeText("00428")
+        assertPINValue(entry, typed: "00428", count: 5)
+        assertEveryControlIsLabeled(app, on: "create PIN")
+        entry.typeText("6")
+        app.buttons["pinSubmit"].tap()
+        XCTAssertTrue(app.staticTexts["Confirm your app PIN"].waitForExistence(timeout: 5))
+        assertPINValue(entry, typed: "", count: 0)
+        assertEveryControlIsLabeled(app, on: "confirm PIN")
+        entry.tap()
+        entry.typeText("004286")
+        app.buttons["pinSubmit"].tap()
+
+        // Home: the tiles read as what they open, without their icon names.
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        assertEveryControlIsLabeled(app, on: "Home")
+        XCTAssertEqual(app.buttons["shellSettings"].label, "Settings")
+        XCTAssertEqual(app.buttons["shellNotifications"].label, "Notifications")
+        XCTAssertEqual(app.buttons["shellHome"].label, "Home")
+        XCTAssertEqual(app.buttons["shellRecents"].label, "Recents")
+        XCTAssertEqual(app.buttons["moduleOpen.dev.fixture"].label, "Open Fixture")
+        XCTAssertTrue(app.buttons["shellHome"].isSelected, "VoiceOver hears which tab shows")
+        XCTAssertFalse(app.buttons["shellRecents"].isSelected)
+
+        // Settings, a module's own settings, Permissions and Diagnostics.
+        app.buttons["shellSettings"].tap()
+        XCTAssertTrue(app.buttons["settingsAutoLock"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "Settings")
+        app.swipeUp()
+        assertEveryControlIsLabeled(app, on: "Settings, scrolled")
+        app.swipeDown()
+        app.buttons["moduleSettings.dev.fixture"].tap()
+        XCTAssertTrue(app.switches["fixtureCountByTen"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "Fixture settings")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["settingsPermissions"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["permissionStatus.notifications"], "Not asked yet"))
+        assertEveryControlIsLabeled(app, on: "Permissions")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["settingsDiagnostics"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "ready"))
+        XCTAssertTrue(app.buttons["diagnosticsExport"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "Diagnostics")
+        app.buttons["shellHome"].tap()
+
+        // The Notification Center, empty and with an entry.
+        app.buttons["shellNotifications"].tap()
+        XCTAssertTrue(app.staticTexts["No notifications yet"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "Notifications, empty")
+        app.buttons["shellHome"].tap()
+        openFixture(app)
+        app.buttons["fixtureNotify"].tap()
+        app.buttons["shellHome"].tap()
+        app.buttons["shellNotifications"].tap()
+        XCTAssertTrue(app.buttons["notificationMarkRead"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "Notifications")
+        XCTAssertEqual(app.buttons["notificationMarkRead"].label, "Mark Fixture count as read")
+
+        // Recents, with the fixture's session.
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(app.buttons["recentOpen.dev.fixture"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "Recents")
+        XCTAssertEqual(app.buttons["recentClose.dev.fixture"].label, "Close Fixture")
+        // This row has no label of its own; it reads its texts, so its icon must stay out of them.
+        let recentLabel = app.buttons["recentOpen.dev.fixture"].label
+        XCTAssertTrue(recentLabel.hasPrefix("Fixture"), recentLabel)
+        XCTAssertFalse(recentLabel.localizedCaseInsensitiveContains("test tube"), "The icon is decoration: \(recentLabel)")
+        XCTAssertTrue(app.buttons["shellRecents"].isSelected)
+        XCTAssertFalse(app.buttons["shellHome"].isSelected)
+        app.buttons["shellHome"].tap()
+
+        // The PIN gate, then its lockout.
+        lockAndReturn(app)
+        let unlock = app.secureTextFields["unlockPINEntry"]
+        unlock.tap()
+        unlock.typeText("924")
+        assertPINValue(unlock, typed: "924", count: 3)
+        assertEveryControlIsLabeled(app, on: "PIN gate")
+        unlock.typeText("999")
+        app.buttons["unlockSubmit"].tap()
+        for _ in 1...4 { enterUnlockPIN(app, "999999") }
+        XCTAssertTrue(app.staticTexts["Too many attempts. Try again in 30 seconds."].waitForExistence(timeout: 10))
+        assertEveryControlIsLabeled(app, on: "PIN lockout")
+
+        // Forgot PIN, every step.
+        app.buttons["forgotPIN"].tap()
+        XCTAssertTrue(app.buttons["pinRecoveryConfirmSend"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "Forgot PIN, confirm")
+        app.buttons["pinRecoveryConfirmSend"].tap()
+        let code = app.textFields["recoveryCodeEntry"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10))
+        assertEveryControlIsLabeled(app, on: "Forgot PIN, code")
+        code.tap()
+        code.typeText("123456")
+        app.buttons["recoveryCodeSubmit"].tap()
+        let newPIN = app.secureTextFields["recoveryPINEntry"]
+        XCTAssertTrue(newPIN.waitForExistence(timeout: 10))
+        newPIN.tap()
+        newPIN.typeText("5511")
+        assertPINValue(newPIN, typed: "5511", count: 4)
+        assertEveryControlIsLabeled(app, on: "Forgot PIN, new PIN")
+        newPIN.typeText("77")
+        app.buttons["recoveryPINSubmit"].tap()
+        XCTAssertTrue(app.staticTexts["Confirm your new app PIN"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "Forgot PIN, confirm PIN")
+        XCTAssertEqual(newPIN.label, "Confirm new six-digit PIN")
+        newPIN.tap()
+        newPIN.typeText("551177")
+        app.buttons["recoveryPINSubmit"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+
+        // The shell recovery screen, left through its restore.
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline", "-ui-test-shell-migration-fails"]
+        app.launch()
+        enterUnlockPIN(app, "551177")
+        XCTAssertTrue(waitForLabel(app.staticTexts["setupFailureCode"], "Code: shell_migration_failed"))
+        XCTAssertTrue(app.buttons["setupExport"].waitForExistence(timeout: 5))
+        assertEveryControlIsLabeled(app, on: "shell recovery")
+        app.buttons["setupRestore"].tap()
+        app.alerts["Restore last backup?"].buttons["Restore"].tap()
+        XCTAssertTrue(app.secureTextFields["unlockPINEntry"].waitForExistence(timeout: 10))
+
+        // The session-ended screen.
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-session-rejected"]
+        app.launch()
+        enterUnlockPIN(app, "551177")
+        XCTAssertTrue(app.staticTexts["sessionEndedNotice"].waitForExistence(timeout: 10))
+        assertEveryControlIsLabeled(app, on: "session ended")
+        app.buttons["Sign in"].tap()
+        enterUnlockPIN(app, "551177")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+
+        // The account picker with a remembered account.
+        signOut(app, keep: true)
+        let account = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "accountOpen.")).firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        assertEveryControlIsLabeled(app, on: "account picker")
+        let erase = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "accountErase.")).firstMatch
+        XCTAssertEqual(erase.label, "Remove fixture@example.com from this iPhone")
+    }
+
+    /// Fails for every button, text field or secure field the user can touch that has no accessibility label.
+    @MainActor
+    private func assertEveryControlIsLabeled(_ app: XCUIApplication, on screen: String, file: StaticString = #filePath, line: UInt = #line) {
+        var checked = 0
+        for type in [XCUIElement.ElementType.button, .textField, .secureTextField] {
+            for element in app.descendants(matching: type).allElementsBoundByIndex where element.exists && element.isHittable {
+                checked += 1
+                XCTAssertFalse(
+                    element.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "\(screen): a control with identifier '\(element.identifier)' has no accessibility label",
+                    file: file, line: line
+                )
+            }
+        }
+        XCTAssertGreaterThan(checked, 0, "\(screen): found no controls to check", file: file, line: line)
+    }
+
+    /// The PIN field says how many digits are typed and never the digits themselves.
+    @MainActor
+    private func assertPINValue(_ field: XCUIElement, typed: String, count: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let value = field.value as? String ?? ""
+        XCTAssertEqual(value, "\(count) of 6 digits entered", file: file, line: line)
+        if !typed.isEmpty { XCTAssertFalse(value.contains(typed), "The value repeats the digits: \(value)", file: file, line: line) }
+        XCTAssertFalse(field.label.isEmpty, "The PIN field has no label", file: file, line: line)
     }
 
     @MainActor

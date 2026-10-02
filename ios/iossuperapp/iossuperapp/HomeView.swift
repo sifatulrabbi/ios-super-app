@@ -77,7 +77,7 @@ private struct FixedItemTile: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 10) {
-                Image(systemName: systemImage).font(.largeTitle)
+                Image(systemName: systemImage).font(.largeTitle).accessibilityHidden(true)
                 Text(title).font(.headline)
             }
             .frame(maxWidth: .infinity, minHeight: 110)
@@ -85,6 +85,7 @@ private struct FixedItemTile: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
         // One VoiceOver stop: "Notifications, 2 unread".
         .accessibilityValue(count > 0 ? "\(count) unread" : "")
         .accessibilityIdentifier(identifier)
@@ -111,9 +112,11 @@ private struct ModuleTileView: View {
 
     var body: some View {
         let id = tile.descriptor.id.rawValue
+        let name = tile.descriptor.displayName
+        // VoiceOver reads the name, then the status, then what can be done, in that order; the icon is decoration.
         VStack(spacing: 10) {
-            Image(systemName: tile.descriptor.systemImage).font(.largeTitle)
-            Text(tile.descriptor.displayName).font(.headline)
+            Image(systemName: tile.descriptor.systemImage).font(.largeTitle).accessibilityHidden(true)
+            Text(name).font(.headline)
             Text(status)
                 .font(.footnote)
                 .foregroundStyle(isFailed ? .red : .secondary)
@@ -125,8 +128,11 @@ private struct ModuleTileView: View {
                         problem = nil
                         host.retry(tile.descriptor.id)
                     }
+                    // Named for the module: with more than one failed tile, a bare "Retry" doesn't say which.
+                    .accessibilityLabel("Retry \(name)")
                     .accessibilityIdentifier("moduleRetry.\(id)")
                     Button("Diagnostics", action: onDiagnostics)
+                        .accessibilityLabel("\(name) diagnostics")
                         .accessibilityIdentifier("moduleDiagnostics.\(id)")
                 }
                 .buttonStyle(.bordered)
@@ -142,7 +148,7 @@ private struct ModuleTileView: View {
         .overlay {
             if tile.health == .ready {
                 Button { Task { await host.open(tile.descriptor.id) } } label: { Color.clear.contentShape(Rectangle()) }
-                    .accessibilityLabel("Open \(tile.descriptor.displayName)")
+                    .accessibilityLabel("Open \(name)")
                     .accessibilityIdentifier("moduleOpen.\(id)")
             }
         }

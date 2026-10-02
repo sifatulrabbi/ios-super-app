@@ -115,12 +115,14 @@ struct ContentView: View {
                 ProgressView("Registering this iPhone…")
             case .pinCreation(_, let phase, let message):
                 Text(phase == .create ? "Create your app PIN" : "Confirm your app PIN").font(.title.bold())
+                    .accessibilityAddTraits(.isHeader)
                 Text("Use exactly six digits. This PIN protects the app interface, not local data encryption.")
                 SecureField("Six-digit PIN", text: $pinInput)
                     .keyboardType(.numberPad)
                     .textContentType(.newPassword)
                     .frame(maxWidth: 240)
                     .multilineTextAlignment(.center)
+                    .pinEntryAccessibility(label: phase == .create ? "New app PIN" : "Confirm app PIN", input: pinInput)
                     .accessibilityIdentifier("pinEntry")
                 if let message { Text(message).foregroundStyle(.red) }
                 Button(phase == .create ? "Continue" : "Create PIN") {
@@ -134,12 +136,14 @@ struct ContentView: View {
                 ProgressView("Creating your workspace…")
             case .locked(_, let feedback):
                 Text("Enter your app PIN").font(.title.bold())
+                    .accessibilityAddTraits(.isHeader)
                 SecureField("Six-digit PIN", text: $pinInput)
                     .keyboardType(.numberPad)
                     .textContentType(.password)
                     .frame(maxWidth: 240)
                     .multilineTextAlignment(.center)
                     .disabled(feedback?.isLockedOut == true)
+                    .pinEntryAccessibility(label: "App PIN", input: pinInput)
                     .accessibilityIdentifier("unlockPINEntry")
                 if let feedback {
                     Text(feedback.message)
@@ -184,12 +188,14 @@ struct ContentView: View {
                 }
             case .recoverableError:
                 Text("Could not finish setup").font(.title.bold())
+                    .accessibilityAddTraits(.isHeader)
                 Text("Check your connection and try again.")
                 Button("Retry") { Task { await coordinator.retryBootstrap() } }
                     .buttonStyle(.borderedProminent)
                 Button("Sign in again") { Task { await coordinator.signIn() } }
             case .signInRequired:
                 Text("Sign in again").font(.title.bold())
+                    .accessibilityAddTraits(.isHeader)
                 if let notice = coordinator.sessionEndedNotice {
                     Text(notice).accessibilityIdentifier("sessionEndedNotice")
                 } else {
@@ -199,6 +205,7 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
             case .serverRejected:
                 Text("Server could not verify this session").font(.title.bold())
+                    .accessibilityAddTraits(.isHeader)
                 Text("Sign-in worked, but this iPhone could not be registered. Please try again later.")
                 Button("Retry registration") { Task { await coordinator.retryBootstrap() } }
                     .buttonStyle(.borderedProminent)

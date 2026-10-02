@@ -172,12 +172,15 @@ private struct ShellBar: View {
     private func barButton(_ title: String, systemImage: String, selected: Bool, identifier: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
-                Image(systemName: systemImage).font(.title3)
+                Image(systemName: systemImage).font(.title3).accessibilityHidden(true)
                 Text(title).font(.caption2)
             }
             .frame(maxWidth: .infinity)
             .foregroundStyle(selected ? Color.accentColor : .secondary)
         }
+        .accessibilityLabel(title)
+        // The accent colour says which tab is showing; VoiceOver hears it as "Selected".
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(identifier)
     }
 }
@@ -385,7 +388,7 @@ struct NotificationsView: View {
                     }
                     HStack(spacing: 4) {
                         Text(moduleNames[entry.moduleID] ?? entry.moduleID.rawValue)
-                        Text("·")
+                        Text("·").accessibilityHidden(true)
                         Text(Date(timeIntervalSince1970: Double(entry.createdAtMilliseconds) / 1_000), format: .relative(presentation: .named))
                     }
                     .font(.caption)
@@ -401,6 +404,8 @@ struct NotificationsView: View {
             }
             .font(.caption)
             .buttonStyle(.borderless)
+            // Each row has one; the title says which entry it changes.
+            .accessibilityLabel(entry.isRead ? "Mark \(entry.title) as unread" : "Mark \(entry.title) as read")
             .accessibilityIdentifier(entry.isRead ? "notificationMarkUnread" : "notificationMarkRead")
         }
         .accessibilityElement(children: .contain)
@@ -437,7 +442,7 @@ struct RecentsView: View {
         return HStack {
             Button { onOpen(record.moduleID) } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: descriptor?.systemImage ?? "square").font(.title2)
+                    Image(systemName: descriptor?.systemImage ?? "square").font(.title2).accessibilityHidden(true)
                     VStack(alignment: .leading) {
                         Text(descriptor?.displayName ?? record.moduleID.rawValue).font(.headline)
                         if let title = record.activityTitle {
