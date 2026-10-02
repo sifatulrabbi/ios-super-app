@@ -1,0 +1,205 @@
+# Writing a module
+
+A module is first-party Swift code compiled into the app. The shell builds it after PIN unlock, gives it a narrow set of services, and owns everything else: accounts, navigation, settings storage, migrations, notifications, and diagnostics. This guide covers what a module must do and must not do. [docs/V1_SPEC.md](../../../docs/V1_SPEC.md) is the authority; this guide describes the code as it stands.
+
+The quickest start is to copy [TemplateModule](Sources/TemplateModule/TemplateModule.swift#L10) and its [tests](Tests/TemplateModuleTests/TemplateModuleTests.swift#L8). It is the smallest correct module: a descriptor, a settings definition, a storage migration placeholder, a store, and a screen. [FixtureModule](Sources/FixtureModule/FixtureModule.swift#L8) shows the rest of the services in use (capabilities, badges, notifications, permissions, full screen).
+
+## Adding a module
+
+1. Copy `Sources/TemplateModule` and `Tests/TemplateModuleTests`, then rename the folders, the types, and the tests.
+2. In [Package.swift](Package.swift#L14), add a library product, a target that depends only on `ModuleKit`, and a test target. A module may import only `ModuleKit`, so it can't import the app, shell tables, auth tokens, or another module ([Package.swift:4](Package.swift#L4)). This is a compile-time rule, not a sandbox: every module runs in the same app process ([V1_SPEC.md:146](../../../docs/V1_SPEC.md#L146)), so keeping to your own storage and services is your job.
+3. Link the new product into the `iossuperapp` app target in Xcode, the way `FixtureModule` is linked ([project.pbxproj:14](../../iossuperapp/iossuperapp.xcodeproj/project.pbxproj#L14)).
+4. Add one `ModuleEntry` to [`AppModules.entries`](../../iossuperapp/iossuperapp/AppModules.swift#L16). Put it outside the `#if FIXTURE_MODULE` block, which exists only in Debug.
+5. Update the expected module list in [AppModulesTests.swift:13](../../iossuperapp/iossuperappTests/AppModulesTests.swift#L13); the list is in display-name order, the order the registry sorts into. The app stops at launch on an invalid registry ([AppModules.swift:26](../../iossuperapp/iossuperapp/AppModules.swift#L26)), so that test is what catches a bad entry before it ships.
+
+```swift
+entries.append(ModuleEntry(
+    descriptor: NotesModule.descriptor,
+    storageMigration: NotesModule.storageMigration,
+    cleanupExternalData: nil // or NotesModule.cleanupExternalData, see below
+) { NotesModule(context: $0) })
+```
+
+Being in the registry means "available in this build". Whether an account has the module turned on is saved per account ([ModuleRegistry.swift:31](Sources/ModuleHost/ModuleRegistry.swift#L31)).
+
+## The descriptor
+
+[`ModuleDescriptor`](Sources/ModuleKit/Module.swift#L18) is everything the shell needs before it builds the module.
+
+- **`id`** is permanent. It names the module's storage folder and its rows in the shell database, so it never changes and is never reused ([Module.swift:4](Sources/ModuleKit/Module.swift#L4)). It must be at least two dot-separated segments of lowercase letters and digits, each starting with a letter; segments after the first may also contain `-`. Examples: `dev.fixture`, `dev.my-notes` ([Module.swift:11](Sources/ModuleKit/Module.swift#L11)). The registry refuses an invalid or duplicate ID ([ModuleRegistry.swift:46-47](Sources/ModuleHost/ModuleRegistry.swift#L46-L47)).
+- **`releaseVersion`** is the code version, shown in Diagnostics. A new release version alone never moves the module to a new data folder ([Module.swift:24](Sources/ModuleKit/Module.swift#L24)).
+- **`storageSchemaVersion`** is the version of the module's private file format. The storage root is `data-v<storageSchemaVersion>` ([Module.swift:26](Sources/ModuleKit/Module.swift#L26)). It starts at 1; the registry refuses anything lower ([ModuleRegistry.swift:48](Sources/ModuleHost/ModuleRegistry.swift#L48)). Bump it only when the files change shape, never for a code-only release.
+- **The settings version is not here.** It lives only on the settings definition ([Module.swift:28](Sources/ModuleKit/Module.swift#L28)).
+- **`enabledByDefault`** decides whether an account with no saved choice has the module on ([ShellModuleWorkspace.swift:50](../../iossuperapp/iossuperapp/ShellModuleWorkspace.swift#L50)).
+- Home lists modules by `displayName` ([ModuleRegistry.swift:50](Sources/ModuleHost/ModuleRegistry.swift#L50)); `systemImage` is the SF Symbol on the tile.
+
+## Start and stop
+
+A module conforms to [`ShellModule`](Sources/ModuleKit/Module.swift#L43): `start()`, `stop()`, and `makeRootView(session:)`.
+
+- **One instance per start attempt.** The host calls your `make` closure each time it starts the module, only after PIN unlock ([Module.swift:42](Sources/ModuleKit/Module.swift#L42), [ModuleHost.swift:839](Sources/ModuleHost/ModuleHost.swift#L839)). Retry builds a fresh instance ([ModuleHost.swift:528](Sources/ModuleHost/ModuleHost.swift#L528)). Keep `init` cheap and free of file access; do the work in `start()`.
+- **`start()` has 30 seconds.** The limit is `startupLimit`, 30 seconds by default ([ModuleHost.swift:118](Sources/ModuleHost/ModuleHost.swift#L118)), and the app uses the default ([ContentView.swift:25](../../iossuperapp/iossuperapp/ContentView.swift#L25)). At the limit the host cancels the start task and drops the module's capabilities at once, then waits, with no limit, for `start()` to return before calling `stop()` ([ModuleHost.swift:885](Sources/ModuleHost/ModuleHost.swift#L885)). So long work must check for cancellation: a start that ignores it keeps its module busy, and Retry waits behind it.
+- **`start()` runs off the main thread.** The host runs it in a detached task ([ModuleHost.swift:868](Sources/ModuleHost/ModuleHost.swift#L868)). Don't mark `start()` or `stop()` `@MainActor`. `stop()` is awaited from the main actor; since it is a nonisolated `async` method and this package doesn't turn on `NonisolatedNonsendingByDefault`, it also runs on the shared thread pool. Only these run on the main actor: `makeRootView`, `makeSettingsView`, `accepts(destination:)`, and the `ShellInteraction` calls. Keep them quick, and keep file and network work out of them.
+- **`makeRootView` is a view builder, not an event.** It is called only after `start()` succeeded ([Module.swift:50](Sources/ModuleKit/Module.swift#L50)), and SwiftUI may call it many times while your screen shows ([HomeView.swift:49](../../iossuperapp/iossuperapp/HomeView.swift#L49)). Keep it cheap and free of side effects, and hold screen state in `@State`, as the template's view does with its model.
+- **Use `start()` to prove the module can work.** Open your data and read your settings there, as the template does ([TemplateModule.swift:43](Sources/TemplateModule/TemplateModule.swift#L43)). A throw marks the module failed, with Retry, Diagnostics, and Clear Data on Home. Settings errors map to `settings_unavailable` or `settings_migration_failed`, a capability clash to `capability_conflict`, and anything else to `startup_failed`, with only your error's type name kept, never its contents ([ModuleHost.swift:927](Sources/ModuleHost/ModuleHost.swift#L927)).
+- **Make `stop()` safe in any state, and safe to repeat.** The host calls it once per instance, but that may be after a start that timed out or was cancelled partway ([ModuleHost.swift:885](Sources/ModuleHost/ModuleHost.swift#L885)) or threw ([ModuleHost.swift:903](Sources/ModuleHost/ModuleHost.swift#L903)), not only after a normal run ([ModuleHost.swift:912](Sources/ModuleHost/ModuleHost.swift#L912)). Cancel your own tasks there; `stop()` can't throw, so it must finish what it can. A second call should do nothing; the template tests check a repeated stop and a stop after a failed start ([TemplateModuleTests.swift:56](Tests/TemplateModuleTests/TemplateModuleTests.swift#L56), [TemplateModuleTests.swift:62](Tests/TemplateModuleTests/TemplateModuleTests.swift#L62)).
+- **Never two at once.** Each module has one lane that runs every start, stop, clear, and cleanup in order, so two instances of a module are never live together ([ModuleHost.swift:58](Sources/ModuleHost/ModuleHost.swift#L58)).
+- **`Sendable` everywhere.** `ShellModule` is `AnyObject, Sendable`, so a module is a `final class` with `let` properties, or guards mutable state with a `Mutex` or an actor. The `make` closure, the migration closures, the cleanup hook, and capability handlers are all `@Sendable` ([ModuleRegistry.swift:5](Sources/ModuleHost/ModuleRegistry.swift#L5), [Module.swift:74](Sources/ModuleKit/Module.swift#L74)). Avoid `static var` state: statics outlive the instance and are shared across accounts.
+
+## Private storage
+
+`context.storage.rootURL` is the module's own folder for the open account ([Module.swift:110](Sources/ModuleKit/Module.swift#L110)). On disk it is `modules/<id>/data-v<N>` inside the account's workspace ([ShellModuleWorkspace.swift:148](../../iossuperapp/iossuperapp/ShellModuleWorkspace.swift#L148), [ModuleDataMigrator.swift:57](../../iossuperapp/iossuperapp/ModuleDataMigrator.swift#L57)).
+
+- Keep every file under that root, and don't read or write anywhere else in the app's files. Pick any format: JSON, SQLite, or anything else ([V1_SPEC.md:137](../../../docs/V1_SPEC.md#L137)).
+- Don't touch the parent folder or any other `data-v<K>`; the shell owns them during migrations.
+- The shell creates the folders with `.complete` Data Protection ([ShellModuleWorkspace.swift:153](../../iossuperapp/iossuperapp/ShellModuleWorkspace.swift#L153), [ModuleDataMigrator.swift:85](../../iossuperapp/iossuperapp/ModuleDataMigrator.swift#L85)), and the app's data root is excluded from backup ([LocalAccountSetup.swift:475](../../iossuperapp/iossuperapp/LocalAccountSetup.swift#L475)). Write files atomically with `.completeFileProtection`, as the template does ([TemplateModule.swift:98](Sources/TemplateModule/TemplateModule.swift#L98)). Do file work off the main actor; the template's screen goes through a `@concurrent` helper ([TemplateModule.swift:104](Sources/TemplateModule/TemplateModule.swift#L104)).
+- Treat a read that fails as "can't read now", not "broken": throw and leave the file alone, so a later fix can recover it. Never repair by overwriting.
+- Keep detailed session state under the root, keyed by `session.id` ([Module.swift:50](Sources/ModuleKit/Module.swift#L50)). The shell stores the session record (its ID and Recents title), not your state.
+
+### Data migrations
+
+When you bump `storageSchemaVersion`, give the entry a [`ModuleStorageMigration`](Sources/ModuleKit/Module.swift#L72). The shell runs it right before the start, in this order ([ModuleDataMigrator.swift:138](../../iossuperapp/iossuperapp/ModuleDataMigrator.swift#L138)):
+
+1. **Copy** `data-v<K>` into a temporary folder. Your original is never changed.
+2. **Transform**: call `migrate(version, directory)` once per step, oldest first, from `K` up to `N - 1`. Each step turns version `version` into `version + 1` by editing the files in `directory` in place.
+3. **Validate**: call `validate(directory)`. It should really open your store, the way the template opens its data ([TemplateModule.swift:30](Sources/TemplateModule/TemplateModule.swift#L30)).
+4. **Switch**: rename the copy to `data-v<N>`. The old folder stays for a while as a fallback. It is removed only when two things have happened: the app went to the background normally while the module ran on the new data ([ModuleDataMigrator.swift:113](../../iossuperapp/iossuperapp/ModuleDataMigrator.swift#L113)), and then, in a later app launch, the module started on it again ([ModuleDataMigrator.swift:121](../../iossuperapp/iossuperapp/ModuleDataMigrator.swift#L121)).
+
+Each step must write the next version's format, built from frozen copies of the old and new formats, never from your current types: once version `N + 1` exists, today's types no longer describe what the step from `N - 1` must produce.
+
+A step or validation that throws fails the start with `storage_migration_failed` and leaves the old data as it was ([ModuleDataMigrator.swift:160](../../iossuperapp/iossuperapp/ModuleDataMigrator.swift#L160)). Data newer than this build, data with no migration, or data older than `oldestSupportedVersion` fails with `storage_unsupported`, and nothing is deleted ([ModuleDataMigrator.swift:94](../../iossuperapp/iossuperapp/ModuleDataMigrator.swift#L94)). Migrations have no time limit, but stopping the module cancels them between steps ([ModuleHost.swift:822](Sources/ModuleHost/ModuleHost.swift#L822), [ModuleDataMigrator.swift:151](../../iossuperapp/iossuperapp/ModuleDataMigrator.swift#L151)); check `Task.checkCancellation()` inside a long step too. A disabled module is never migrated, because preparing storage is part of starting ([ModuleHost.swift:815](Sources/ModuleHost/ModuleHost.swift#L815)).
+
+```swift
+public static let storageMigration = ModuleStorageMigration(
+    oldestSupportedVersion: 1,
+    migrate: { version, directory in
+        switch version {
+        case 1: try NotesV1ToV2.run(in: directory)
+        default: throw NotesError.noMigrationStep(from: version)
+        }
+    },
+    validate: { directory in _ = try NotesStore(directory: directory).load() }
+)
+```
+
+## Settings
+
+Settings are shell-owned, per account, and typed. Declare a [`ModuleSettingsDefinition`](Sources/ModuleKit/ModuleSettings.swift#L17) with a `Codable` value, a default, and `schemaVersion`, then read and write through `context.settings` ([ModuleSettings.swift:86](Sources/ModuleKit/ModuleSettings.swift#L86)):
+
+- `value(_:)` returns the default until something was saved.
+- `set(_:for:)` saves and notifies every `changes(_:)` stream ([ModuleSettings.swift:108](Sources/ModuleKit/ModuleSettings.swift#L108)).
+- `set` refuses to replace saved settings it can't read or migrate, so nothing a later fix could recover is lost.
+
+To show settings in the shell's Settings screen, adopt [`ShellModuleSettingsUI`](Sources/ModuleKit/Module.swift#L95).
+
+**The settings version lives only on the definition.** It starts at 1 ([ModuleSettings.swift:140](Sources/ModuleKit/ModuleSettings.swift#L140)) and is never repeated in the descriptor.
+
+### Settings migrations
+
+To change the encoded shape, bump `schemaVersion` by one and implement `migrate(from:payload:)` for the step from the previous version ([ModuleSettings.swift:7](Sources/ModuleKit/ModuleSettings.swift#L7)). The default implementation throws, so a bump without a migration fails clearly ([ModuleSettings.swift:34](Sources/ModuleKit/ModuleSettings.swift#L34)). The rules ([ModuleSettings.swift:22](Sources/ModuleKit/ModuleSettings.swift#L22)):
+
+- **Pure and deterministic.** It gets only the saved bytes, and the same bytes in must give the same bytes out.
+- **It can run more than once** for the same saved row: two reads can race, or a read's save can lose to a concurrent `set`. Every result but one is thrown away.
+- `set` over older settings runs it too, in memory only, to prove the old data could be carried forward.
+- **Each step writes the next version's shape, not the current `Value`.** Decode a frozen copy of the old shape and encode a frozen copy of the next one inside the step. Encoding `Value` works only until the version after next exists, then the old step silently produces the wrong shape.
+- The final result is decoded as `Value` and saved re-encoded, so keys `Value` doesn't declare are dropped.
+- If a step throws or the result doesn't decode, the saved settings stay exactly as they were and the start fails with `settings_migration_failed`. Settings saved by a newer build are refused and left alone ([ModuleSettings.swift:11](Sources/ModuleKit/ModuleSettings.swift#L11)).
+
+Migration happens the first time the settings are read after an update. Read them in `start()` so a failure shows on Home instead of later in your screen.
+
+```swift
+public static let schemaVersion = 2
+
+public static func migrate(from version: Int, payload: Data) throws -> Data {
+    switch version {
+    case 1:
+        // Frozen copies of the v1 and v2 shapes. Never change them, and never use `Value` here.
+        struct V1: Decodable { var greeting: String }
+        struct V2: Encodable { var greeting: String; var showVisits: Bool }
+        let old = try JSONDecoder().decode(V1.self, from: payload)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(V2(greeting: old.greeting, showVisits: true))
+    default:
+        throw ModuleSettingsError.migrationFailed(from: version, to: version + 1)
+    }
+}
+```
+
+## Capabilities and the shell
+
+**Capabilities** let modules call each other without importing each other.
+
+- A contract is a [`ModuleAction`](Sources/ModuleKit/ModuleServices.swift#L14) with `Codable` input and output and a permanent `CapabilityID`. Put a contract another module needs in a small `<Name>Contracts` target, never in the implementing module ([ModuleServices.swift:13](Sources/ModuleKit/ModuleServices.swift#L13)).
+- Register in `start()`. A registration lasts for the current run only: the host removes it before `stop()`, after a failed start, and right away on a timeout ([CapabilityRouter.swift:29](Sources/ModuleHost/CapabilityRouter.swift#L29), [ModuleHost.swift:888](Sources/ModuleHost/ModuleHost.swift#L888)).
+- Registering an ID another running module already provides throws `conflict` and fails the start. Calling an ID nobody provides throws `unavailable` ([ModuleServices.swift:20](Sources/ModuleKit/ModuleServices.swift#L20)). Callers must handle `unavailable`: the provider may be disabled, failed, or restarting.
+- The handler runs outside the router, on the caller's task. The caller looks the handler up, then calls it ([CapabilityRouter.swift:57-58](Sources/ModuleHost/CapabilityRouter.swift#L57-L58)), so a handler may still be running, or may even start, just after your run closes. It must not rely on anything `stop()` tears down; fail cleanly instead.
+
+**Shell interaction** ([ModuleServices.swift:39](Sources/ModuleKit/ModuleServices.swift#L39)) is main-actor only, and calls from a run that has ended are ignored ([ModuleHost.swift:848](Sources/ModuleHost/ModuleHost.swift#L848)):
+
+- `setBadge` shows a count on the Home tile; nil or zero clears it ([ModuleHost.swift:849](Sources/ModuleHost/ModuleHost.swift#L849)).
+- `returnHome` closes your screen.
+- `setActivityTitle` sets your Recents title.
+- `requestFullScreen` hides the shell bar, but only while your screen is the open one ([ModuleHost.swift:314](Sources/ModuleHost/ModuleHost.swift#L314)). It ends whenever your screen closes, and the user can always bring the bar back ([ModuleHost.swift:280](Sources/ModuleHost/ModuleHost.swift#L280)).
+
+## Notifications and permissions
+
+`context.notifications.post` records an entry in the account's Notification Center ([ModuleServices.swift:116](Sources/ModuleKit/ModuleServices.swift#L116)).
+
+- **Limits** ([ModuleServices.swift:100](Sources/ModuleKit/ModuleServices.swift#L100)): the title must be 1–120 characters and not only whitespace, the body at most 1,000 characters, and a destination, if given, 1–256 characters. A post outside these throws `NotificationError.invalid`.
+- **The in-app entry is always made first.** It also becomes an iOS notification only when you set `alsoDeliverToSystem` and permission was already granted. A failed iOS delivery never fails the post ([ShellNotifications.swift:136](Sources/ModuleHost/ShellNotifications.swift#L136)). V1 never deletes entries; Clear Data keeps them too ([ShellNotifications.swift:28](Sources/ModuleHost/ShellNotifications.swift#L28), [ShellModuleWorkspace.swift:106](../../iossuperapp/iossuperapp/ShellModuleWorkspace.swift#L106)).
+- **Destinations** are your own opaque strings, and they work only if your module adopts [`ShellModuleRouting`](Sources/ModuleKit/Module.swift#L68). Without it, a tap always opens your root ([Module.swift:67](Sources/ModuleKit/Module.swift#L67)). With it, the shell asks `accepts(destination:)` before opening one. A destination you no longer accept (an item since deleted) opens your root instead ([ModuleHost.swift:237](Sources/ModuleHost/ModuleHost.swift#L237)). The accepted destination reaches your screen as `session.destination`. Keep private content out of titles and bodies you send to iOS, because they can show on the lock screen.
+- **Permission etiquette.** Posting never prompts. Ask with `context.permissions.request(.notifications)` only from the action that needs it, after a user tap, never in `start()` or on first launch ([ModuleServices.swift:137](Sources/ModuleKit/ModuleServices.swift#L137), [V1_SPEC.md:152](../../../docs/V1_SPEC.md#L152)). The shell refuses requests from a stopped module but can't tell a tap from a call in `start()`, so this is your job. FixtureModule's "Allow alerts" button is the pattern ([FixtureModule.swift:178](Sources/FixtureModule/FixtureModule.swift#L178)).
+- A stopped module's post throws `runClosed`.
+
+## External data and `cleanupExternalData`
+
+Anything you keep outside your storage root for an account, such as Keychain items, needs a `cleanupExternalData` hook on the entry ([ModuleRegistry.swift:9](Sources/ModuleHost/ModuleRegistry.swift#L9)). It runs in two places:
+
+- **Clear Data**: after the module has stopped and its folder, settings, and sessions are gone, best effort; an error is ignored ([ModuleHost.swift:463](Sources/ModuleHost/ModuleHost.swift#L463)).
+- **Account erase** (erase-data logout and the picker's X): for every registered module, enabled or not, before the account's folder goes ([RootCoordinator.swift:308](../../iossuperapp/iossuperapp/RootCoordinator.swift#L308), [RootCoordinator.swift:411](../../iossuperapp/iossuperapp/RootCoordinator.swift#L411)). All cleanups together get at most the startup limit; a late one is cancelled. A failure is logged app-wide with only the module ID and a code ([ModuleHost.swift:491](Sources/ModuleHost/ModuleHost.swift#L491), [AppModules.swift:56](../../iossuperapp/iossuperapp/AppModules.swift#L56)).
+
+Rules:
+
+- **Idempotent.** If the app dies partway through an erase, erasing again runs every cleanup again. It must succeed when there is nothing left to remove.
+- **Find items from the account alone.** It gets only an `AccountContext`, no module instance and no storage, so name external items by `workosUserID` or `workspaceID`.
+- **Account-scoped.** Remove only that account's items, never another account's.
+- Don't use `UserDefaults` or other app-wide stores for account data; they aren't per account.
+- Give Keychain items an accessible-when-unlocked, this-device-only class (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), to match the `.complete` file protection ([V1_SPEC.md:146](../../../docs/V1_SPEC.md#L146)).
+
+## Logging
+
+`context.logger` writes to the system log under `<app>.module.<id>` ([ModuleLogger.swift:3](Sources/ModuleKit/ModuleLogger.swift#L3)). Every message is private: it is redacted in the system log unless a debugger is attached, so it doesn't show up in a shared sysdiagnose. These lines are not part of the app's exported diagnostics. Even so, never log tokens, PINs, codes, or private content, and keep your error types free of data. Diagnostics shows a failed start's code and your error's type name only ([ModuleHost.swift:927](Sources/ModuleHost/ModuleHost.swift#L927)).
+
+## Lock behavior
+
+- **App lock: modules keep running.** The auto-lock only hides the workspace behind the PIN gate; it never stops modules ([RootCoordinator.swift:8](../../iossuperapp/iossuperapp/RootCoordinator.swift#L8), [RootCoordinator.swift:140](../../iossuperapp/iossuperapp/RootCoordinator.swift#L140), [V1_SPEC.md:126](../../../docs/V1_SPEC.md#L126)). Your instance, its capabilities, and its open tasks survive a lock and are there after unlock. The shell stops all modules only when it leaves the workspace: sign-out, a failed unlock, Try again, or another sign-in ([RootCoordinator.swift:8](../../iossuperapp/iossuperapp/RootCoordinator.swift#L8), [RootCoordinator.swift:194](../../iossuperapp/iossuperapp/RootCoordinator.swift#L194)). Turning a module off or clearing its data stops just that module.
+- **Device lock: no module work in V1.** The app's data root and the module folders use `.complete` Data Protection ([LocalAccountSetup.swift:478](../../iossuperapp/iossuperapp/LocalAccountSetup.swift#L478), [ShellModuleWorkspace.swift:153](../../iossuperapp/iossuperapp/ShellModuleWorkspace.swift#L153)), so their files can't be read or written shortly after the iPhone locks. V1 also has no background execution ([V1_SPEC.md:183](../../../docs/V1_SPEC.md#L183)). Don't plan work that runs while the device is locked, and expect file errors if code runs then; per the storage rules above, never treat them as broken data.
+
+## What not to do
+
+- Don't import `ModuleHost`, the app, or another module. Share contracts through a `<Name>Contracts` target.
+- Don't change or reuse a module ID, and don't bump `storageSchemaVersion` for a code-only release.
+- Don't do slow work in `init` or on the main actor, and don't ignore cancellation in `start()`.
+- Don't leave tasks running after `stop()`. Shell calls from an ended run are ignored, but your own tasks keep going until you cancel them.
+- Don't keep state in statics or singletons; they are shared across instances and accounts.
+- Don't read or write outside your storage root, and don't keep account data in `UserDefaults`. If you must store something outside the root, add `cleanupExternalData`.
+- Don't overwrite data you failed to read.
+- Don't prompt for permissions in `start()` or before the user asks for the feature.
+- Don't put secrets or private content in logs, error messages, notification text, destinations, or activity titles.
+- Don't put a settings version on the descriptor, or write a settings migration that depends on anything but its input bytes.
+
+## Testing a module
+
+Test the module on its own, with in-memory services built from the public API, as [Tests/TemplateModuleTests/TestSupport.swift](Tests/TemplateModuleTests/TestSupport.swift#L1) does. At minimum prove that:
+
+- the descriptor passes the registry;
+- a real `ModuleHost` starts it to ready ([TemplateModuleTests.swift:18](Tests/TemplateModuleTests/TemplateModuleTests.swift#L18));
+- unreadable data fails the start without being rewritten;
+- settings from a newer build fail the start and stay untouched;
+- `stop()` is safe without a start, after a failed start, and when repeated;
+- validation rejects bad data;
+- for each storage migration step, data saved in the old format (a `data-v<K>` fixture) goes through `migrate` and then passes `validate`;
+- for each settings migration step, the old saved bytes migrate to the next version's shape.
+
+Give every async test `.timeLimit(.minutes(1))`. Run `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test` in this folder.
