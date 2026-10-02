@@ -670,6 +670,7 @@ final class IOSSuperAppUITests: XCTestCase {
         signOut(app, keep: true)
         let account = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "accountOpen.")).firstMatch
         XCTAssertTrue(account.waitForExistence(timeout: 10), "The account is remembered")
+        XCTAssertTrue(account.label.contains("fixture@example.com"), "The picker names the account by its email: \(account.label)")
         account.tap()
 
         enterUnlockPIN(app, "004286")
@@ -690,7 +691,7 @@ final class IOSSuperAppUITests: XCTestCase {
         erase.tap()
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        XCTAssertTrue(alert.label.hasPrefix("Erase Account ending"), alert.label)
+        XCTAssertTrue(alert.label.hasPrefix("Erase fixture@example.com"), alert.label)
         alert.buttons["Erase"].tap()
 
         let signIn = app.buttons["Sign in or create account"]

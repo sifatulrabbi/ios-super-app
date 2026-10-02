@@ -6,9 +6,12 @@ struct AuthTokens: Codable, Equatable {
     let refreshToken: String
 }
 
-struct BootstrapIdentity: Equatable {
+nonisolated struct BootstrapIdentity: Equatable, Sendable {
     let accountID: String
     let deviceID: String
+    /// The WorkOS user's email as the server read it for the verified user; nil when the server had none. A display
+    /// label only: never an identifier, never logged.
+    var email: String? = nil
 }
 
 @MainActor protocol AuthProvider {
@@ -44,12 +47,16 @@ struct BootstrapIdentity: Equatable {
     /// The shell left the account's workspace (its modules already stopped): its iOS alerts go, and when its data was
     /// erased, its diagnostic log entries too.
     func accountSignedOut(workspaceID: String, erased: Bool) async
+    /// The account is about to be erased (its session gone, its modules stopped, its folder still there): every module
+    /// removes what it keeps outside that folder. Best effort; it never fails the erase, and logs what didn't finish.
+    func cleanUpExternalData(accountID: String, workspaceID: String) async
 }
 
 @MainActor struct NoModuleStartHook: ModuleStartHook {
     func startModules(accountID: String, workspaceID: String) async {}
     func stopModules() async {}
     func accountSignedOut(workspaceID: String, erased: Bool) async {}
+    func cleanUpExternalData(accountID: String, workspaceID: String) async {}
 }
 
 @MainActor @Observable final class RootCoordinator {
@@ -108,6 +115,8 @@ struct BootstrapIdentity: Equatable {
     private var refreshTask: Task<AuthTokens, Error>?
     private var operationGeneration = 0
     private var activeAccountID: String?
+    /// The open account's email, for Settings' label only. Set and cleared with `activeAccountID`.
+    private var activeAccountEmail: String?
     private var firstPIN: String?
     /// The open account's auto-lock choice, read when its workspace opens.
     private(set) var autoLock = AutoLock.defaultValue
@@ -127,6 +136,8 @@ struct BootstrapIdentity: Equatable {
     }
 
     func signIn() async {
+        // Not mid-erase: WorkOS may sign in as the account being erased, and that isn't known until afterwards.
+        guard erasingAccountID == nil else { return }
         // A plain sign-in expects no particular account, so no earlier notice carries over.
         accountMismatchNotice = nil
         await performSignIn(expecting: nil)
@@ -284,8 +295,8 @@ struct BootstrapIdentity: Equatable {
     /// The accounts set up on this iPhone, for the signed-out screen's picker.
     private(set) var rememberedAccounts: [RememberedAccountSummary] = []
 
-    /// How Settings names the signed-in account: the same non-identifying label as the picker.
-    var signedInLabel: String { activeAccountID.map { "Account ending \($0.suffix(4))" } ?? "this account" }
+    /// How Settings names the signed-in account: the same label as the picker.
+    var signedInLabel: String { activeAccountID.map { AccountDisplay.label(accountID: $0, email: activeAccountEmail) } ?? "this account" }
 
     func loadRememberedAccounts() async {
         rememberedAccounts = (try? await setup.rememberedAccounts()) ?? []
@@ -323,9 +334,14 @@ struct BootstrapIdentity: Equatable {
             return
         }
         activeAccountID = nil
+        activeAccountEmail = nil
         expectedAccount = nil
         accountMismatchNotice = nil
         if eraseData {
+            // Modules' external data goes before the folder (ISA-33): a crash before the folder's rename leaves the account
+            // in the picker, and erasing it again runs the cleanups again. After the rename, the next launch finishes the
+            // erase without knowing the modules, so anything left outside the folder would stay forever.
+            await modules.cleanUpExternalData(accountID: accountID, workspaceID: workspaceID)
             do {
                 try await setup.eraseAccount(accountID: accountID, workspaceID: workspaceID)
             } catch {
@@ -344,16 +360,25 @@ struct BootstrapIdentity: Equatable {
         state = .signedOut
     }
 
+    /// The account the picker's X is erasing, while it runs. The modules' cleanups can take a while with the screen still
+    /// signed out, so meanwhile a second erase and every sign-in are ignored, and the picker disables those buttons.
+    /// The erase waits at most the host's startup limit for the cleanups, so this is short.
+    private(set) var erasingAccountID: String?
+
     /// The picker's X: removes one remembered account's local data, after the user confirmed it by name. Only while
     /// signed out, so no workspace is open.
     func eraseRememberedAccount(_ account: RememberedAccountSummary) async throws {
-        guard case .signedOut = state else { return }
+        guard case .signedOut = state, erasingAccountID == nil else { return }
+        erasingAccountID = account.accountID
+        defer { erasingAccountID = nil }
         // Signed out means the funnel already left any running workspace; its stop must finish before files go.
         await leaving?.value
         guard case .signedOut = state else { return }
         // A session left bound to this account (sign-in finished, setup didn't) goes first, as in signOut, and one that
         // can't be cleared stops the erase.
         if (try? await sessions.loadAccountID()) == account.accountID { try await sessions.clear() }
+        // Before the folder goes, as in signOut.
+        await modules.cleanUpExternalData(accountID: account.accountID, workspaceID: account.workspaceID)
         try await setup.eraseAccount(accountID: account.accountID, workspaceID: account.workspaceID)
         await modules.accountSignedOut(workspaceID: account.workspaceID, erased: true)
         await loadRememberedAccounts()
@@ -366,6 +391,8 @@ struct BootstrapIdentity: Equatable {
 
     /// Signs in from a picker row. WorkOS decides who signs in; this only notices when it isn't the account tapped.
     func signIn(expecting account: RememberedAccountSummary) async {
+        // Any row, as in signIn(): WorkOS decides who signs in, so it could be the account being erased.
+        guard erasingAccountID == nil else { return }
         accountMismatchNotice = nil
         await performSignIn(expecting: account.accountID)
     }
@@ -380,6 +407,7 @@ struct BootstrapIdentity: Equatable {
                let remembered = try await setup.rememberedAccount(accountID: accountID) {
                 guard operation == operationGeneration else { return }
                 activeAccountID = remembered.accountID
+                activeAccountEmail = remembered.email
                 await showGate(accountID: remembered.accountID, workspaceID: remembered.workspaceID, operation: operation)
                 return
             }
@@ -589,10 +617,17 @@ struct BootstrapIdentity: Equatable {
         guard operation == operationGeneration else { return }
         try await sessions.saveAccountID(identity.accountID)
         activeAccountID = identity.accountID
-        await prepareLocalAccount(identity.accountID, operation: operation)
+        activeAccountEmail = identity.email
+        await prepareLocalAccount(identity.accountID, email: identity.email, operation: operation)
+        // No email this time (the server's lookup failed): Settings uses the one saved earlier, as the picker does.
+        if identity.email == nil, operation == operationGeneration, activeAccountID == identity.accountID {
+            let saved = await setup.savedEmail(accountID: identity.accountID)
+            if operation == operationGeneration, activeAccountID == identity.accountID { activeAccountEmail = saved }
+        }
     }
 
-    private func prepareLocalAccount(_ accountID: String, operation: Int) async {
+    /// `email` is what this bootstrap's server answer carried; nil (no bootstrap, or none sent) keeps the saved one.
+    private func prepareLocalAccount(_ accountID: String, email: String? = nil, operation: Int) async {
         if let expected = expectedAccount {
             expectedAccount = nil
             if expected.operation == operation, expected.accountID != accountID {
@@ -600,7 +635,7 @@ struct BootstrapIdentity: Equatable {
             }
         }
         do {
-            let result = try await setup.prepare(accountID: accountID)
+            let result = try await setup.prepare(accountID: accountID, email: email)
             guard operation == operationGeneration else { return }
             switch result {
             case .needsPIN(let workspaceID):
