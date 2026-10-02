@@ -13,6 +13,7 @@ import (
 
 	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
 	"github.com/sifatulrabbi/ios-super-app/internal/httpapi"
+	"github.com/sifatulrabbi/ios-super-app/internal/logout"
 	"github.com/sifatulrabbi/ios-super-app/internal/recovery"
 	"github.com/sifatulrabbi/ios-super-app/internal/store/sqlite"
 	"github.com/sifatulrabbi/ios-super-app/internal/workos"
@@ -63,12 +64,22 @@ func main() {
 		logger.Error("invalid WorkOS user lookup configuration")
 		os.Exit(1)
 	}
+	sessionRevoker, err := workos.NewSessionRevoker(apiKey)
+	if err != nil {
+		logger.Error("invalid WorkOS session revoke configuration")
+		os.Exit(1)
+	}
+	logoutService, err := logout.New(verifier, db, sessionRevoker, time.Now)
+	if err != nil {
+		logger.Error("invalid logout configuration")
+		os.Exit(1)
+	}
+	options := []httpapi.Option{httpapi.WithLogout(logoutService)}
 	recoveryConfig, err := loadRecoveryConfig(os.Getenv)
 	if err != nil {
 		logger.Error("invalid Forgot PIN configuration", "error", err.Error())
 		os.Exit(1)
 	}
-	var options []httpapi.Option
 	if recoveryConfig.sender == "" {
 		logger.Warn("Forgot PIN recovery is off: RECOVERY_EMAIL_SENDER is not set")
 	} else {
