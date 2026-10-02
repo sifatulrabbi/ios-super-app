@@ -31,6 +31,38 @@ func TestUserEmailsReadsTheVerifiedUsersEmailWithTheServerKey(t *testing.T) {
 	}
 }
 
+// Recovery sends a code to the email, so it needs WorkOS to vouch for it; the bootstrap display label does not.
+func TestVerifiedUserEmailsRequiresEmailVerified(t *testing.T) {
+	for name, c := range map[string]struct {
+		body            string
+		displayAccepted bool
+		recoveryOK      bool
+	}{
+		"verified":      {`{"id":"user_one","email":"one@example.com","email_verified":true}`, true, true},
+		"unverified":    {`{"id":"user_one","email":"one@example.com","email_verified":false}`, true, false},
+		"flag missing":  {`{"id":"user_one","email":"one@example.com"}`, true, false},
+		"flag not bool": {`{"id":"user_one","email":"one@example.com","email_verified":"true"}`, true, false},
+		"verified, bad": {`{"id":"user_one","email":"no-at-sign","email_verified":true}`, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(c.body))
+			}))
+			defer upstream.Close()
+			users, _ := NewUserEmails("secret_test")
+			users.baseURL = upstream.URL
+			display, displayErr := users.Email(context.Background(), "user_one")
+			if (displayErr == nil) != c.displayAccepted {
+				t.Fatalf("display lookup: %q %v", display, displayErr)
+			}
+			email, err := (VerifiedUserEmails{Users: users}).Email(context.Background(), "user_one")
+			if c.recoveryOK != (err == nil) || (err == nil && email != "one@example.com") || (err != nil && email != "") {
+				t.Fatalf("verified lookup: %q %v", email, err)
+			}
+		})
+	}
+}
+
 func TestUserEmailsRejectsAMismatchedOrMalformedUpstreamAnswer(t *testing.T) {
 	for name, body := range map[string]string{
 		"other user":    `{"id":"user_two","email":"two@example.com"}`,
