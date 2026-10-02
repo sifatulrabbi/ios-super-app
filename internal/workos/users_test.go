@@ -31,18 +31,17 @@ func TestUserEmailsReadsTheVerifiedUsersEmailWithTheServerKey(t *testing.T) {
 	}
 }
 
-// Recovery sends a code to the email, so it needs WorkOS to vouch for it; the bootstrap display label does not.
-func TestVerifiedUserEmailsRequiresEmailVerified(t *testing.T) {
+// The bootstrap display label does not need WorkOS to vouch for the address: it grants nothing.
+func TestUserEmailsIgnoresTheVerifiedFlag(t *testing.T) {
 	for name, c := range map[string]struct {
 		body            string
 		displayAccepted bool
-		recoveryOK      bool
 	}{
-		"verified":      {`{"id":"user_one","email":"one@example.com","email_verified":true}`, true, true},
-		"unverified":    {`{"id":"user_one","email":"one@example.com","email_verified":false}`, true, false},
-		"flag missing":  {`{"id":"user_one","email":"one@example.com"}`, true, false},
-		"flag not bool": {`{"id":"user_one","email":"one@example.com","email_verified":"true"}`, true, false},
-		"verified, bad": {`{"id":"user_one","email":"no-at-sign","email_verified":true}`, false, false},
+		"verified":      {`{"id":"user_one","email":"one@example.com","email_verified":true}`, true},
+		"unverified":    {`{"id":"user_one","email":"one@example.com","email_verified":false}`, true},
+		"flag missing":  {`{"id":"user_one","email":"one@example.com"}`, true},
+		"flag not bool": {`{"id":"user_one","email":"one@example.com","email_verified":"true"}`, true},
+		"verified, bad": {`{"id":"user_one","email":"no-at-sign","email_verified":true}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -52,12 +51,8 @@ func TestVerifiedUserEmailsRequiresEmailVerified(t *testing.T) {
 			users, _ := NewUserEmails("secret_test")
 			users.baseURL = upstream.URL
 			display, displayErr := users.Email(context.Background(), "user_one")
-			if (displayErr == nil) != c.displayAccepted {
+			if (displayErr == nil) != c.displayAccepted || (displayErr == nil && display != "one@example.com") {
 				t.Fatalf("display lookup: %q %v", display, displayErr)
-			}
-			email, err := (VerifiedUserEmails{Users: users}).Email(context.Background(), "user_one")
-			if c.recoveryOK != (err == nil) || (err == nil && email != "one@example.com") || (err != nil && email != "") {
-				t.Fatalf("verified lookup: %q %v", email, err)
 			}
 		})
 	}

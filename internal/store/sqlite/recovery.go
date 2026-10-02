@@ -9,7 +9,46 @@ import (
 	"github.com/sifatulrabbi/ios-super-app/internal/recovery"
 )
 
-var _ recovery.Store = (*DB)(nil)
+var (
+	_ recovery.Store         = (*DB)(nil)
+	_ recovery.OperatorStore = (*DB)(nil)
+)
+
+// ActiveChallenges breaks a same-millisecond tie by rowid, the insertion order: ULIDs from one millisecond are
+// not reliably ordered.
+func (d *DB) ActiveChallenges(ctx context.Context, now time.Time) ([]recovery.Pending, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT challenge_id, workos_user_id, installation_id, attempts, created_at_ms, expires_at_ms
+		FROM recovery_challenges WHERE consumed_at_ms IS NULL AND voided_at_ms IS NULL AND expires_at_ms > ?
+		ORDER BY created_at_ms DESC, rowid DESC`, now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pending []recovery.Pending
+	for rows.Next() {
+		var p recovery.Pending
+		var createdAt, expiresAt int64
+		if err := rows.Scan(&p.ChallengeID, &p.AccountID, &p.InstallationID, &p.Attempts, &createdAt, &expiresAt); err != nil {
+			return nil, err
+		}
+		p.CreatedAt, p.ExpiresAt = time.UnixMilli(createdAt).UTC(), time.UnixMilli(expiresAt).UTC()
+		pending = append(pending, p)
+	}
+	return pending, rows.Err()
+}
+
+// ReissueCode checks the challenge is still active in the same UPDATE that replaces its verifier, so a challenge
+// consumed, voided, or expired after it was listed is left alone.
+func (d *DB) ReissueCode(ctx context.Context, challengeID string, verifier []byte, now time.Time) (bool, error) {
+	result, err := d.sql.ExecContext(ctx, `UPDATE recovery_challenges SET code_verifier = ?, attempts = 0
+		WHERE challenge_id = ? AND consumed_at_ms IS NULL AND voided_at_ms IS NULL AND expires_at_ms > ?`,
+		verifier, challengeID, now.UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
 
 func (d *DB) InstallationBound(ctx context.Context, accountID, installationID string) (bool, error) {
 	var n int
@@ -124,10 +163,10 @@ func (d *DB) ReserveAttempt(ctx context.Context, challengeID, accountID, install
 	}
 }
 
-func (d *DB) Consume(ctx context.Context, challengeID string, now time.Time) (bool, error) {
+func (d *DB) Consume(ctx context.Context, challengeID string, verifier []byte, now time.Time) (bool, error) {
 	result, err := d.sql.ExecContext(ctx, `UPDATE recovery_challenges SET consumed_at_ms = ?
-		WHERE challenge_id = ? AND consumed_at_ms IS NULL AND voided_at_ms IS NULL AND expires_at_ms > ?`,
-		now.UnixMilli(), challengeID, now.UnixMilli())
+		WHERE challenge_id = ? AND code_verifier = ? AND consumed_at_ms IS NULL AND voided_at_ms IS NULL AND expires_at_ms > ?`,
+		now.UnixMilli(), challengeID, verifier, now.UnixMilli())
 	if err != nil {
 		return false, err
 	}

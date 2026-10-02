@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"regexp"
-	"strings"
 	"testing"
 	"time"
 )
@@ -47,13 +46,12 @@ func TestNewCodeFailsWhenRandomnessFails(t *testing.T) {
 
 // The verifier binds the code to its challenge, so the same code under another challenge does not match.
 func TestCodeVerifierIsKeyedAndBoundToTheChallenge(t *testing.T) {
-	s := &Service{key: bytes.Repeat([]byte{1}, 32)}
-	other := &Service{key: bytes.Repeat([]byte{2}, 32)}
-	a := s.codeVerifier("01ARZ3NDEKTSV4RRFFQ69G5FAV", "123456")
-	if bytes.Equal(a, s.codeVerifier("01ARZ3NDEKTSV4RRFFQ69G5FAW", "123456")) {
+	key, otherKey := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	a := codeVerifier(key, "01ARZ3NDEKTSV4RRFFQ69G5FAV", "123456")
+	if bytes.Equal(a, codeVerifier(key, "01ARZ3NDEKTSV4RRFFQ69G5FAW", "123456")) {
 		t.Fatal("verifier not bound to challenge")
 	}
-	if bytes.Equal(a, other.codeVerifier("01ARZ3NDEKTSV4RRFFQ69G5FAV", "123456")) {
+	if bytes.Equal(a, codeVerifier(otherKey, "01ARZ3NDEKTSV4RRFFQ69G5FAV", "123456")) {
 		t.Fatal("verifier not keyed")
 	}
 	if bytes.Contains(a, []byte("123456")) || len(a) != 32 {
@@ -62,15 +60,14 @@ func TestCodeVerifierIsKeyedAndBoundToTheChallenge(t *testing.T) {
 }
 
 func TestNewRejectsMissingDependenciesAndShortKeys(t *testing.T) {
-	valid := Config{Verifier: stubVerifier{}, Emails: stubEmails{}, Sender: &LogSender{}, Store: nilStore{}, Key: bytes.Repeat([]byte{1}, 32), Clock: time.Now}
+	valid := Config{Verifier: stubVerifier{}, Delivery: ManualDelivery{}, Store: nilStore{}, Key: bytes.Repeat([]byte{1}, 32), Clock: time.Now}
 	if _, err := New(valid); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
 	cases := map[string]func(*Config){
 		"short key":   func(c *Config) { c.Key = bytes.Repeat([]byte{1}, 31) },
 		"no verifier": func(c *Config) { c.Verifier = nil },
-		"no emails":   func(c *Config) { c.Emails = nil },
-		"no sender":   func(c *Config) { c.Sender = nil },
+		"no delivery": func(c *Config) { c.Delivery = nil },
 		"no store":    func(c *Config) { c.Store = nil },
 		"no clock":    func(c *Config) { c.Clock = nil },
 	}
@@ -85,20 +82,19 @@ func TestNewRejectsMissingDependenciesAndShortKeys(t *testing.T) {
 	}
 }
 
-func TestLogSenderExistsOnlyInDevelopment(t *testing.T) {
-	if _, err := NewLogSender(&bytes.Buffer{}, false); err == nil {
-		t.Fatal("log sender allowed outside development")
+func TestNewOperatorRejectsMissingDependenciesAndShortKeys(t *testing.T) {
+	key := bytes.Repeat([]byte{1}, 32)
+	if _, err := NewOperator(nilOperatorStore{}, key, time.Now); err != nil {
+		t.Fatalf("valid operator rejected: %v", err)
 	}
-	out := &bytes.Buffer{}
-	sender, err := NewLogSender(out, true)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := NewOperator(nil, key, time.Now); err == nil {
+		t.Fatal("operator without a store accepted")
 	}
-	if err := sender.SendRecoveryCode(context.Background(), "one@example.com", "042917"); err != nil {
-		t.Fatal(err)
+	if _, err := NewOperator(nilOperatorStore{}, key, nil); err == nil {
+		t.Fatal("operator without a clock accepted")
 	}
-	if !strings.Contains(out.String(), "042917") || strings.Contains(out.String(), "one@example.com") {
-		t.Fatalf("log sender output = %q", out.String())
+	if _, err := NewOperator(nilOperatorStore{}, key[:31], time.Now); err == nil {
+		t.Fatal("operator with a short key accepted")
 	}
 }
 
@@ -106,8 +102,6 @@ type stubVerifier struct{}
 
 func (stubVerifier) Verify(context.Context, string) (string, error) { return "user_one", nil }
 
-type stubEmails struct{}
-
-func (stubEmails) Email(context.Context, string) (string, error) { return "one@example.com", nil }
-
 type nilStore struct{ Store }
+
+type nilOperatorStore struct{ OperatorStore }

@@ -1,78 +1,59 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 
 	"github.com/sifatulrabbi/ios-super-app/internal/recovery"
+	"github.com/sifatulrabbi/ios-super-app/internal/recoverykey"
 )
 
 // recoveryConfig is the Forgot PIN part of the environment.
 //
-//	APP_ENV                "production" (default) or "development"
-//	RECOVERY_EMAIL_SENDER  "" leaves the recovery routes off (503 recovery_unavailable); "log" prints
-//	                       codes to the console and is refused unless APP_ENV=development
-//	RECOVERY_CODE_KEY      base64 of at least 32 random bytes, the HMAC key for stored code verifiers;
-//	                       required whenever recovery is on outside development
+//	RECOVERY_DELIVERY  "" leaves the recovery routes off (503 recovery_unavailable); "manual" turns them on in
+//	                   every environment, and the operator issues each code with cmd/admin
+//	RECOVERY_CODE_KEY  optional base64 key that overrides the key file; meant for tests. Without it the key lives
+//	                   in recovery.key beside the database, created on the first start with recovery on
 type recoveryConfig struct {
-	development  bool
-	sender       string
-	key          []byte
-	ephemeralKey bool
+	delivery    string
+	overrideKey []byte
 }
+
+func (c recoveryConfig) enabled() bool { return c.delivery != "" }
 
 func loadRecoveryConfig(getenv func(string) string) (recoveryConfig, error) {
 	var c recoveryConfig
-	switch getenv("APP_ENV") {
-	case "", "production":
-	case "development":
-		c.development = true
+	switch c.delivery = getenv("RECOVERY_DELIVERY"); c.delivery {
+	case "", "manual":
 	default:
-		return c, errors.New(`APP_ENV must be "production" or "development"`)
+		return c, errors.New(`RECOVERY_DELIVERY must be empty or "manual"`)
 	}
-	switch c.sender = getenv("RECOVERY_EMAIL_SENDER"); c.sender {
-	case "":
-	case "log":
-		if !c.development {
-			return c, errors.New("RECOVERY_EMAIL_SENDER=log is only allowed when APP_ENV=development")
-		}
-	default:
-		return c, errors.New(`RECOVERY_EMAIL_SENDER must be empty or "log"; no real email provider is configured yet`)
-	}
-	if raw := getenv("RECOVERY_CODE_KEY"); raw != "" {
-		key, err := base64.StdEncoding.DecodeString(raw)
+	if raw := getenv(recoverykey.EnvVar); raw != "" {
+		key, err := recoverykey.Parse(raw)
 		if err != nil {
-			return c, errors.New("RECOVERY_CODE_KEY must be standard base64")
+			return c, fmt.Errorf("%s: %w", recoverykey.EnvVar, err)
 		}
-		if len(key) < recovery.MinKeyBytes {
-			return c, fmt.Errorf("RECOVERY_CODE_KEY must decode to at least %d bytes", recovery.MinKeyBytes)
-		}
-		c.key = key
+		c.overrideKey = key
 	}
-	if c.sender == "" || c.key != nil {
-		return c, nil
-	}
-	if !c.development {
-		return c, errors.New("RECOVERY_CODE_KEY is required when recovery is enabled outside development")
-	}
-	// Development only: a per-process key, so challenges do not survive a restart.
-	c.key = make([]byte, recovery.MinKeyBytes)
-	if _, err := rand.Read(c.key); err != nil {
-		return c, err
-	}
-	c.ephemeralKey = true
 	return c, nil
 }
 
-// emailSender builds the configured EmailSender; console is where the development sender prints.
-func emailSender(c recoveryConfig, console io.Writer) (recovery.EmailSender, error) {
-	switch c.sender {
-	case "log":
-		return recovery.NewLogSender(console, c.development)
+// recoveryKey is the override when one is set, otherwise the key file for the database, created when absent.
+func recoveryKey(c recoveryConfig, databasePath string) (key []byte, path string, created bool, err error) {
+	if c.overrideKey != nil {
+		return c.overrideKey, "", false, nil
+	}
+	path = recoverykey.Path(databasePath)
+	key, created, err = recoverykey.LoadOrCreate(path, nil)
+	return key, path, created, err
+}
+
+// recoveryDelivery builds the configured delivery port.
+func recoveryDelivery(c recoveryConfig) (recovery.Delivery, error) {
+	switch c.delivery {
+	case "manual":
+		return recovery.ManualDelivery{}, nil
 	default:
-		return nil, fmt.Errorf("no email sender for %q", c.sender)
+		return nil, fmt.Errorf("no recovery delivery for %q", c.delivery)
 	}
 }

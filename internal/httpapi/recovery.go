@@ -25,7 +25,7 @@ type recoveryRequest struct {
 }
 
 // serveRecovery handles both Forgot PIN routes and returns the response status. It logs one outcome
-// per request: "started", "verified", or the error code. It never logs the code, email, or token.
+// per request: "started", "verified", or the error code. It never logs the code or token.
 func (a *API) serveRecovery(w http.ResponseWriter, r *http.Request, id string) int {
 	route := strings.TrimPrefix(r.URL.Path, "/v1/pin-recovery/")
 	if r.Method != http.MethodPost {
@@ -122,10 +122,6 @@ func recoveryError(w http.ResponseWriter, err error) (int, string, string) {
 		return http.StatusServiceUnavailable, "service_unavailable", "Authentication temporarily unavailable"
 	case errors.Is(err, recovery.ErrInstallationNotBound):
 		return http.StatusForbidden, "installation_not_bound", "This installation is not registered to the account"
-	case errors.Is(err, recovery.ErrEmailUnavailable):
-		return http.StatusServiceUnavailable, "recovery_email_unavailable", "The account email is temporarily unavailable"
-	case errors.Is(err, recovery.ErrDeliveryFailed):
-		return http.StatusServiceUnavailable, "recovery_delivery_failed", "The recovery email could not be sent"
 	case errors.As(err, &limited):
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(limited.RetryAfter.Seconds()))))
 		return http.StatusTooManyRequests, "recovery_rate_limited", "Too many recovery codes requested"

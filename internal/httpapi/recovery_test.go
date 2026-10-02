@@ -16,6 +16,7 @@ import (
 
 	"github.com/sifatulrabbi/ios-super-app/internal/bootstrap"
 	"github.com/sifatulrabbi/ios-super-app/internal/httpapi"
+	"github.com/sifatulrabbi/ios-super-app/internal/ids"
 	"github.com/sifatulrabbi/ios-super-app/internal/recovery"
 )
 
@@ -24,35 +25,36 @@ const (
 	installB = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
 )
 
-type sentCode struct{ to, code string }
+type delivered struct{ accountID, challengeID string }
 
-type captureSender struct {
-	mu   sync.Mutex
-	sent []sentCode
-	err  error
+// captureDelivery records what Start hands to the delivery port; the operator then issues the code.
+type captureDelivery struct {
+	mu    sync.Mutex
+	calls []delivered
+	err   error
 }
 
-func (s *captureSender) SendRecoveryCode(_ context.Context, to, code string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sent = append(s.sent, sentCode{to, code})
-	return s.err
+func (d *captureDelivery) Deliver(_ context.Context, accountID, challengeID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls = append(d.calls, delivered{accountID, challengeID})
+	return d.err
 }
 
-func (s *captureSender) last(t *testing.T) sentCode {
+func (d *captureDelivery) last(t *testing.T) delivered {
 	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.sent) == 0 {
-		t.Fatal("no code sent")
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.calls) == 0 {
+		t.Fatal("nothing delivered")
 	}
-	return s.sent[len(s.sent)-1]
+	return d.calls[len(d.calls)-1]
 }
 
-func (s *captureSender) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.sent)
+func (d *captureDelivery) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.calls)
 }
 
 type mutableClock struct {
@@ -74,18 +76,21 @@ func (c *mutableClock) advance(d time.Duration) {
 
 type recoveryApp struct {
 	*testApp
-	sender *captureSender
-	emails *stubEmails
-	clock  *mutableClock
-	key    []byte
+	delivery *captureDelivery
+	operator *recovery.Operator
+	clock    *mutableClock
+	key      []byte
 }
 
 func newRecoveryApp(t *testing.T) *recoveryApp {
 	t.Helper()
 	app := newTestApp(t)
-	f := &recoveryApp{testApp: app, sender: &captureSender{}, emails: &stubEmails{email: "one@example.com"}, clock: &mutableClock{now: app.now}, key: bytes.Repeat([]byte{0x5a}, 32)}
-	service, err := recovery.New(recovery.Config{Verifier: app.verifier, Emails: f.emails, Sender: f.sender, Store: app.db, Key: f.key, Clock: f.clock.Now})
+	f := &recoveryApp{testApp: app, delivery: &captureDelivery{}, clock: &mutableClock{now: app.now}, key: bytes.Repeat([]byte{0x5a}, 32)}
+	service, err := recovery.New(recovery.Config{Verifier: app.verifier, Delivery: f.delivery, Store: app.db, Key: f.key, Clock: f.clock.Now})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if f.operator, err = recovery.NewOperator(app.db, f.key, f.clock.Now); err != nil {
 		t.Fatal(err)
 	}
 	app.handler = httpapi.New(bootstrap.New(app.verifier, app.db, func() time.Time { return app.now }), app.db.Ready, slog.New(slog.NewJSONHandler(app.logs, nil)), httpapi.WithRecovery(service))
@@ -118,7 +123,7 @@ func (f *recoveryApp) start(t *testing.T, token, installationID string) *httptes
 	return f.post(t, "/v1/pin-recovery/start", token, `{"installation_id":"`+installationID+`"}`)
 }
 
-// startOK starts a challenge and returns its ID and the code the sender received.
+// startOK starts a challenge, has the operator issue a code for it, and returns its ID and the code.
 func (f *recoveryApp) startOK(t *testing.T, token, installationID string) (string, string) {
 	t.Helper()
 	rec := f.start(t, token, installationID)
@@ -130,7 +135,25 @@ func (f *recoveryApp) startOK(t *testing.T, token, installationID string) (strin
 	if !canonicalULID.MatchString(id) {
 		t.Fatalf("challenge_id = %v", data["challenge_id"])
 	}
-	return id, f.sender.last(t).code
+	return id, f.issue(t, f.delivery.last(t).accountID, installationID, id)
+}
+
+// issue plays the operator: it issues a code for the account's pending challenge on the installation, which must
+// be challengeID.
+func (f *recoveryApp) issue(t *testing.T, accountID, installationID, challengeID string) string {
+	t.Helper()
+	normalized, err := ids.Normalize(installationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := f.operator.Issue(context.Background(), accountID, normalized)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if issued.ChallengeID != challengeID {
+		t.Fatalf("issued for %s, want %s", issued.ChallengeID, challengeID)
+	}
+	return issued.Code
 }
 
 func (f *recoveryApp) verify(t *testing.T, token, installationID, challengeID, code string) *httptest.ResponseRecorder {
@@ -177,9 +200,9 @@ func expectError(t *testing.T, rec *httptest.ResponseRecorder, status int, code 
 	}
 }
 
-func TestRecoveryStartSendsACodeToTheLookedUpEmailAndVerifyConsumesItOnce(t *testing.T) {
+func TestRecoveryStartRecordsAChallengeForTheOperatorAndVerifyConsumesTheIssuedCodeOnce(t *testing.T) {
 	f := newRecoveryApp(t)
-	token := f.token(t, map[string]any{"email": "forged@example.com"})
+	token := f.token(t, nil)
 	rec := f.start(t, token, strings.ToLower(installA))
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
@@ -188,20 +211,25 @@ func TestRecoveryStartSendsACodeToTheLookedUpEmailAndVerifyConsumesItOnce(t *tes
 	if data["expires_at"] != f.now.Add(10*time.Minute).UTC().Format(time.RFC3339) || len(data) != 2 {
 		t.Fatalf("start data: %v", data)
 	}
-	sent := f.sender.last(t)
-	if sent.to != "one@example.com" || f.emails.asked != "user_one" || !regexpSixDigits(sent.code) {
-		t.Fatalf("sent %+v asked %q", sent, f.emails.asked)
-	}
 	challengeID := data["challenge_id"].(string)
+	if got := f.delivery.last(t); got != (delivered{"user_one", challengeID}) {
+		t.Fatalf("delivered %+v", got)
+	}
+	// Before the operator issues a code, no code opens the challenge.
+	expectError(t, f.verify(t, token, installA, challengeID, "123456"), http.StatusUnprocessableEntity, "recovery_invalid_code")
+	code := f.issue(t, "user_one", installA, challengeID)
+	if !regexpSixDigits(code) {
+		t.Fatalf("issued code %q", code)
+	}
 
-	ok := f.verify(t, token, installA, challengeID, sent.code)
+	ok := f.verify(t, token, installA, challengeID, code)
 	if ok.Code != http.StatusOK || ok.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("verify: %d %s", ok.Code, ok.Body.String())
 	}
 	if verified := responseData(t, ok)["data"].(map[string]any)["verified"]; verified != true {
 		t.Fatalf("verify data: %s", ok.Body.String())
 	}
-	expectError(t, f.verify(t, token, installA, challengeID, sent.code), http.StatusNotFound, "recovery_no_challenge")
+	expectError(t, f.verify(t, token, installA, challengeID, code), http.StatusNotFound, "recovery_no_challenge")
 }
 
 func regexpSixDigits(code string) bool {
@@ -240,8 +268,8 @@ func TestRecoveryRequiresAVerifiedTokenAndAnInstallationBoundToItsAccount(t *tes
 			expectError(t, f.verify(t, c.token, c.installationID, "01ARZ3NDEKTSV4RRFFQ69G5FAV", "123456"), c.status, c.code)
 		})
 	}
-	if f.sender.count() != 0 || f.count(t, "SELECT COUNT(*) FROM recovery_challenges") != 0 {
-		t.Fatal("a rejected request created or sent a challenge")
+	if f.delivery.count() != 0 || f.count(t, "SELECT COUNT(*) FROM recovery_challenges") != 0 {
+		t.Fatal("a rejected request created or delivered a challenge")
 	}
 }
 
@@ -258,36 +286,22 @@ func TestRecoveryChallengeBelongsToItsAccountAndInstallation(t *testing.T) {
 	}
 }
 
-// A failed email lookup creates no challenge, sends nothing, and does not count toward the hourly limit.
-func TestRecoveryStartWithoutAnEmailCreatesNothing(t *testing.T) {
-	f := newRecoveryApp(t)
-	f.emails.err = errors.New("workos down")
-	for range 4 {
-		expectError(t, f.start(t, f.token(t, nil), installA), http.StatusServiceUnavailable, "recovery_email_unavailable")
-	}
-	if f.sender.count() != 0 || f.count(t, "SELECT COUNT(*) FROM recovery_challenges") != 0 {
-		t.Fatal("challenge created without an email")
-	}
-	f.emails.err = nil
-	for range 3 {
-		f.startOK(t, f.token(t, nil), installA)
-	}
-}
-
-// A failed send voids the challenge, but it still counts: the provider may have delivered it.
+// A failed delivery voids the challenge, so the operator cannot issue a code for it, but it still counts toward
+// the limits. Manual delivery never fails; this guards the port for a future provider.
 func TestRecoveryStartDeliveryFailureVoidsTheChallengeAndCountsIt(t *testing.T) {
 	f := newRecoveryApp(t)
-	f.sender.err = errors.New("provider down")
-	expectError(t, f.start(t, f.token(t, nil), installA), http.StatusServiceUnavailable, "recovery_delivery_failed")
+	f.delivery.err = errors.New("provider down")
+	expectError(t, f.start(t, f.token(t, nil), installA), http.StatusInternalServerError, "internal_error")
 	if f.count(t, "SELECT COUNT(*) FROM recovery_challenges WHERE voided_at_ms IS NOT NULL") != 1 {
 		t.Fatal("undelivered challenge not voided")
 	}
-	var challengeID string
-	if err := f.db.SQL().QueryRow("SELECT challenge_id FROM recovery_challenges").Scan(&challengeID); err != nil {
-		t.Fatal(err)
+	if _, err := f.operator.Issue(context.Background(), "user_one", ""); !errors.Is(err, recovery.ErrNoPendingChallenge) {
+		t.Fatalf("issued a code for an undelivered challenge: %v", err)
 	}
-	expectError(t, f.verify(t, f.token(t, nil), installA, challengeID, f.sender.last(t).code), http.StatusNotFound, "recovery_no_challenge")
-	f.sender.err = nil
+	if strings.Contains(f.logs.String(), "provider down") {
+		t.Fatal("the delivery error message leaked into logs")
+	}
+	f.delivery.err = nil
 	f.startOK(t, f.token(t, nil), installA)
 	f.startOK(t, f.token(t, nil), installA)
 	expectError(t, f.start(t, f.token(t, nil), installA), http.StatusTooManyRequests, "recovery_rate_limited")
@@ -307,8 +321,8 @@ func TestRecoveryStartIsLimitedToThreePerHourPerAccount(t *testing.T) {
 	if limited.Header().Get("Retry-After") != "2700" {
 		t.Fatalf("Retry-After = %q", limited.Header().Get("Retry-After"))
 	}
-	if f.sender.count() != 3 || f.count(t, "SELECT COUNT(*) FROM recovery_challenges") != 3 {
-		t.Fatal("rate-limited start created or sent a challenge")
+	if f.delivery.count() != 3 || f.count(t, "SELECT COUNT(*) FROM recovery_challenges") != 3 {
+		t.Fatal("rate-limited start created or delivered a challenge")
 	}
 	// Another account has its own budget.
 	tokenTwo := f.token(t, map[string]any{"sub": "user_two"})
@@ -346,8 +360,8 @@ func TestRecoveryStartIsLimitedToSixPerDayPerAccount(t *testing.T) {
 	}
 	f.clock.advance(time.Second)
 	f.startOK(t, token, installA)
-	if f.sender.count() != 7 {
-		t.Fatalf("sent %d codes", f.sender.count())
+	if f.delivery.count() != 7 {
+		t.Fatalf("delivered %d challenges", f.delivery.count())
 	}
 }
 
@@ -387,7 +401,7 @@ func TestRecoveryStartDeletesChallengesOlderThanSevenDays(t *testing.T) {
 	}
 }
 
-// An unexpected failure logs only the error's class, never its message, the code, email, or token.
+// An unexpected failure logs only the error's class, never its message, the code, or token.
 func TestRecoveryInternalErrorLogsOnlyTheErrorClass(t *testing.T) {
 	f := newRecoveryApp(t)
 	token := f.token(t, nil)
@@ -401,7 +415,7 @@ func TestRecoveryInternalErrorLogsOnlyTheErrorClass(t *testing.T) {
 	if strings.Count(logs, `"outcome":"internal_error","error_class":"`) != 2 {
 		t.Fatalf("error class not logged: %s", logs)
 	}
-	for _, secret := range []string{"database is closed", token, "one@example.com", "123456"} {
+	for _, secret := range []string{"database is closed", token, "123456"} {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("%q leaked into logs", secret)
 		}
@@ -576,7 +590,7 @@ func TestRecoveryRejectsMalformedRequestsWithoutSpendingAnAttempt(t *testing.T) 
 	expectError(t, f.post(t, "/v1/pin-recovery/start", token, `{"installation_id":"`+installA+`"}`+strings.Repeat(" ", 9*1024)), http.StatusRequestEntityTooLarge, "payload_too_large")
 }
 
-func TestRecoveryNeverLogsOrStoresTheCodeEmailOrKey(t *testing.T) {
+func TestRecoveryNeverLogsOrStoresTheCodeOrKey(t *testing.T) {
 	f := newRecoveryApp(t)
 	token := f.token(t, nil)
 	challengeID, code := f.startOK(t, token, installA)
@@ -592,7 +606,6 @@ func TestRecoveryNeverLogsOrStoresTheCodeEmailOrKey(t *testing.T) {
 	logs := f.logs.String()
 	for name, secret := range map[string]string{
 		"code":           code,
-		"email":          "one@example.com",
 		"key (base64)":   base64.StdEncoding.EncodeToString(f.key),
 		"key (raw)":      string(f.key),
 		"verifier (hex)": hex.EncodeToString(verifier),
