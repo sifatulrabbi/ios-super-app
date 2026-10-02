@@ -1,0 +1,93 @@
+import SwiftUI
+import ModuleKit
+import ModuleHost
+
+/// Minimal Home: a flat grid of enabled modules in name order. Each tile shows its own startup state, so Home never waits for a module.
+struct HomeView: View {
+    let host: ModuleHost
+
+    private let columns = [GridItem(.adaptive(minimum: 140), spacing: 16)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Workspace ready").foregroundStyle(.secondary)
+                    if let failure = host.loadFailure {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Could not load your modules").font(.headline)
+                            Text("Your data was not changed. (\(failure.code.rawValue))").font(.footnote).foregroundStyle(.secondary)
+                            Button("Try again") { Task { await host.reload() } }
+                                .accessibilityIdentifier("moduleReload")
+                        }
+                    } else if host.tiles.isEmpty {
+                        Text("No modules are enabled in this build.").foregroundStyle(.secondary)
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 16) {
+                            ForEach(host.tiles) { tile in
+                                ModuleTileView(tile: tile, host: host)
+                            }
+                        }
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle("Home")
+            .navigationDestination(for: ModuleID.self) { id in
+                if let module = host.module(id) {
+                    module.makeRootView()
+                } else {
+                    // The module stopped while its screen was being opened.
+                    Text("This module is not running.").foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct ModuleTileView: View {
+    let tile: ModuleTile
+    let host: ModuleHost
+
+    var body: some View {
+        let id = tile.descriptor.id.rawValue
+        VStack(spacing: 10) {
+            Image(systemName: tile.descriptor.systemImage).font(.largeTitle)
+            Text(tile.descriptor.displayName).font(.headline)
+            Text(status)
+                .font(.footnote)
+                .foregroundStyle(isFailed ? .red : .secondary)
+                .accessibilityIdentifier("moduleStatus.\(id)")
+            if isFailed {
+                Button("Retry") { host.retry(tile.descriptor.id) }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("moduleRetry.\(id)")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 150)
+        .padding(12)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            if tile.health == .ready {
+                NavigationLink(value: tile.descriptor.id) { Color.clear.contentShape(Rectangle()) }
+                    .accessibilityLabel("Open \(tile.descriptor.displayName)")
+                    .accessibilityIdentifier("moduleOpen.\(id)")
+            }
+        }
+    }
+
+    private var isFailed: Bool {
+        if case .failed = tile.health { return true }
+        return false
+    }
+
+    private var status: String {
+        switch tile.health {
+        case .starting: return "Starting…"
+        case .ready: return "Ready"
+        case .stopping: return "Stopping…"
+        case .failed(let failure): return failure.code == .startupTimeout ? "Took too long to start" : "Could not start"
+        }
+    }
+}

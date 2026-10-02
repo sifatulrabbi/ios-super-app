@@ -1,23 +1,44 @@
 #if DEBUG
 import Foundation
+import ModuleHost
+#if FIXTURE_MODULE
+import FixtureModule
+#endif
 
 /// UI-test wiring with fake WorkOS and Go API adapters. State lives in a fixed folder so it survives a real process restart.
-/// Launch arguments: `-ui-test-reset` wipes that folder first; `-ui-test-offline` makes every bootstrap call fail like lost connectivity.
+/// Launch arguments: `-ui-test-reset` wipes that folder first; `-ui-test-offline` makes every bootstrap call fail like lost connectivity;
+/// `-ui-test-fixture-start <succeed|failOnce|hang>` scripts the fixture module's start; `-ui-test-startup-limit <seconds>` shortens the 30 s module startup limit.
 @MainActor enum UITestComposition {
-    static func makeCoordinator(arguments: [String] = ProcessInfo.processInfo.arguments) -> RootCoordinator {
+    static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("ui-test-fixture", isDirectory: true)
         if arguments.contains("-ui-test-reset") { try? FileManager.default.removeItem(at: base) }
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return RootCoordinator(
+        let rootURL = base.appendingPathComponent("LocalStore", isDirectory: true)
+        var options = AppModules.Options()
+        #if FIXTURE_MODULE
+        if let raw = value(after: "-ui-test-fixture-start", in: arguments), let behavior = FixtureModule.StartScript.Behavior(rawValue: raw) {
+            options.fixtureStart = behavior
+        }
+        #endif
+        let limit = value(after: "-ui-test-startup-limit", in: arguments).flatMap(Int.init).map { Duration.seconds($0) } ?? .seconds(30)
+        let host = ModuleHost(registry: AppModules.registry(options), startupLimit: limit, loggerSubsystem: "iossuperapp.uitest")
+        let coordinator = RootCoordinator(
             auth: FixtureAuth(),
             sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
             installations: FixtureInstallation(),
             bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline")),
             setup: LocalAccountSetupService(
-                rootURL: base.appendingPathComponent("LocalStore", isDirectory: true),
+                rootURL: rootURL,
                 credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json"))
-            )
+            ),
+            modules: ModuleHostStartHook(host: host, rootURL: rootURL)
         )
+        return (coordinator, host)
+    }
+
+    private static func value(after flag: String, in arguments: [String]) -> String? {
+        guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
+        return arguments[index + 1]
     }
 }
 

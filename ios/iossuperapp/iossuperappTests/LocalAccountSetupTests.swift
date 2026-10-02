@@ -191,7 +191,7 @@ struct LocalAccountSetupTests {
     }
 }
 
-private final class MemoryPINCredentials: PINCredentialStoring, @unchecked Sendable {
+final class MemoryPINCredentials: PINCredentialStoring, @unchecked Sendable {
     private var values: [String: PINCredential] = [:]
     var throwAfterAdd = false
 

@@ -9,6 +9,9 @@
 /* Begin PBXBuildFile section */
 		A14000000000000000000001 /* WorkOS in Frameworks */ = {isa = PBXBuildFile; productRef = A14000000000000000000003 /* WorkOS */; };
 		A15000000000000000000001 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = A15000000000000000000003 /* GRDB */; };
+		A17000000000000000000011 /* ModuleKit in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000021 /* ModuleKit */; };
+		A17000000000000000000012 /* ModuleHost in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000022 /* ModuleHost */; };
+		A17000000000000000000013 /* FixtureModule in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000023 /* FixtureModule */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -59,6 +62,9 @@
 			files = (
 				A14000000000000000000001 /* WorkOS in Frameworks */,
 				A15000000000000000000001 /* GRDB in Frameworks */,
+				A17000000000000000000011 /* ModuleKit in Frameworks */,
+				A17000000000000000000012 /* ModuleHost in Frameworks */,
+				A17000000000000000000013 /* FixtureModule in Frameworks */,
 			);
 		};
 		DC7C40A03067A33E00FBD935 /* Frameworks */ = {
@@ -115,6 +121,9 @@
 			packageProductDependencies = (
 				A14000000000000000000003 /* WorkOS */,
 				A15000000000000000000003 /* GRDB */,
+				A17000000000000000000021 /* ModuleKit */,
+				A17000000000000000000022 /* ModuleHost */,
+				A17000000000000000000023 /* FixtureModule */,
 			);
 			productName = iossuperapp;
 			productReference = DC7C40963067A33D00FBD935 /* iossuperapp.app */;
@@ -196,7 +205,8 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A14000000000000000000002 /* XCRemoteSwiftPackageReference "workos-ios" */,
-				A15000000000000000000002 /* XCRemoteSwiftPackageReference "GRDB.swift" */,
+				A15000000000000000000002 /* XCRemoteSwiftPackageReference "GRDB" */,
+				A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = DC7C40973067A33D00FBD935 /* Products */;
@@ -403,6 +413,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.sifatulrabbi.iossuperapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "FIXTURE_MODULE $(inherited)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -456,6 +467,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.sifatulrabbi.iossuperappTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "FIXTURE_MODULE $(inherited)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
@@ -561,6 +573,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../Packages/ModuleKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		A14000000000000000000002 /* XCRemoteSwiftPackageReference "workos-ios" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -570,7 +589,7 @@
 				version = 0.7.0;
 			};
 		};
-		A15000000000000000000002 /* XCRemoteSwiftPackageReference "GRDB.swift" */ = {
+		A15000000000000000000002 /* XCRemoteSwiftPackageReference "GRDB" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/groue/GRDB.swift";
 			requirement = {
@@ -588,8 +607,23 @@
 		};
 		A15000000000000000000003 /* GRDB */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A15000000000000000000002 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
+			package = A15000000000000000000002 /* XCRemoteSwiftPackageReference "GRDB" */;
 			productName = GRDB;
+		};
+		A17000000000000000000021 /* ModuleKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */;
+			productName = ModuleKit;
+		};
+		A17000000000000000000022 /* ModuleHost */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */;
+			productName = ModuleHost;
+		};
+		A17000000000000000000023 /* FixtureModule */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */;
+			productName = FixtureModule;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

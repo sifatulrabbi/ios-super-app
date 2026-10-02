@@ -307,6 +307,7 @@ extension RootCoordinatorTests {
         #expect(await setup.unlockRequests == [UnlockRequest(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")])
         #expect(await setup.openCount == 1)
         #expect(modules.startedWorkspaces == [Self.workspaceID])
+        #expect(modules.startedAccounts == ["user_server"])
         #expect(modules.openCountAtStart == [1])
     }
 
@@ -694,12 +695,14 @@ struct UnlockRequest: Equatable {
 @MainActor private final class ModuleStartSpy: ModuleStartHook {
     private let setup: StubLocalSetup?
     var startedWorkspaces: [String] = []
+    var startedAccounts: [String] = []
     var openCountAtStart: [Int] = []
 
     init(setup: StubLocalSetup?) { self.setup = setup }
 
-    func startModules(workspaceID: String) async {
+    func startModules(accountID: String, workspaceID: String) async {
         startedWorkspaces.append(workspaceID)
+        startedAccounts.append(accountID)
         if let setup { openCountAtStart.append(await setup.openCount) }
     }
 }

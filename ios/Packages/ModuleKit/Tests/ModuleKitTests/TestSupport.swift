@@ -1,0 +1,232 @@
+import Foundation
+import SwiftUI
+import Synchronization
+import Testing
+import ModuleKit
+import ModuleHost
+
+/// How a scripted module's `start()` behaves.
+enum StartScript: Sendable {
+    case succeed
+    case fail
+    /// Wait for the gate, then succeed. Honors cancellation.
+    case waitFor(Gate)
+    /// Wait for the gate even when cancelled, like a module that ignores cancellation.
+    case ignoreCancellationUntil(Gate)
+}
+
+struct ScriptError: Error {}
+
+/// Counts what the host did to each scripted module, across every instance it built, and records every breach of
+/// "a module never has two live instances": an instance built while an earlier instance of the same ID has not returned from `stop()`.
+final class ModuleLog: Sendable {
+    private struct State {
+        var made: [String: Int] = [:]
+        var stopped: [String: Int] = [:]
+        var contexts: [String: ModuleContext] = [:]
+        /// Instances built and not yet returned from `stop()`, per module ID.
+        var live: [String: Int] = [:]
+        var violations: [String] = []
+        /// The accounts each module was ever built for.
+        var accounts: [String: Set<String>] = [:]
+        /// `start()` calls that have not returned yet, per module ID.
+        var startsRunning: [String: Int] = [:]
+    }
+    private let state = Mutex(State())
+
+    func accounts(_ id: String) -> Set<String> { state.withLock { $0.accounts[id] ?? [] } }
+
+    func made(_ id: String) -> Int { state.withLock { $0.made[id, default: 0] } }
+    func stopped(_ id: String) -> Int { state.withLock { $0.stopped[id, default: 0] } }
+    func live(_ id: String) -> Int { state.withLock { $0.live[id, default: 0] } }
+    func context(_ id: String) -> ModuleContext? { state.withLock { $0.contexts[id] } }
+    var violations: [String] { state.withLock { $0.violations } }
+
+    fileprivate func recordMade(_ context: ModuleContext) {
+        let id = context.moduleID.rawValue
+        state.withLock {
+            if $0.live[id, default: 0] > 0 { $0.violations.append("\(id): instance \($0.made[id, default: 0] + 1) built while \($0.live[id]!) earlier instance(s) still live") }
+            if $0.startsRunning[id, default: 0] > 0 { $0.violations.append("\(id): instance \($0.made[id, default: 0] + 1) built while an earlier start() was still running") }
+            $0.made[id, default: 0] += 1
+            $0.live[id, default: 0] += 1
+            $0.contexts[id] = context
+            $0.accounts[id, default: []].insert(context.account.workosUserID)
+        }
+    }
+
+    fileprivate func recordStartBegan(_ id: String) { state.withLock { $0.startsRunning[id, default: 0] += 1 } }
+    fileprivate func recordStartEnded(_ id: String) { state.withLock { $0.startsRunning[id, default: 0] -= 1 } }
+
+    fileprivate func recordStopped(_ id: String) {
+        state.withLock {
+            // stop() must never overlap the instance's own start(), or the next instance could be built beside it.
+            if $0.startsRunning[id, default: 0] > 0 { $0.violations.append("\(id): stop() returned while a start() was still running") }
+            $0.stopped[id, default: 0] += 1
+            $0.live[id, default: 0] -= 1
+            if $0.live[id, default: 0] < 0 { $0.violations.append("\(id): stopped more often than built") }
+        }
+    }
+}
+
+final class ScriptedModule: ShellModule {
+    private let id: String
+    private let script: StartScript
+    private let log: ModuleLog
+    private let stopGate: Gate?
+
+    init(context: ModuleContext, script: StartScript, log: ModuleLog, stopGate: Gate? = nil) {
+        self.id = context.moduleID.rawValue
+        self.script = script
+        self.log = log
+        self.stopGate = stopGate
+        log.recordMade(context)
+    }
+
+    func start() async throws {
+        log.recordStartBegan(id)
+        defer { log.recordStartEnded(id) }
+        switch script {
+        case .succeed: return
+        case .fail: throw ScriptError()
+        case .waitFor(let gate): try await gate.wait()
+        case .ignoreCancellationUntil(let gate): await gate.waitIgnoringCancellation()
+        }
+    }
+
+    func stop() async {
+        // A held stop shows whether the host waits for stop() to return before building the next instance.
+        await stopGate?.waitIgnoringCancellation()
+        log.recordStopped(id)
+    }
+
+    @MainActor func makeRootView() -> AnyView { AnyView(Text(id)) }
+}
+
+extension ModuleEntry {
+    static func scripted(
+        id: String,
+        name: String,
+        storageSchemaVersion: Int = 1,
+        enabledByDefault: Bool = true,
+        log: ModuleLog = ModuleLog(),
+        stopGate: Gate? = nil,
+        script: @escaping @Sendable () -> StartScript = { .succeed },
+        // After `script`, so existing trailing closures keep binding to `script`.
+        makeStopGate: @escaping @Sendable () -> Gate? = { nil }
+    ) -> ModuleEntry {
+        let descriptor = ModuleDescriptor(
+            id: ModuleID(id), displayName: name, systemImage: "square", releaseVersion: "1.0.0",
+            storageSchemaVersion: storageSchemaVersion, settingsSchemaVersion: 1, enabledByDefault: enabledByDefault
+        )
+        return ModuleEntry(descriptor: descriptor) { ScriptedModule(context: $0, script: script(), log: log, stopGate: stopGate ?? makeStopGate()) }
+    }
+}
+
+/// A one-shot latch that tests open by hand.
+final class Gate: Sendable {
+    private let state = Mutex<(open: Bool, waiters: [CheckedContinuation<Void, Never>])>((false, []))
+
+    func open() {
+        let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+            s.open = true
+            defer { s.waiters = [] }
+            return s.waiters
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    func waitIgnoringCancellation() async {
+        await withCheckedContinuation { continuation in
+            let resumeNow = state.withLock { s -> Bool in
+                if s.open { return true }
+                s.waiters.append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    /// Like `waitIgnoringCancellation`, but polls so a cancelled task throws promptly.
+    func wait() async throws {
+        while !state.withLock({ $0.open }) {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+}
+
+/// Stands in for `Task.sleep` so a test decides when the startup limit runs out.
+final class ManualTimer: Sendable {
+    private let state = Mutex<(requested: [Duration], waiters: [Int: CheckedContinuation<Void, Error>], next: Int)>(([], [:], 0))
+
+    var requested: [Duration] { state.withLock { $0.requested } }
+    /// How many 30 s sleeps were requested: module startup limits and stopAll waits, leaving out the 10 s enabled-list read.
+    var limitRequests: Int { requested.filter { $0 == .seconds(30) }.count }
+
+    var sleep: @Sendable (Duration) async throws -> Void {
+        { [self] duration in try await self.wait(duration) }
+    }
+
+    /// Ends every sleep that is currently waiting.
+    func fire() {
+        let waiters = state.withLock { s -> [CheckedContinuation<Void, Error>] in
+            defer { s.waiters = [:] }
+            return Array(s.waiters.values)
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    private func wait(_ duration: Duration) async throws {
+        let key = state.withLock { s -> Int in s.requested.append(duration); s.next += 1; return s.next }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let cancelled = state.withLock { s -> Bool in
+                    if Task.isCancelled { return true }
+                    s.waiters[key] = continuation
+                    return false
+                }
+                if cancelled { continuation.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            let waiter = state.withLock { $0.waiters.removeValue(forKey: key) }
+            waiter?.resume(throwing: CancellationError())
+        }
+    }
+}
+
+final class FakeWorkspace: ModuleWorkspace {
+    let account: AccountContext
+    let root: URL
+    private let state: Mutex<(enabled: Set<String>?, failingStorage: Set<String>, enabledReads: Int)>
+
+    /// `enabled == nil` makes reading the enabled list fail.
+    init(enabled: Set<String>?, failingStorage: Set<String> = [], account: AccountContext = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")) {
+        self.account = account
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("module-host-tests-\(UUID().uuidString)", isDirectory: true)
+        state = Mutex((enabled, failingStorage, 0))
+    }
+
+    var enabledReads: Int { state.withLock { $0.enabledReads } }
+    func setEnabled(_ enabled: Set<String>?) { state.withLock { $0.enabled = enabled } }
+    func setFailingStorage(_ ids: Set<String>) { state.withLock { $0.failingStorage = ids } }
+
+    func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> {
+        let enabled = state.withLock { s -> Set<String>? in s.enabledReads += 1; return s.enabled }
+        guard let enabled else { throw ScriptError() }
+        return Set(descriptors.map(\.id).filter { enabled.contains($0.rawValue) })
+    }
+
+    func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL {
+        if state.withLock({ $0.failingStorage.contains(descriptor.id.rawValue) }) { throw ScriptError() }
+        return root.appendingPathComponent(descriptor.id.rawValue, isDirectory: true)
+    }
+}
+
+/// Waits for a condition the host reaches asynchronously, failing after two seconds.
+@MainActor func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+    for _ in 0..<2_000 {
+        if condition() { return }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    Issue.record("Condition never became true", sourceLocation: sourceLocation)
+}

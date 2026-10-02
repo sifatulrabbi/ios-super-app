@@ -9,3 +9,6 @@ AGENTS.local.md
 *.sqlite-wal
 xcuserdata/
 DerivedData/
+.build/
+.swiftpm/
+.DS_Store
