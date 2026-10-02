@@ -12,6 +12,7 @@ import FixtureModule
 /// `-ui-test-unreadable-module-state` makes reading the enabled modules fail;
 /// `-ui-test-notification-permission <granted|denied|notDetermined>` sets the fake iOS permission (default notDetermined;
 /// a prompt then answers granted). UI tests never touch the real iOS permission.
+/// `-ui-test-shell-migration-fails` makes the next workspace open fail its shell migration (after the backup is taken);
 /// `-ui-test-open-latest-notification` holds the newest Notification Center entry as if its iOS alert was just tapped,
 /// before the PIN, standing in for the tap itself.
 @MainActor enum UITestComposition {
@@ -40,7 +41,8 @@ import FixtureModule
             bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline")),
             setup: LocalAccountSetupService(
                 rootURL: rootURL,
-                credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json"))
+                credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json")),
+                extraWorkspaceMigrations: arguments.contains("-ui-test-shell-migration-fails") ? [(identifier: "ui-test-failing-migration", migrate: { _ in throw FailingMigration() })] : []
             ),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL) { workspace in
                 arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
@@ -66,6 +68,9 @@ import FixtureModule
         return arguments[index + 1]
     }
 }
+
+/// Stands in for a broken release migration: `-ui-test-shell-migration-fails` registers one that always throws.
+private struct FailingMigration: Error {}
 
 /// The real workspace, except that reading which modules are enabled always fails.
 private nonisolated struct UnreadableStateWorkspace: ModuleWorkspace {

@@ -26,9 +26,12 @@ actor DiagnosticLog {
 
         private init(constant: String) { rawValue = constant }
         init(_ failure: ModuleFailure.Code) { rawValue = failure.rawValue }
+        init(_ error: LocalSetupError) { rawValue = error.code }
 
         static let localSetupError = Code(constant: "local_setup_error")
         static let sessionProblem = Code(constant: "session_problem")
+        static let restoreSucceeded = Code(constant: "shell_restore_succeeded")
+        static let restoreFailed = Code(constant: "shell_restore_failed")
     }
 
     struct Entry: Codable, Equatable, Sendable {
