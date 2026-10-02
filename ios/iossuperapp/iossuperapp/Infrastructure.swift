@@ -90,7 +90,7 @@ enum AppConfiguration {
             throw BootstrapError.unavailable
         }
         if response.statusCode == 401 {
-            throw BootstrapError.unauthorized
+            throw ServerAuthError.unauthorized
         }
         guard response.statusCode == 200 else { throw BootstrapError.unavailable }
         let envelope = try JSONDecoder().decode(RefreshEnvelope.self, from: data)
@@ -254,7 +254,7 @@ nonisolated enum ULID {
         request.httpBody = try JSONEncoder().encode(Input(installationID: installationID))
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw BootstrapError.unavailable }
-        if response.statusCode == 401 { throw BootstrapError.unauthorized }
+        if response.statusCode == 401 { throw ServerAuthError.unauthorized }
         guard response.statusCode == 200 else { throw response.statusCode >= 500 ? BootstrapError.unavailable : BootstrapError.rejected }
         return try Self.identity(from: data)
     }

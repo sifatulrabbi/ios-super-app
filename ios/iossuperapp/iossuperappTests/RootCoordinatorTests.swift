@@ -167,6 +167,30 @@ struct RootCoordinatorTests {
         #expect(coordinator.state == .pinCreation(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", phase: .create, message: nil))
     }
 
+    /// Regression (ISA-35 review): a sign-in superseded while the server's account binding was being saved named the
+    /// open account anyway, so Settings could label a later screen with an account that never opened.
+    @Test(.timeLimit(.minutes(1))) func signInSupersededWhileSavingTheBindingDoesNotNameTheAccount() async {
+        let auth = StubAuth()
+        let sessions = StubSessions()
+        sessions.suspendAccountSave = "user_server"
+        let bootstrap = StubBootstrap()
+        bootstrap.email = "server@example.com"
+        let coordinator = RootCoordinator(auth: auth, sessions: sessions, installations: StubInstallations(), bootstrap: bootstrap, setup: StubLocalSetup())
+
+        let first = Task { await coordinator.signIn() }
+        await sessions.waitForSuspendedAccountSave()
+        // A second sign-in the person backs out of supersedes the first.
+        auth.cancelNext = true
+        await coordinator.signIn()
+        #expect(coordinator.state == .signedOut)
+
+        sessions.releaseAccountSave()
+        await first.value
+
+        #expect(coordinator.state == .signedOut)
+        #expect(coordinator.signedInLabel == "this account")
+    }
+
     @Test func cancelledSignInLeavesSignedOut() async {
         let auth = StubAuth()
         auth.cancelNext = true
@@ -1954,6 +1978,13 @@ private actor StubLocalSetup: LocalSetupServicing {
     }
 }
 
+/// The construction these tests were written against: each coordinator gets its own AuthSession over the stubs.
+private extension RootCoordinator {
+    convenience init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, now: @escaping () -> Date = Date.init) {
+        self.init(authSession: AuthSession(auth: auth, sessions: sessions, installations: installations, bootstrap: bootstrap), setup: setup, modules: modules, presentations: presentations, now: now)
+    }
+}
+
 @MainActor private final class StubAuth: AuthProvider {
     var signInCount = 0
     var refreshCount = 0
@@ -1981,7 +2012,7 @@ private actor StubLocalSetup: LocalSetupServicing {
         if suspendRefresh {
             await withCheckedContinuation { refreshGates.append($0) }
         }
-        if rejectRefresh || refreshCount == rejectRefreshOnCall { throw BootstrapError.unauthorized }
+        if rejectRefresh || refreshCount == rejectRefreshOnCall { throw ServerAuthError.unauthorized }
         if unavailableRefreshResponses > 0 {
             unavailableRefreshResponses -= 1
             throw BootstrapError.unavailable
@@ -2017,7 +2048,31 @@ private actor StubLocalSetup: LocalSetupServicing {
 
     func load() async throws -> AuthTokens? { saved }
 
-    func saveAccountID(_ accountID: String?) async throws { self.accountID = accountID }
+    /// Saving this account ID suspends until `releaseAccountSave()`.
+    var suspendAccountSave: String?
+    private var accountSaveGate: CheckedContinuation<Void, Never>?
+    private var accountSaveWaiter: CheckedContinuation<Void, Never>?
+
+    func saveAccountID(_ accountID: String?) async throws {
+        if let accountID, accountID == suspendAccountSave {
+            await withCheckedContinuation { gate in
+                accountSaveGate = gate
+                accountSaveWaiter?.resume()
+                accountSaveWaiter = nil
+            }
+        }
+        self.accountID = accountID
+    }
+
+    func waitForSuspendedAccountSave() async {
+        if accountSaveGate != nil { return }
+        await withCheckedContinuation { accountSaveWaiter = $0 }
+    }
+
+    func releaseAccountSave() {
+        accountSaveGate?.resume()
+        accountSaveGate = nil
+    }
 
     func loadAccountID() async throws -> String? { accountID }
 
@@ -2070,7 +2125,7 @@ private actor StubLocalSetup: LocalSetupServicing {
             throw URLError(.notConnectedToInternet)
         }
         if shouldRejectAsUnauthorized {
-            throw BootstrapError.unauthorized
+            throw ServerAuthError.unauthorized
         }
         return BootstrapIdentity(accountID: accountID, deviceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: email)
     }

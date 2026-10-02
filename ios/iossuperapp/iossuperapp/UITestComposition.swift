@@ -36,10 +36,12 @@ import FixtureModule
         let host = ModuleHost(registry: AppModules.registry(options), startupLimit: limit, loggerSubsystem: "iossuperapp.uitest", systemNotifications: FixtureSystemNotifications(status: permission))
         let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
         let coordinator = RootCoordinator(
-            auth: FixtureAuth(),
-            sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
-            installations: FixtureInstallation(),
-            bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline")),
+            authSession: AuthSession(
+                auth: FixtureAuth(),
+                sessions: FixtureSessions(file: base.appendingPathComponent("session.json"), accountFile: base.appendingPathComponent("session-account.txt")),
+                installations: FixtureInstallation(),
+                bootstrap: FixtureBootstrap(offline: arguments.contains("-ui-test-offline"))
+            ),
             setup: LocalAccountSetupService(
                 rootURL: rootURL,
                 credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json")),

@@ -23,11 +23,11 @@ struct ServerTokenRefresherTests {
 
     @Test func rejectedRefreshRequiresAuthentication() async {
         let refresher = makeRefresher(statusCode: 401)
-        var caught: BootstrapError?
+        var caught: ServerAuthError?
 
         do {
             _ = try await refresher.refresh("refresh-token")
-        } catch let error as BootstrapError {
+        } catch let error as ServerAuthError {
             caught = error
         } catch {
             Issue.record("Unexpected error: \(error)")

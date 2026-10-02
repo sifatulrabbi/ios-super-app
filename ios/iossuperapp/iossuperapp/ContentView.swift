@@ -28,10 +28,12 @@ struct ContentView: View {
         Self.logFailures(of: host, to: diagnostics.log)
         _diagnostics = State(initialValue: diagnostics)
         _coordinator = State(initialValue: RootCoordinator(
-            auth: WorkOSAuthProvider(),
-            sessions: KeychainSessionStore(),
-            installations: KeychainInstallationStore(),
-            bootstrap: HTTPBootstrapClient(),
+            authSession: AuthSession(
+                auth: WorkOSAuthProvider(),
+                sessions: KeychainSessionStore(),
+                installations: KeychainInstallationStore(),
+                bootstrap: HTTPBootstrapClient()
+            ),
             setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log),
             presentations: UIKitPresentationDismissal()
