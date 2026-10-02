@@ -17,8 +17,10 @@ import ModuleHost
         log = DiagnosticLog(directory: rootURL.deletingLastPathComponent().appendingPathComponent("Diagnostics", isDirectory: true))
     }
 
-    func report() async -> DiagnosticReport {
-        let account = host.account
+    /// For the open workspace, or for `account` when none is open yet (the recovery screen, before the host starts), so
+    /// the shell section is in the report exactly when the shell database is what failed.
+    func report(account fallback: AccountContext? = nil) async -> DiagnosticReport {
+        let account = host.account ?? fallback
         let workspace = account.map { ShellModuleWorkspace(rootURL: rootURL, accountID: $0.workosUserID, workspaceID: $0.workspaceID) }
         return await collector.collect(modules: host.moduleStatuses, account: account, workspace: workspace, log: log)
     }

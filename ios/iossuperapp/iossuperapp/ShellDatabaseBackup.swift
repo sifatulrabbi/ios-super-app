@@ -58,7 +58,8 @@ nonisolated struct ShellDatabaseBackup {
             do {
                 let copy = try DatabaseQueue(path: temporaryURL.path)
                 try source.backup(to: copy)
-                guard try copy.read({ try String.fetchOne($0, sql: "PRAGMA quick_check") }) == "ok" else { throw LocalSetupError.shellBackupFailed }
+                // A copy that fails its check means the source itself is damaged, not that space ran out.
+                guard try copy.read({ try String.fetchOne($0, sql: "PRAGMA quick_check") }) == "ok" else { throw LocalSetupError.shellDatabaseCorrupt }
                 try copy.close()
             }
             try afterCopy()
@@ -70,7 +71,7 @@ nonisolated struct ShellDatabaseBackup {
             }
         } catch {
             try? files.removeItem(at: temporaryURL)
-            throw LocalSetupError.shellBackupFailed
+            throw error as? LocalSetupError == .shellDatabaseCorrupt ? LocalSetupError.shellDatabaseCorrupt : LocalSetupError.shellBackupFailed
         }
     }
 
@@ -81,27 +82,73 @@ nonisolated struct ShellDatabaseBackup {
         }
     }
 
-    /// Puts the backup back in place. The current database and its `-wal`, `-shm`, and `-journal` files move into
-    /// `shell.broken-<stamp>/` rather than being deleted; restoring under a stale WAL would replay old frames onto the backup.
-    /// The backup itself stays, so a restore can be tried again. Returns the folder holding what was moved aside.
+    var restoringURL: URL { URL(fileURLWithPath: databaseURL.path + ".restoring") }
+    var restoreMarkerURL: URL { databaseURL.deletingLastPathComponent().appendingPathComponent("shell.restore.json") }
+    /// Copies the backup to `.restoring`. Replaceable in tests, to reach the failed-copy path.
+    var copyBackup: (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
+    /// Runs once the restore marker is written, before anything live moves. Tests use it to stand in for a kill there.
+    var afterRestoreMarker: () throws -> Void = {}
+
+    private struct RestoreMarker: Codable { var stamp: String }
+
+    /// Puts the backup back in place, in two steps so the live database is never missing for good. First the backup is
+    /// copied to `.restoring`; a failure there changes nothing live. Then a restore marker is written, the current database
+    /// and its `-wal`, `-shm`, and `-journal` files move into `shell.broken-<stamp>/` (never deleted; restoring under a stale
+    /// WAL would replay old frames onto the backup), and the copy is renamed into place. A kill after the marker is
+    /// finished by `finishInterruptedRestore()` on the next open, into the same folder, so a database never parts from its
+    /// WAL. The backup itself stays, so a restore can be tried again. Returns the folder holding what was moved aside.
     @discardableResult
     func restore(stamp: String) throws -> URL {
         let files = FileManager.default
         guard files.fileExists(atPath: backupURL.path) else { throw LocalSetupError.noShellBackup }
-        let aside = databaseURL.deletingLastPathComponent().appendingPathComponent("shell.broken-\(stamp)", isDirectory: true)
-        try files.createDirectory(at: aside, withIntermediateDirectories: false, attributes: [.protectionKey: FileProtectionType.complete])
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let file = URL(fileURLWithPath: databaseURL.path + suffix)
-            if files.fileExists(atPath: file.path) {
-                try files.moveItem(at: file, to: aside.appendingPathComponent(file.lastPathComponent))
-            }
+        try? files.removeItem(at: restoringURL)
+        do {
+            try copyBackup(backupURL, restoringURL)
+            try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: restoringURL.path)
+        } catch {
+            try? files.removeItem(at: restoringURL)
+            throw error
         }
-        // Copy under a temporary name first, so a failed copy never leaves a partial file under the live name.
-        let incoming = URL(fileURLWithPath: databaseURL.path + ".restoring")
-        try? files.removeItem(at: incoming)
-        try files.copyItem(at: backupURL, to: incoming)
-        try files.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: incoming.path)
-        try files.moveItem(at: incoming, to: databaseURL)
+        try JSONEncoder().encode(RestoreMarker(stamp: stamp)).write(to: restoreMarkerURL, options: [.atomic, .completeFileProtection])
+        try afterRestoreMarker()
+        return try finishRestore(stamp: stamp)
+    }
+
+    /// Finishes a restore a kill interrupted after its marker was written. Does nothing when there is no marker. An
+    /// unreadable marker leaves every file as it is and reports the workspace damaged, rather than guessing.
+    func finishInterruptedRestore() throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: restoreMarkerURL.path) else { return }
+        guard let data = try? Data(contentsOf: restoreMarkerURL), let marker = try? JSONDecoder().decode(RestoreMarker.self, from: data) else {
+            throw LocalSetupError.damagedWorkspace
+        }
+        try finishRestore(stamp: marker.stamp)
+    }
+
+    /// Idempotent: each step checks what is already done, so running it again after a kill picks up where it stopped.
+    @discardableResult
+    private func finishRestore(stamp: String) throws -> URL {
+        let files = FileManager.default
+        let aside = databaseURL.deletingLastPathComponent().appendingPathComponent("shell.broken-\(stamp)", isDirectory: true)
+        try files.createDirectory(at: aside, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        // Until the copy is renamed in, whatever is under the live names is the old state and goes aside.
+        if files.fileExists(atPath: restoringURL.path) {
+            for suffix in ["-wal", "-shm", "-journal", ""] {
+                let file = URL(fileURLWithPath: databaseURL.path + suffix)
+                guard files.fileExists(atPath: file.path) else { continue }
+                // A name already taken (a file something created after an earlier attempt) gets a numbered twin, so a stray
+                // file can never block finishing the restore and nothing is overwritten.
+                var target = aside.appendingPathComponent(file.lastPathComponent)
+                var copy = 1
+                while files.fileExists(atPath: target.path) {
+                    target = aside.appendingPathComponent("\(file.lastPathComponent).\(copy)")
+                    copy += 1
+                }
+                try files.moveItem(at: file, to: target)
+            }
+            try files.moveItem(at: restoringURL, to: databaseURL)
+        }
+        try files.removeItem(at: restoreMarkerURL)
         return aside
     }
 

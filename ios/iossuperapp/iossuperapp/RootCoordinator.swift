@@ -130,17 +130,30 @@ struct BootstrapIdentity: Equatable {
     /// Puts back the last-good shell database after the user chose to on the recovery screen, then starts over, so the
     /// PIN gate comes back before anything opens. Safe because this failure happened opening the workspace, before the
     /// module host started, so nothing has the database open. The damaged copy is moved aside, never deleted.
-    func restoreShellBackup() async {
-        guard case .localSetupError = state, var failure = setupFailure, failure.canRestore, let workspaceID = failure.workspaceID, let accountID = activeAccountID else { return }
+    /// Returns whether the backup was put back.
+    @discardableResult
+    func restoreShellBackup() async -> Bool {
+        guard case .localSetupError = state, var failure = setupFailure, failure.canRestore, let workspaceID = failure.workspaceID, let accountID = activeAccountID else { return false }
+        // Its own operation: a Try again started meanwhile wins, and a late result never overwrites its outcome.
+        let operation = nextOperation()
         do {
             try await setup.restoreShellBackup(accountID: accountID, workspaceID: workspaceID)
         } catch {
+            guard operation == operationGeneration else { return false }
             failure.restoreFailedCode = (error as? LocalSetupError)?.code ?? "restore_failed"
             setupFailure = failure
-            return
+            return false
         }
+        guard operation == operationGeneration else { return true }
         setupFailure = nil
         await restore()
+        return true
+    }
+
+    /// The account whose workspace failed, so a diagnostic export can include its shell section.
+    var failedAccount: (accountID: String, workspaceID: String)? {
+        guard let workspaceID = setupFailure?.workspaceID, let accountID = activeAccountID else { return nil }
+        return (accountID, workspaceID)
     }
 
     /// Cold launch: a saved session plus a remembered ready account goes straight to the PIN gate with no network call.
@@ -263,8 +276,9 @@ struct BootstrapIdentity: Equatable {
         } catch {
             guard operation == operationGeneration else { return }
             let setupError = error as? LocalSetupError
-            // Restoring would throw away what a newer build wrote; that failure needs an app update instead.
-            let restorable = setupError != .shellNewerThanApp
+            // Only where the last-good copy is the fix (a failed migration, a corrupt database). Elsewhere the live database is
+            // fine or newer, and a restore would silently discard everything since the backup (ISA-29 data-safety review).
+            let restorable = setupError?.restoreHelps == true
             let hasBackup = restorable ? await setup.hasShellBackup(accountID: accountID, workspaceID: workspaceID) : false
             guard operation == operationGeneration else { return }
             setupFailure = SetupFailure(error: setupError, workspaceID: workspaceID, canRestore: hasBackup)

@@ -22,6 +22,12 @@ nonisolated enum LocalSetupError: Error, Equatable {
     /// A newer build migrated this account's shell database; this build refuses to run on it and keeps the backup.
     case shellNewerThanApp
     case noShellBackup
+    /// The shell database failed its integrity check while its pre-migration copy was taken; nothing was migrated.
+    case shellDatabaseCorrupt
+
+    /// Failures where putting back the last-good copy is the right fix. Anything else (a full disk, a transient read
+    /// error, a newer build's data) leaves a live database that is fine or newer, and restoring would discard it.
+    var restoreHelps: Bool { self == .shellMigrationFailed || self == .shellDatabaseCorrupt }
 
     /// A stable code for the recovery screen and the diagnostic log; never changes once shipped.
     var code: String {
@@ -37,6 +43,7 @@ nonisolated enum LocalSetupError: Error, Equatable {
         case .shellMigrationFailed: "shell_migration_failed"
         case .shellNewerThanApp: "shell_newer_than_app"
         case .noShellBackup: "no_shell_backup"
+        case .shellDatabaseCorrupt: "shell_database_corrupt"
         }
     }
 }
@@ -200,6 +207,8 @@ actor LocalAccountSetupService: LocalSetupServicing {
         guard ULID.isCanonical(account.workspaceID) else { throw LocalSetupError.invalidWorkspaceID }
         guard let credential = try credentialStore.load(workspaceID: account.workspaceID) else { return nil }
         _ = try credential.validated(for: account.workspaceID)
+        // A restore a kill interrupted can leave no file under the live name until it is finished.
+        try ShellDatabaseBackup(databaseURL: shellDatabaseURL(account.workspaceID)).finishInterruptedRestore()
         guard FileManager.default.fileExists(atPath: shellDatabaseURL(account.workspaceID).path) else { throw LocalSetupError.damagedWorkspace }
         if account.state == .pendingPIN {
             try registry.write { db in
@@ -331,6 +340,7 @@ actor LocalAccountSetupService: LocalSetupServicing {
         let databaseURL = shellDatabaseURL(account.workspaceID)
         let directory = databaseURL.deletingLastPathComponent()
         let files = FileManager.default
+        if !allowCreation { try ShellDatabaseBackup(databaseURL: databaseURL).finishInterruptedRestore() }
         let exists = files.fileExists(atPath: databaseURL.path)
         if !allowCreation && !exists { throw LocalSetupError.damagedWorkspace }
         if allowCreation && !exists {

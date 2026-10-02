@@ -411,6 +411,33 @@ extension RootCoordinatorTests {
         #expect(await setup.restoredWorkspaces.isEmpty)
     }
 
+    /// From the ISA-29 data-safety review: a full disk, a transient error, or an account mismatch left a live database that
+    /// is fine; offering restore there would silently discard everything since the backup.
+    @Test(arguments: [LocalSetupError.shellBackupFailed, .damagedWorkspace, .missingCredential])
+    func restoreIsOfferedOnlyWhereTheBackupIsTheFix(_ error: LocalSetupError) async {
+        let setup = StubLocalSetup()
+        await setup.setFailOpen(true)
+        await setup.setOpenError(error)
+        await setup.setBackupExists(true)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(coordinator.setupFailure?.canRestore == false)
+    }
+
+    @Test func aCorruptDatabaseOffersTheBackup() async {
+        let setup = StubLocalSetup()
+        await setup.setFailOpen(true)
+        await setup.setOpenError(.shellDatabaseCorrupt)
+        await setup.setBackupExists(true)
+        let coordinator = await rememberedCoordinator(setup: setup)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+
+        #expect(coordinator.setupFailure?.canRestore == true)
+    }
+
     @Test func withoutABackupNoRestoreIsOffered() async {
         let setup = StubLocalSetup()
         await setup.setFailOpen(true)
@@ -439,7 +466,8 @@ extension RootCoordinatorTests {
     }
 
     @Test func everySetupErrorHasAStableCodeAndAPlainExplanation() {
-        let all: [LocalSetupError] = [.invalidIdentity, .invalidWorkspaceID, .damagedWorkspace, .missingCredential, .invalidCredential, .credentialAlreadyExists, .invalidPIN, .shellBackupFailed, .shellMigrationFailed, .shellNewerThanApp, .noShellBackup]
+        let all: [LocalSetupError] = [.invalidIdentity, .invalidWorkspaceID, .damagedWorkspace, .missingCredential, .invalidCredential, .credentialAlreadyExists, .invalidPIN, .shellBackupFailed, .shellMigrationFailed, .shellNewerThanApp, .noShellBackup, .shellDatabaseCorrupt]
+        #expect(all.filter(\.restoreHelps) == [.shellMigrationFailed, .shellDatabaseCorrupt])
         #expect(Set(all.map(\.code)).count == all.count)
         #expect(all.allSatisfy { $0.code.allSatisfy { $0.isLowercase || $0 == "_" } })
         #expect(SetupRecoveryView.explanation(for: .shellNewerThanApp).contains("Update the app"))

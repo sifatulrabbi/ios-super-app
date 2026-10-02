@@ -235,6 +235,78 @@ struct ShellMigrationSafetyTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains("shell.broken-1900000000000"))
     }
 
+    /// From the ISA-29 data-safety review: after a restore, the same broken migration runs again on the next unlock. It
+    /// must fail again without replacing the good backup with the broken database.
+    @Test func aRestoreThenTheSameFailingMigrationKeepsTheGoodBackup() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await readyWorkspace(root: root)
+        await #expect(throws: LocalSetupError.shellMigrationFailed) {
+            try await service(root: root, extra: [Self.failing]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+        let goodBackup = try Data(contentsOf: paths(root).backup)
+
+        try await service(root: root).restoreShellBackup(accountID: "user_server", workspaceID: Self.workspaceID)
+        await #expect(throws: LocalSetupError.shellMigrationFailed) {
+            try await service(root: root, extra: [Self.failing]).openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        }
+
+        #expect(try Data(contentsOf: paths(root).backup) == goodBackup)
+        #expect(ShellDatabaseBackup(databaseURL: paths(root).database).readMarker() == .unresolved)
+    }
+
+    /// A restore killed after its marker leaves no live database; reaching the PIN gate finishes it instead of calling
+    /// the workspace damaged.
+    @Test func anInterruptedRestoreIsFinishedBeforeTheAccountIsChecked() async throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // One PIN store across launches, as the Keychain is, so the remembered-account check reaches the workspace file.
+        let credentials = MemoryPINCredentials()
+        let first = LocalAccountSetupService(rootURL: root, credentialStore: credentials, makeWorkspaceID: { Self.workspaceID }, nowMilliseconds: { 1_800_000_000_000 })
+        _ = try await first.prepare(accountID: "user_server")
+        try await first.createPIN(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286")
+        let relaunched = LocalAccountSetupService(rootURL: root, credentialStore: credentials, extraWorkspaceMigrations: [Self.addNotes])
+        try await relaunched.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+        struct Killed: Error {}
+        var dying = ShellDatabaseBackup(databaseURL: paths(root).database)
+        dying.afterRestoreMarker = { throw Killed() }
+        #expect(throws: Killed.self) { try dying.restore(stamp: "5") }
+        // As if the kill came after the live database moved aside but before the copy was renamed in.
+        let aside = paths(root).database.deletingLastPathComponent().appendingPathComponent("shell.broken-5", isDirectory: true)
+        try FileManager.default.createDirectory(at: aside, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: paths(root).database, to: aside.appendingPathComponent("shell.sqlite"))
+
+        let afterKill = LocalAccountSetupService(rootURL: root, credentialStore: credentials)
+        let remembered = try await afterKill.rememberedAccount(accountID: "user_server")
+
+        #expect(remembered?.workspaceID == Self.workspaceID)
+        #expect(!FileManager.default.fileExists(atPath: ShellDatabaseBackup(databaseURL: paths(root).database).restoreMarkerURL.path))
+        #expect(try !SQL.tables(paths(root).database).contains("release_notes"), "The backup from before the release is in place")
+        try await afterKill.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+    }
+
+    @Test func aStrayFileUnderAMovedAsideNameNeverBlocksFinishingARestore() throws {
+        let root = newRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("w", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let database = folder.appendingPathComponent("shell.sqlite")
+        try SQL.exec(database, "CREATE TABLE t (x INTEGER)")
+        try ShellDatabaseBackup(databaseURL: database).take(from: DatabaseQueue(path: database.path))
+        struct Killed: Error {}
+        var dying = ShellDatabaseBackup(databaseURL: database)
+        dying.afterRestoreMarker = { throw Killed() }
+        #expect(throws: Killed.self) { try dying.restore(stamp: "3") }
+        let aside = folder.appendingPathComponent("shell.broken-3", isDirectory: true)
+        try FileManager.default.createDirectory(at: aside, withIntermediateDirectories: true)
+        try Data("earlier".utf8).write(to: aside.appendingPathComponent("shell.sqlite"))
+
+        try ShellDatabaseBackup(databaseURL: database).finishInterruptedRestore()
+
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: aside.path)) == ["shell.sqlite", "shell.sqlite.1"], "Nothing overwritten")
+        #expect(try SQL.tables(database).contains("t"))
+    }
+
     @Test func restoreRefusesAnotherAccountsWorkspace() async throws {
         let root = newRoot()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -137,10 +137,16 @@ struct ContentView: View {
             case .home:
                 EmptyView()
             case .localSetupError:
-                SetupRecoveryView(failure: coordinator.setupFailure, diagnostics: diagnostics) {
+                SetupRecoveryView(
+                    failure: coordinator.setupFailure,
+                    account: coordinator.failedAccount.map { AccountContext(workosUserID: $0.accountID, workspaceID: $0.workspaceID) },
+                    diagnostics: diagnostics
+                ) {
                     Task { await coordinator.restore() }
                 } onRestore: {
-                    await coordinator.restoreShellBackup()
+                    let workspaceID = coordinator.setupFailure?.workspaceID
+                    let restored = await coordinator.restoreShellBackup()
+                    await diagnostics.log.record(restored ? .info : .error, .setup, restored ? .restoreSucceeded : .restoreFailed, workspaceID: workspaceID)
                 }
             case .recoverableError:
                 Text("Could not finish setup").font(.title.bold())

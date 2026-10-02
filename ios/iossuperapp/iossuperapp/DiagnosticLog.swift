@@ -30,6 +30,8 @@ actor DiagnosticLog {
 
         static let localSetupError = Code(constant: "local_setup_error")
         static let sessionProblem = Code(constant: "session_problem")
+        static let restoreSucceeded = Code(constant: "shell_restore_succeeded")
+        static let restoreFailed = Code(constant: "shell_restore_failed")
     }
 
     struct Entry: Codable, Equatable, Sendable {
