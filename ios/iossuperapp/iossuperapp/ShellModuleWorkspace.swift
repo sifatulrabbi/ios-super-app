@@ -198,8 +198,9 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
 
 /// What Diagnostics reads about this account: sizes, the shell's migrations, and the module migration journal. Read-only.
 extension ShellModuleWorkspace: WorkspaceDiagnostics {
-    /// Bytes under the module's own folder in this account; nil when it has none yet. Content is never read.
-    func storageBytes(for id: ModuleID) async -> Int64? {
+    /// Bytes under the module's own folder in this account; nil when it has none yet. Content is never read. `@concurrent`
+    /// because walking a large folder must not stall the screen that asked.
+    @concurrent func storageBytes(for id: ModuleID) async -> Int64? {
         guard id.isValid else { return nil }
         let folder = workspaceDirectory.appendingPathComponent("modules", isDirectory: true).appendingPathComponent(id.rawValue, isDirectory: true)
         guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
@@ -208,7 +209,8 @@ extension ShellModuleWorkspace: WorkspaceDiagnostics {
 
     func shellMigrations() async throws -> [String] {
         try await Self.openShellDatabase(directory: workspaceDirectory, workspaceID: account.workspaceID, readonly: true).read { db in
-            try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
+            // In the order they were applied: sorting the names as text would put v10 before v2.
+            try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
         }
     }
 
@@ -228,10 +230,23 @@ extension ShellModuleWorkspace: WorkspaceDiagnostics {
 
     func moduleMigrations(limit: Int) async throws -> [DiagnosticReport.Migration] {
         try await Self.openShellDatabase(directory: workspaceDirectory, workspaceID: account.workspaceID, readonly: true).read { db in
-            try Row.fetchAll(db, sql: "SELECT module_id, from_schema, to_schema, state, error_code, started_at_ms FROM module_migrations ORDER BY started_at_ms DESC, rowid DESC LIMIT ?", arguments: [limit]).map {
-                DiagnosticReport.Migration(moduleID: $0["module_id"], fromSchema: $0["from_schema"], toSchema: $0["to_schema"], state: $0["state"], errorCode: $0["error_code"], startedAtMilliseconds: $0["started_at_ms"])
+            // Diagnostics exists for damaged data, so a malformed row is skipped rather than trapping, and the text columns
+            // go through `safeCode` because they are free TEXT that a future writer could fill with anything.
+            // Read through DatabaseValue: GRDB's typed subscript traps on a value it can't convert, even as an optional.
+            try Row.fetchAll(db, sql: "SELECT module_id, from_schema, to_schema, state, error_code, started_at_ms FROM module_migrations ORDER BY started_at_ms DESC, rowid DESC LIMIT ?", arguments: [limit]).compactMap { row in
+                func value<T: DatabaseValueConvertible>(_ column: String) -> T? { T.fromDatabaseValue(row[column] as DatabaseValue) }
+                guard let moduleID: String = value("module_id"), let from: Int = value("from_schema"), let to: Int = value("to_schema"),
+                      let state: String = value("state"), let started: Int64 = value("started_at_ms") else { return nil }
+                return DiagnosticReport.Migration(moduleID: Self.safeCode(moduleID), fromSchema: from, toSchema: to, state: Self.safeCode(state), errorCode: (value("error_code") as String?).map(Self.safeCode), startedAtMilliseconds: started)
             }
         }
+    }
+
+    /// A stored code as it may appear in a report: up to 64 of `a-z A-Z 0-9 . _ -`, otherwise "invalid".
+    static func safeCode(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        guard !value.isEmpty, value.count <= 64, value.unicodeScalars.allSatisfy(allowed.contains) else { return "invalid" }
+        return value
     }
 
     private static func bytes(under folder: URL) -> Int64 {

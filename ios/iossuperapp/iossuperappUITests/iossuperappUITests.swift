@@ -547,7 +547,7 @@ final class IOSSuperAppUITests: XCTestCase {
         link.tap()
 
         XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "ready"))
-        XCTAssertFalse(app.otherElements["diagnosticsProblems"].exists)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "dev.fixture: ")).count, 0, "A healthy workspace lists no problems")
     }
 
     @MainActor

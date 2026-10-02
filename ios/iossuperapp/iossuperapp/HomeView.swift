@@ -121,8 +121,11 @@ private struct ModuleTileView: View {
             if isFailed {
                 // An unhealthy module stays on Home with what can be done about it.
                 HStack {
-                    Button("Retry") { host.retry(tile.descriptor.id) }
-                        .accessibilityIdentifier("moduleRetry.\(id)")
+                    Button("Retry") {
+                        problem = nil
+                        host.retry(tile.descriptor.id)
+                    }
+                    .accessibilityIdentifier("moduleRetry.\(id)")
                     Button("Diagnostics", action: onDiagnostics)
                         .accessibilityIdentifier("moduleDiagnostics.\(id)")
                 }
@@ -130,7 +133,7 @@ private struct ModuleTileView: View {
                 .font(.caption)
                 ClearModuleDataButton(host: host, descriptor: tile.descriptor, problem: $problem)
                     .font(.caption)
-                if let problem { Text(problem).font(.caption2).foregroundStyle(.red) }
+                if let problem { Text(problem).font(.caption2).foregroundStyle(.red).accessibilityIdentifier("moduleProblem.\(id)") }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 150)

@@ -76,6 +76,61 @@ struct DiagnosticsCollectorTests {
         }
     }
 
+    /// From the ISA-27 review: one unreadable part used to drop the whole shell section, including the facts that still work.
+    @Test func aMissingShellDatabaseStillReportsWhatCanBeKnown() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"))
+
+        let report = await collector.collect(modules: [], account: workspace.account, workspace: workspace)
+
+        #expect(report.shell == .init(migrations: [], databaseBytes: 0, backupMarker: "none"))
+        #expect(report.problems == ["shell: migrations_unreadable", "shell: journal_unreadable"])
+    }
+
+    /// From the ISA-27 review: a malformed journal row trapped GRDB, crashing the screen meant for damaged data.
+    @Test func aMalformedJournalRowIsSkippedAndFreeTextCodesAreNeverCopied() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root)
+        try SQL.exec(root.appendingPathComponent("Accounts/\(Self.workspaceID)/shell.sqlite"), """
+            INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms) VALUES ('bad', 'dev.fixture', 'not a number', 2, 'started', 1);
+            INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, error_code, started_at_ms) VALUES ('odd', 'dev.fixture', 1, 2, 'failed', 'token=abc123 /Users/someone', 2);
+            """)
+
+        let migrations = try await workspace.moduleMigrations(limit: 10)
+
+        #expect(migrations.count == 1)
+        #expect(migrations.first?.errorCode == "invalid")
+    }
+
+    @Test func aClearedMigrationReadsAsHistoryNotAnError() {
+        let cleared = DiagnosticReport.Migration(moduleID: "dev.fixture", fromSchema: 1, toSchema: 2, state: "failed", errorCode: "cleared", startedAtMilliseconds: 1)
+        let failed = DiagnosticReport.Migration(moduleID: "dev.fixture", fromSchema: 1, toSchema: 2, state: "failed", errorCode: "step_failed", startedAtMilliseconds: 1)
+        let done = DiagnosticReport.Migration(moduleID: "dev.fixture", fromSchema: 1, toSchema: 2, state: "completed", errorCode: nil, startedAtMilliseconds: 1)
+
+        #expect(DiagnosticsView.label(for: cleared) == "dev.fixture v1→v2: cleared")
+        #expect(DiagnosticsView.label(for: failed) == "dev.fixture v1→v2: failed (step_failed)")
+        #expect(DiagnosticsView.label(for: done) == "dev.fixture v1→v2: completed")
+    }
+
+    @Test func storedCodesKeepOnlyASafeAlphabet() {
+        #expect(ShellModuleWorkspace.safeCode("step_failed") == "step_failed")
+        #expect(ShellModuleWorkspace.safeCode("dev.fixture") == "dev.fixture")
+        #expect(ShellModuleWorkspace.safeCode("") == "invalid")
+        #expect(ShellModuleWorkspace.safeCode("a b") == "invalid")
+        #expect(ShellModuleWorkspace.safeCode(String(repeating: "a", count: 65)) == "invalid")
+    }
+
+    @Test func shellMigrationsAreListedInTheOrderTheyWereApplied() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root)
+
+        #expect(try await workspace.shellMigrations() == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions", "workspace-v4-module-migrations", "workspace-v5-notifications"])
+    }
+
     @Test func withNoWorkspaceTheReportStillShowsTheAppAndModules() async {
         let report = await collector.collect(modules: [ModuleStatus(descriptor: fixture, enabled: true, health: .ready)], account: nil, workspace: nil)
 

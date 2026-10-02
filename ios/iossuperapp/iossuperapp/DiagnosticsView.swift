@@ -39,7 +39,11 @@ struct DiagnosticsView: View {
             }
             .task {
                 report = await diagnostics.report()
-                if let focus { proxy.scrollTo(focus.rawValue, anchor: .top) }
+                if let focus {
+                    // Let the rows lay out first; scrolling to a row that doesn't exist yet does nothing.
+                    await Task.yield()
+                    proxy.scrollTo(focus.rawValue, anchor: .top)
+                }
             }
             .refreshable { report = await diagnostics.report() }
         }
@@ -88,10 +92,16 @@ struct DiagnosticsView: View {
                 Text("None").foregroundStyle(.secondary)
             }
             ForEach(Array(report.migrations.enumerated()), id: \.offset) { _, migration in
-                Text("\(migration.moduleID) v\(migration.fromSchema)→v\(migration.toSchema): \(migration.state)\(migration.errorCode.map { " (\($0))" } ?? "")")
+                Text(Self.label(for: migration))
                     .font(.footnote.monospaced())
             }
         }
+    }
+
+    /// Clear Data closes a module's journal rows as failed(cleared); that's history, not an error, so it reads "cleared".
+    static func label(for migration: DiagnosticReport.Migration) -> String {
+        let outcome = migration.errorCode == "cleared" ? "cleared" : migration.state + (migration.errorCode.map { " (\($0))" } ?? "")
+        return "\(migration.moduleID) v\(migration.fromSchema)→v\(migration.toSchema): \(outcome)"
     }
 
     private func row(_ label: String, _ value: String) -> some View {

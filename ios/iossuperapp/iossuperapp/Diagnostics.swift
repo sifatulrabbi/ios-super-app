@@ -105,12 +105,11 @@ nonisolated struct DiagnosticsCollector: Sendable {
         var shell: DiagnosticReport.Shell?
         var migrations: [DiagnosticReport.Migration] = []
         if let workspace {
-            do {
-                shell = DiagnosticReport.Shell(migrations: try await workspace.shellMigrations(), databaseBytes: workspace.shellDatabaseBytes(), backupMarker: workspace.backupMarker())
-                migrations = try await workspace.moduleMigrations(limit: Self.migrationLimit)
-            } catch {
-                problems.append("shell: databaseUnreadable")
-            }
+            // Size and backup marker first: on a damaged database they are the most useful facts, and they can't fail.
+            var report = DiagnosticReport.Shell(migrations: [], databaseBytes: workspace.shellDatabaseBytes(), backupMarker: workspace.backupMarker())
+            do { report.migrations = try await workspace.shellMigrations() } catch { problems.append("shell: migrations_unreadable") }
+            shell = report
+            do { migrations = try await workspace.moduleMigrations(limit: Self.migrationLimit) } catch { problems.append("shell: journal_unreadable") }
         }
         return DiagnosticReport(
             generatedAtMilliseconds: now(),
