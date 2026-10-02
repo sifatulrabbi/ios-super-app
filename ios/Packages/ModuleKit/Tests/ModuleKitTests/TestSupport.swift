@@ -442,13 +442,14 @@ final class FakeSystemNotifications: SystemNotifications {
 
 /// An account's Notification Center in memory. `holdNextRead` lets a test hold one read open to reorder refreshes.
 final class MemoryNotificationInbox: NotificationInbox {
-    private let state = Mutex<(records: [NotificationRecord], next: Int, failing: Bool, heldRead: Gate?, heldAdd: Gate?)>(([], 0, false, nil, nil))
+    private let state = Mutex<(records: [NotificationRecord], next: Int, failing: Bool, heldRead: Gate?, heldReadFails: Bool, heldAdd: Gate?)>(([], 0, false, nil, false, nil))
     /// The next `add` stores its entry, then waits for `gate` before returning.
     func holdNextAdd(until gate: Gate) { state.withLock { $0.heldAdd = gate } }
     var records: [NotificationRecord] { state.withLock { $0.records } }
     func setFailing(_ failing: Bool) { state.withLock { $0.failing = failing } }
-    /// The next `recent` call takes its snapshot, then waits for `gate` before returning it.
-    func holdNextRead(until gate: Gate) { state.withLock { $0.heldRead = gate } }
+    /// The next `snapshot` call takes its snapshot, then waits for `gate` before returning it, or before throwing when
+    /// `thenFail` is set, so a test can land a late failure.
+    func holdNextRead(until gate: Gate, thenFail: Bool = false) { state.withLock { $0.heldRead = gate; $0.heldReadFails = thenFail } }
     /// True once the held read has taken its snapshot.
     var heldReadStarted: Bool { state.withLock { $0.heldRead == nil } }
 
@@ -466,13 +467,17 @@ final class MemoryNotificationInbox: NotificationInbox {
     }
 
     func snapshot(limit: Int) async throws -> NotificationSnapshot {
-        let (snapshot, gate) = try state.withLock { s in
+        let (snapshot, gate, fails) = try state.withLock { s in
             if s.failing { throw ScriptError() }
-            defer { s.heldRead = nil }
+            defer {
+                s.heldRead = nil
+                s.heldReadFails = false
+            }
             let snapshot = NotificationSnapshot(entries: Array(s.records.reversed().prefix(limit)), unreadCount: s.records.filter { !$0.isRead }.count)
-            return (snapshot, s.heldRead)
+            return (snapshot, s.heldRead, s.heldRead != nil && s.heldReadFails)
         }
         await gate?.waitIgnoringCancellation()
+        if fails { throw ScriptError() }
         return snapshot
     }
 

@@ -149,6 +149,40 @@ import ModuleKit
         #expect(host.notifications.entries.map(\.title) == ["New"], "The held, older snapshot was dropped")
     }
 
+    /// A read that fails after a newer refresh already succeeded must not show a problem the screen no longer has.
+    @Test(.timeLimit(.minutes(1))) func aSlowOlderRefreshThatFailsLateShowsNoProblem() async throws {
+        let workspace = FakeWorkspace(enabled: [])
+        let held = Gate()
+        workspace.inbox.holdNextRead(until: held, thenFail: true)
+        let host = try host([.scripted(id: "dev.a", name: "A", log: log)])
+        await host.start(in: workspace)
+        await eventually { workspace.inbox.heldReadStarted }
+        let posted = try await workspace.inbox.add(ModuleNotification(title: "New", body: ""), from: ModuleID("dev.a"))
+        await host.notifications.setRead(false, id: posted.id)
+
+        held.open()
+        await host.notifications.refreshing?.value
+        #expect(host.notifications.problem == nil, "The held, older failure was dropped")
+        #expect(host.notifications.entries.map(\.title) == ["New"])
+    }
+
+    /// Locking while the first read is still out: that read finishes later, into a center that no longer has a workspace.
+    @Test(.timeLimit(.minutes(1))) func aReadStillOutWhenTheWorkspaceIsLockedPublishesNothing() async throws {
+        let workspace = FakeWorkspace(enabled: [])
+        _ = try await workspace.inbox.add(ModuleNotification(title: "Mine", body: ""), from: ModuleID("dev.a"))
+        let held = Gate()
+        workspace.inbox.holdNextRead(until: held)
+        let host = try host([.scripted(id: "dev.a", name: "A", log: log)])
+        await host.start(in: workspace)
+        await eventually { workspace.inbox.heldReadStarted }
+
+        await host.stopAll()
+        held.open()
+        await host.notifications.refreshing?.value
+        #expect(host.notifications.entries.isEmpty, "The read from before the lock was dropped")
+        #expect(host.notifications.unreadCount == 0)
+    }
+
     @Test func theUnreadCountCoversEntriesBeyondTheShownList() async throws {
         let workspace = FakeWorkspace(enabled: [])
         for index in 0...ShellNotifications.shownLimit { _ = try await workspace.inbox.add(ModuleNotification(title: "N\(index)", body: ""), from: ModuleID("dev.a")) }
