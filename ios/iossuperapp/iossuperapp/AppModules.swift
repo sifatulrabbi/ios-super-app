@@ -17,7 +17,7 @@ enum AppModules {
         var entries: [ModuleEntry] = []
         #if FIXTURE_MODULE
         let script = FixtureModule.StartScript(options.fixtureStart)
-        entries.append(ModuleEntry(descriptor: FixtureModule.descriptor) { FixtureModule(context: $0, script: script) })
+        entries.append(ModuleEntry(descriptor: FixtureModule.descriptor, storageMigration: FixtureModule.storageMigration) { FixtureModule(context: $0, script: script) })
         #endif
         return entries
     }

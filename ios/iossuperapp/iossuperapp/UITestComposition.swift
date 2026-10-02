@@ -17,6 +17,8 @@ import FixtureModule
 /// before the PIN, standing in for the tap itself.
 /// `-ui-test-session-rejected` refuses the first bootstrap of the launch and every refresh, so a restored session ends at
 /// Home's first session check (ISA-42).
+/// `-ui-test-fixture-old-data` leaves the fixture's storage as a storage-version-1 build did, right before its first
+/// start in the workspace, so the real migrator brings it to the current version on that start (ISA-46).
 /// Forgot PIN always uses `FixturePINRecovery`: the code 123456 verifies, any other is incorrect.
 @MainActor enum UITestComposition {
     static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> (coordinator: RootCoordinator, host: ModuleHost, diagnostics: DiagnosticsService) {
@@ -54,7 +56,9 @@ import FixtureModule
                 extraWorkspaceMigrations: arguments.contains("-ui-test-shell-migration-fails") ? [(identifier: "ui-test-failing-migration", migrate: { _ in throw FailingMigration() })] : []
             ),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log) { workspace in
-                arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
+                // The workspace exists only once the PIN is set, and the host starts the fixture right after this returns.
+                if arguments.contains("-ui-test-fixture-old-data") { seedOldFixtureData(rootURL: rootURL, workspaceID: workspace.account.workspaceID) }
+                return arguments.contains("-ui-test-unreadable-module-state") ? UnreadableStateWorkspace(base: workspace) as any ModuleWorkspace : workspace
             },
             presentations: UIKitPresentationDismissal(),
             pinRecoveryServices: PINRecoveryServices(client: FixturePINRecovery(), installations: FixtureInstallation()),
@@ -73,6 +77,24 @@ import FixtureModule
         Task {
             guard let latest = try? await inbox?.snapshot(limit: 1).entries.first else { return }
             PendingNotificationRoute.shared.hold(PendingNotification(workspaceID: workspaceID, notificationID: latest.id))
+        }
+    }
+
+    /// What a storage-version-1 fixture saved after counting to 7: `data-v1/counter.json` holding `{"count":7}`, and no
+    /// migration row. Only when the workspace has no fixture folder yet, so it never overwrites data, and a later launch
+    /// or unlock with the same flag runs on the migrated copy.
+    static func seedOldFixtureData(rootURL: URL, workspaceID: String) {
+        let module = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
+            .appendingPathComponent("modules", isDirectory: true)
+            .appendingPathComponent("dev.fixture", isDirectory: true)
+        guard !FileManager.default.fileExists(atPath: module.path) else { return }
+        let folder = module.appendingPathComponent("data-v1", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+            try Data(#"{"count":7}"#.utf8).write(to: folder.appendingPathComponent("counter.json"), options: [.atomic, .completeFileProtection])
+        } catch {
+            // Stops here, at the cause, instead of a UI test later failing on a count of 0.
+            assertionFailure("-ui-test-fixture-old-data could not seed the fixture: \(error)")
         }
     }
 

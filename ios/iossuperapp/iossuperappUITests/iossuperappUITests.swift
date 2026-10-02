@@ -219,7 +219,7 @@ final class IOSSuperAppUITests: XCTestCase {
         openFixture(app)
         let count = app.staticTexts["fixtureCount"]
         XCTAssertTrue(count.waitForExistence(timeout: 5))
-        XCTAssertEqual(count.label, "Count: 0")
+        XCTAssertTrue(waitForLabel(count, "Count: 0"), "The count loads off the main actor, so wait for it")
         app.buttons["fixtureIncrement"].tap()
         app.buttons["fixtureIncrement"].tap()
         XCTAssertTrue(waitForLabel(count, "Count: 2"))
@@ -233,6 +233,29 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
         openFixture(app)
         XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 2"))
+    }
+
+    /// ISA-46: data a storage-version-1 fixture saved (a count of 7) goes through the real migrator on the first start,
+    /// and the module then reads and writes the migrated data, across a relaunch.
+    @MainActor
+    func testTheFixtureMigratesItsVersionOneDataAndKeepsCountingOnIt() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-fixture-old-data"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        let count = app.staticTexts["fixtureCount"]
+        XCTAssertTrue(waitForLabel(count, "Count: 7"), "The count from the v1 data shows")
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(count, "Count: 8"))
+
+        // The same flag again: the seam never overwrites, so this shows the migrated data the module saved.
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline", "-ui-test-fixture-old-data"]
+        app.launch()
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 8"))
     }
 
     @MainActor
@@ -401,7 +424,10 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
         setFixtureCountByTen(app)
         openFixture(app)
-        app.buttons["fixtureIncrement"].tap()
+        // The step is read when the screen loads, so wait for it before adding.
+        let add = app.buttons["fixtureIncrement"]
+        XCTAssertTrue(waitForLabel(add, "Add 10"))
+        add.tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 10"))
         app.buttons["shellHome"].tap()
 

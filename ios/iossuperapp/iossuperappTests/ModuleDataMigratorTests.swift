@@ -355,4 +355,86 @@ struct ModuleDataMigratorTests {
         #expect(url.lastPathComponent == "data-v2")
         #expect(try entries(root) == ["data-v2"])
     }
+
+    // MARK: The fixture's real migration (ISA-46), as the app registers it
+
+    #if FIXTURE_MODULE
+    /// The fixture's entry from the compiled registry, so these tests also prove the app hands the host its migration.
+    private func fixtureEntry() throws -> ModuleEntry {
+        try #require(AppModules.entries().first { $0.descriptor.id == fixture })
+    }
+
+    /// When the seeded v1 counter last changed; the step carries it over as `updatedAt`.
+    static let fixtureSavedAt = Date(timeIntervalSince1970: 1_790_000_000)
+
+    /// Leaves `data-v1/counter.json` holding `bytes`, last changed at `fixtureSavedAt`, as a v1 build would have.
+    private func seedFixtureCounter(_ root: URL, _ bytes: Data) throws -> URL {
+        let folder = moduleFolder(root).appendingPathComponent("data-v1", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("counter.json")
+        try bytes.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Self.fixtureSavedAt], ofItemAtPath: file.path)
+        return file
+    }
+
+    private func migratedFixtureCounter(_ url: URL) throws -> Data {
+        try Data(contentsOf: url.appendingPathComponent("counter.json"))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func theFixturesV1CounterMigratesToV2AndTheOriginalWaitsForCleanup() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root)
+        let entry = try fixtureEntry()
+        let saved = Data(#"{"count":7}"#.utf8)
+        let original = try seedFixtureCounter(root, saved)
+
+        let url = try await workspace.prepareStorage(for: entry.descriptor, migration: entry.storageMigration)
+
+        #expect(url.lastPathComponent == "data-v2")
+        let record = try #require(try JSONSerialization.jsonObject(with: migratedFixtureCounter(url)) as? [String: Any])
+        #expect(record["count"] as? Int == 7)
+        // The step runs on the migrator's copy, so this proves the change time survives its real `copyItem`.
+        #expect(record["updatedAt"] as? Int64 == 1_790_000_000_000)
+        #expect(try Data(contentsOf: original) == saved, "data-v1 stays as it was until the module has run on data-v2")
+        #expect(try states(root) == ["switched:1->2"])
+    }
+
+    /// A migration that fails after its step and runs again on the next start produces the same record, change time included.
+    @Test(.timeLimit(.minutes(1))) func aRerunOfTheFixturesMigrationAfterAFailureWritesTheSameRecord() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root)
+        let entry = try fixtureEntry()
+        let saved = Data(#"{"count":7}"#.utf8)
+        let original = try seedFixtureCounter(root, saved)
+        struct Fault: Error {}
+        let failing = try workspace.migrator(for: entry.descriptor, migration: entry.storageMigration) { if $0 == .afterSteps { throw Fault() } }
+
+        await #expect(throws: ModuleFailure(.storageMigrationFailed)) { try await failing.prepare() }
+        #expect(try entries(root) == ["data-v1"])
+        #expect(try Data(contentsOf: original) == saved)
+
+        let url = try await workspace.prepareStorage(for: entry.descriptor, migration: entry.storageMigration)
+        // Compared decoded: JSONEncoder doesn't promise a key order.
+        #expect(try JSONSerialization.jsonObject(with: migratedFixtureCounter(url)) as? [String: Int64] == ["count": 7, "updatedAt": 1_790_000_000_000])
+        // Both rows can start in the same millisecond, so their order isn't fixed.
+        #expect(try states(root).sorted() == ["failed:1->2", "switched:1->2"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aCorruptFixtureCounterFailsTheMigrationAndStaysInPlace() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try await workspace(root)
+        let entry = try fixtureEntry()
+        let corrupt = Data("not json".utf8)
+        let original = try seedFixtureCounter(root, corrupt)
+
+        await #expect(throws: ModuleFailure(.storageMigrationFailed)) { try await workspace.prepareStorage(for: entry.descriptor, migration: entry.storageMigration) }
+
+        #expect(try entries(root) == ["data-v1"])
+        #expect(try Data(contentsOf: original) == corrupt)
+        #expect(try states(root) == ["failed:1->2"])
+    }
+    #endif
 }

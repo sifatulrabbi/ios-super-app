@@ -36,7 +36,7 @@ import ModuleKit
         let inbox = MemoryNotificationInbox()
         let context = ModuleContext.forTests(id: FixtureModule.descriptor.id, root: root, inbox: inbox)
         let model = FixtureViewModel(counter: FixtureCounter(file: root.appendingPathComponent("counter.json")), context: context)
-        model.increment()
+        await model.increment()
 
         await model.notify()
 
@@ -62,9 +62,45 @@ import ModuleKit
 
     @Test func counterSurvivesANewInstance() async throws {
         let file = try await context().storage.rootURL.appendingPathComponent("counter.json")
-        #expect(try FixtureCounter(file: file).load() == 0)
-        try FixtureCounter(file: file).save(3)
-        #expect(try FixtureCounter(file: file).load() == 3)
+        #expect(try await FixtureCounter(file: file).load() == 0)
+        #expect(try await FixtureCounter(file: file).add(3) == 3)
+        #expect(try await FixtureCounter(file: file).load() == 3)
+    }
+
+    /// The actor runs one Add at a time, so concurrent Adds never read the same count and lose one.
+    @Test(.timeLimit(.minutes(1))) func fiftyConcurrentAddsOnOneCounterAllCount() async throws {
+        let counter = FixtureCounter(file: try await context().storage.rootURL.appendingPathComponent("counter.json"))
+
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 1...50 { group.addTask { try await counter.add(1) } }
+            try await group.waitForAll()
+        }
+
+        #expect(try await counter.load() == 50)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func addAfterCloseThrowsAndLeavesTheFileAsItWas() async throws {
+        let file = try await context().storage.rootURL.appendingPathComponent("counter.json")
+        let counter = FixtureCounter(file: file)
+        _ = try await counter.add(2)
+        let saved = try Data(contentsOf: file)
+
+        await counter.close()
+
+        await #expect(throws: FixtureModule.FixtureError.counterClosed) { try await counter.add(1) }
+        #expect(try Data(contentsOf: file) == saved)
+    }
+
+    /// No Add can write after `stop()`: a screen still open on a stopped module gets an error instead.
+    @Test(.timeLimit(.minutes(1))) func stopClosesTheCounter() async throws {
+        let module = FixtureModule(context: try await context())
+        try await module.start()
+        _ = try await module.counter.add(1)
+
+        await module.stop()
+
+        await #expect(throws: FixtureModule.FixtureError.counterClosed) { try await module.counter.add(1) }
+        #expect(try await module.counter.load() == 1)
     }
 
     @Test func anUnreadableCounterFailsTheStartWithoutRewritingIt() async throws {
