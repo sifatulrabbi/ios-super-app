@@ -90,6 +90,7 @@ enum AuthSessionError: Error, Equatable {
     private let bootstrap: BootstrapClient
     private let serverLogout: (any ServerLogoutClient)?
     private let serverLogoutTimeout: Duration
+    private let serverLogoutSleep: @Sendable (Duration) async throws -> Void
     /// The refresh in flight. Every caller that meets a 401 meanwhile waits for it, so one refresh token is spent once.
     private var refreshTask: Task<AuthTokens, Error>?
     /// Advanced by every `clear()`, before the store is cleared, so a refresh or a server logout that started earlier
@@ -97,14 +98,17 @@ enum AuthSessionError: Error, Equatable {
     private let clears = Generations()
 
     /// `serverLogout`, when set, is what `endServerSession()` calls; nil makes that a no-op. `serverLogoutTimeout` is the
-    /// longest a sign-out waits for it.
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, serverLogout: (any ServerLogoutClient)? = nil, serverLogoutTimeout: Duration = .seconds(3)) {
+    /// longest a sign-out waits for it, measured by `serverLogoutSleep`: the real `Task.sleep` in the app, and a timer the
+    /// test fires by hand in tests, so a timeout never depends on how busy the machine is. It must throw, or return,
+    /// once cancelled; the timeout is cancelled when the logout answers first.
+    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, serverLogout: (any ServerLogoutClient)? = nil, serverLogoutTimeout: Duration = .seconds(3), serverLogoutSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.auth = auth
         self.sessions = sessions
         self.installations = installations
         self.bootstrap = bootstrap
         self.serverLogout = serverLogout
         self.serverLogoutTimeout = serverLogoutTimeout
+        self.serverLogoutSleep = serverLogoutSleep
     }
 
     // MARK: Signing in and confirming
@@ -265,16 +269,16 @@ enum AuthSessionError: Error, Equatable {
                 return .failed
             }
         }
-        return await Self.result(of: work, within: serverLogoutTimeout)
+        return await Self.result(of: work, within: serverLogoutTimeout, sleep: serverLogoutSleep)
     }
 
-    /// The work's result, or `.timedOut` once `limit` passes, whichever comes first. Neither side waits for the other:
-    /// a timed-out work is cancelled and left to finish on its own.
-    private static func result(of work: Task<ServerLogoutResult, Never>, within limit: Duration) async -> ServerLogoutResult {
+    /// The work's result, or `.timedOut` once `sleep(limit)` returns, whichever comes first. Neither side waits for the
+    /// other: a timed-out work is cancelled and left to finish on its own.
+    private static func result(of work: Task<ServerLogoutResult, Never>, within limit: Duration, sleep: @escaping @Sendable (Duration) async throws -> Void) async -> ServerLogoutResult {
         await withCheckedContinuation { continuation in
             let once = ResumeOnce(continuation)
             let timer = Task { @MainActor in
-                try? await Task.sleep(for: limit)
+                try? await sleep(limit)
                 guard !Task.isCancelled else { return }
                 work.cancel()
                 once.resume(.timedOut)

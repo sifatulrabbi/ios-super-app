@@ -338,18 +338,22 @@ struct AuthSessionTests {
         #expect(sessions.saved == old)
     }
 
+    /// The timer is fired by hand (ISA-63): this test used to wait out a real 100 ms timeout and check that under 2 s of
+    /// wall-clock time had passed, which failed once on a busy simulator. The time limit still catches a sign-out that
+    /// never returns.
     @Test(.timeLimit(.minutes(1))) func aHangingServerLogoutTimesOutEvenIfItIgnoresCancellation() async {
         let sessions = RecordingSessions()
         sessions.saved = old
         let logout = RecordingServerLogout(.hang)
-        let session = AuthSession(auth: ScriptedAuth(), sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout, serverLogoutTimeout: .milliseconds(100))
-        let clock = ContinuousClock()
-        let started = clock.now
+        let timer = ManualLogoutTimer()
+        let session = AuthSession(auth: ScriptedAuth(), sessions: sessions, installations: FixedInstallation(), bootstrap: ScriptedBootstrap(), serverLogout: logout, serverLogoutSleep: timer.sleep)
 
-        let result = await session.endServerSession()
+        let ending = Task { await session.endServerSession() }
+        while logout.callCount == 0 || timer.requested.isEmpty { await Task.yield() }
+        timer.fire()
 
-        #expect(result == .timedOut)
-        #expect(clock.now - started < .seconds(2))
+        #expect(await ending.value == .timedOut)
+        #expect(timer.requested == [.seconds(3)], "One timeout, the default 3 s")
         #expect(logout.callCount == 1)
         logout.releaseHung()
     }

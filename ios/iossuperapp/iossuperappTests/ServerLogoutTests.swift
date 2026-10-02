@@ -54,6 +54,32 @@ import Testing
     }
 }
 
+/// The server-logout timeout's timer, fired by hand (ISA-63). A test that waits out a real 100 ms timer and then checks
+/// the elapsed wall-clock time fails on a busy simulator; with this one the test says when the timeout passes. Each sleep
+/// waits for `fire()` and ignores cancellation, so use it only where the logout hangs and the test fires the timer.
+@MainActor final class ManualLogoutTimer {
+    /// The durations asked for, one per timeout started.
+    private(set) var requested: [Duration] = []
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// What `AuthSession` gets as its `serverLogoutSleep`.
+    var sleep: @Sendable (Duration) async throws -> Void {
+        { [self] duration in await self.wait(duration) }
+    }
+
+    /// Ends every sleep started so far, as if its time had passed.
+    func fire() {
+        let started = waiting
+        waiting.removeAll()
+        for continuation in started { continuation.resume() }
+    }
+
+    private func wait(_ duration: Duration) async {
+        requested.append(duration)
+        await withCheckedContinuation { waiting.append($0) }
+    }
+}
+
 /// The URLSession adapter for `POST /v1/auth/logout`.
 @MainActor
 struct HTTPServerLogoutClientTests {
