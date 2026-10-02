@@ -367,12 +367,22 @@ struct PINRecoveryFlowTests {
 
     @Test(.timeLimit(.minutes(1))) func aSessionForAnotherAccountAsksForSignInAndSendsNothing() async {
         let client = ScriptedRecoveryClient()
-        let flow = Self.flow(client, sessionMatches: { false })
+        let flow = Self.flow(client, sessionMatches: { .otherAccount })
 
         await flow.sendCode()
 
         #expect(flow.step == .signInRequired(message: "This iPhone is signed in to a different account. Sign in again, then choose Forgot PIN."))
         #expect(client.calls == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSessionWhoseAccountCannotBeReadSaysTryAgainAndSendsNothing() async {
+        let client = ScriptedRecoveryClient()
+        let flow = Self.flow(client, sessionMatches: { .unknown })
+
+        await flow.sendCode()
+
+        #expect(flow.step == .failed(message: "PIN recovery is not available right now. Check your connection and try again."))
+        #expect(client.calls == 0, "Still fails closed")
     }
 
     @Test(.timeLimit(.minutes(1))) func aPINSavedWithItsRetryStateKeptSaysItIsSaved() async {
@@ -404,7 +414,7 @@ struct PINRecoveryFlowTests {
         for secret in ["111111", "222222", "123456", "person@example.com"] { #expect(!written.contains(secret)) }
     }
 
-    private static func flow(_ client: ScriptedRecoveryClient, email: String? = nil, sessionMatches: @escaping () async -> Bool = { true }, log: DiagnosticLog? = nil, complete: @escaping (String) async throws -> Void = { _ in }) -> PINRecoveryFlow {
+    private static func flow(_ client: ScriptedRecoveryClient, email: String? = nil, sessionMatches: @escaping () async -> PINRecoveryFlow.SessionMatch = { .matches }, log: DiagnosticLog? = nil, complete: @escaping (String) async throws -> Void = { _ in }) -> PINRecoveryFlow {
         PINRecoveryFlow(accountID: "user_server", workspaceID: RecoveryWorld.workspaceID, email: email, services: PINRecoveryServices(client: client, installations: RecoveryStubInstallations()), log: log, sessionMatches: sessionMatches) { _, pin in try await complete(pin) }
     }
 }
@@ -579,6 +589,111 @@ struct PINRecoveryCoordinatorTests {
         #expect(flow.step == mismatch)
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
         #expect(try await world.setup.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked, "The old PIN is kept")
+    }
+
+    enum UnknownBinding: CaseIterable { case readFails, missing }
+
+    @Test(.timeLimit(.minutes(1)), arguments: UnknownBinding.allCases)
+    func aSessionWhoseAccountIsUnknownSaysTryAgainAndNeverSendsOrReplaces(_ binding: UnknownBinding) async throws {
+        let world = try await RecoveryWorld.ready()
+        defer { world.tearDown() }
+        let coordinator = world.restartedCoordinator()
+        await coordinator.restore()
+        let unavailable = PINRecoveryFlow.Step.failed(message: "PIN recovery is not available right now. Check your connection and try again.")
+        func makeUnknown() {
+            switch binding {
+            case .readFails: world.sessions.failAccountLoad = true
+            case .missing: world.sessions.accountID = nil
+            }
+        }
+        func makeKnown() {
+            world.sessions.failAccountLoad = false
+            world.sessions.accountID = "user_server"
+        }
+
+        // Before the code is sent.
+        makeUnknown()
+        coordinator.startPINRecovery()
+        await coordinator.pinRecovery?.sendCode()
+        #expect(coordinator.pinRecovery?.step == unavailable)
+        #expect(world.client.calls == 0)
+
+        // Before the PIN is replaced.
+        coordinator.cancelPINRecovery()
+        makeKnown()
+        coordinator.startPINRecovery()
+        let flow = try #require(coordinator.pinRecovery)
+        await flow.sendCode()
+        await flow.submitCode("123456")
+        flow.submitNewPIN("111111")
+        makeUnknown()
+        await flow.submitConfirmPIN("111111")
+
+        #expect(flow.step == unavailable)
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(try await world.setup.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked, "The old PIN is kept")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cancellingTheRecoverySignInFromAnAutoLockedHomeReturnsToTheGateWithModulesStopped() async throws {
+        let world = try await RecoveryWorld.ready()
+        defer { world.tearDown() }
+        let coordinator = world.coordinator
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        #expect(world.modules.stops == 0, "The lock keeps the modules running")
+        world.sessions.tokens = nil
+        coordinator.startPINRecovery()
+        await coordinator.pinRecovery?.sendCode()
+        world.auth.cancelSignIn = true
+
+        await coordinator.signInForPINRecovery()
+
+        // Accepted: as for any sign-in, the workspace was left as soon as sign-in began.
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "The same gate")
+        #expect(world.modules.stops == 1)
+        await coordinator.submitUnlockPIN("004286")
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(world.modules.starts == 2, "The unlock starts the workspace again")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSaveWithTheCoordinatorGoneNeverShowsDone() async throws {
+        let world = try await RecoveryWorld.ready()
+        defer { world.tearDown() }
+        weak var gone: RootCoordinator?
+        let flow: PINRecoveryFlow
+        do {
+            let coordinator = world.restartedCoordinator()
+            await coordinator.restore()
+            coordinator.startPINRecovery()
+            flow = try #require(coordinator.pinRecovery)
+            gone = coordinator
+        }
+        #expect(gone == nil, "Only the flow is left")
+        await flow.sendCode()
+        await flow.submitCode("123456")
+        flow.submitNewPIN("111111")
+        await flow.submitConfirmPIN("111111")
+
+        #expect(flow.step != .done)
+        #expect(try await world.setup.unlock(accountID: "user_server", workspaceID: Self.workspaceID, pin: "004286") == .unlocked, "Nothing was saved")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRefusedRefreshDuringStartAsksForSignIn() async throws {
+        let world = try await RecoveryWorld.ready()
+        defer { world.tearDown() }
+        let server = RecoveryFakeServer()
+        server.responses = [(401, "{}", nil)]
+        world.auth.rejectRefresh = true
+        let coordinator = world.restartedCoordinator(recoveryClient: { HTTPPINRecoveryClient(authSession: $0, apiURL: URL(string: "https://api.example.com")!, send: server.send) })
+        await coordinator.restore()
+
+        coordinator.startPINRecovery()
+        await coordinator.pinRecovery?.sendCode()
+
+        #expect(coordinator.pinRecovery?.step == .signInRequired(message: "Your session has ended. Sign in first, then enter your PIN or choose Forgot PIN."))
+        #expect(world.auth.refreshCount == 1, "Tokens were saved; WorkOS refused their refresh")
+        #expect(server.requests.count == 1)
     }
 
     @Test(.timeLimit(.minutes(1))) func cancellingTheSignInFromRecoveryReturnsToTheGate() async throws {
@@ -883,18 +998,20 @@ struct ReplacePINTests {
     }
 
     /// A new process over the same stores: the next `restore()` shows the gate with nothing running.
-    func restartedCoordinator(setup: (any LocalSetupServicing)? = nil) -> RootCoordinator {
-        Self.makeCoordinator(sessions: sessions, auth: auth, bootstrap: bootstrap, setup: setup ?? self.setup, modules: modules, client: client)
+    /// `recoveryClient`, when set, builds the Forgot PIN client over this coordinator's own session (for the HTTP adapter).
+    func restartedCoordinator(setup: (any LocalSetupServicing)? = nil, recoveryClient: ((AuthSession) -> any PINRecoveryClient)? = nil) -> RootCoordinator {
+        Self.makeCoordinator(sessions: sessions, auth: auth, bootstrap: bootstrap, setup: setup ?? self.setup, modules: modules, client: client, recoveryClient: recoveryClient)
     }
 
     func tearDown() { try? FileManager.default.removeItem(at: root) }
 
-    private static func makeCoordinator(sessions: RecoveryStubSessions, auth: RecoveryStubAuth, bootstrap: RecoveryStubBootstrap, setup: any LocalSetupServicing, modules: RecoveryModuleSpy, client: ScriptedRecoveryClient) -> RootCoordinator {
+    private static func makeCoordinator(sessions: RecoveryStubSessions, auth: RecoveryStubAuth, bootstrap: RecoveryStubBootstrap, setup: any LocalSetupServicing, modules: RecoveryModuleSpy, client: ScriptedRecoveryClient, recoveryClient: ((AuthSession) -> any PINRecoveryClient)? = nil) -> RootCoordinator {
         let installations = RecoveryStubInstallations()
         let authSession = AuthSession(auth: auth, sessions: sessions, installations: installations, bootstrap: bootstrap)
         // The scripted client asks the real session first, so an ended session reaches the flow as it would from the server adapter.
         client.authSession = authSession
-        return RootCoordinator(authSession: authSession, setup: setup, modules: modules, pinRecoveryServices: PINRecoveryServices(client: client, installations: installations))
+        let used = recoveryClient?(authSession) ?? client
+        return RootCoordinator(authSession: authSession, setup: setup, modules: modules, pinRecoveryServices: PINRecoveryServices(client: used, installations: installations))
     }
 }
 
@@ -1010,7 +1127,12 @@ struct VerifyCall: Equatable {
     func save(_ tokens: AuthTokens) async throws { self.tokens = tokens }
     func load() async throws -> AuthTokens? { tokens }
     func saveAccountID(_ accountID: String?) async throws { self.accountID = accountID }
-    func loadAccountID() async throws -> String? { accountID }
+    /// Reading the account binding fails, like a Keychain error.
+    var failAccountLoad = false
+    func loadAccountID() async throws -> String? {
+        if failAccountLoad { throw URLError(.cannotOpenFile) }
+        return accountID
+    }
     func clear() async throws {
         tokens = nil
         accountID = nil

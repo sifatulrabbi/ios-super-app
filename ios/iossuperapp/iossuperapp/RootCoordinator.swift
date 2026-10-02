@@ -124,6 +124,8 @@ import Observation
         await leaving?.value
         guard operation.isCurrent else { return }
         let outcome = await authSession.signIn(isCurrent: { operation.isCurrent }, willBootstrap: { state = .bootstrapping })
+        // Assumes `.cancelled` comes only from the person closing the WorkOS sheet, before anything is saved: the
+        // session and its account binding are as they were, so the gate's account can still unlock there.
         if case .cancelled = outcome, let gate = gateOnCancel {
             if operation.isCurrent {
                 expectedAccount = nil
@@ -131,6 +133,9 @@ import Observation
             }
             return
         }
+        // Any other failure of a `gateOnCancel` sign-in lands on a signed-out or error screen with the gate's
+        // `activeAccountID` and `activeAccountEmail` still set. Harmless: the next confirmed sign-in overwrites both, and
+        // every reader that acts on them (signOut, unlock, Forgot PIN, the session check) needs `.home` or `.locked`.
         await apply(outcome, operation: operation, cancelled: .signedOut)
     }
 
@@ -692,9 +697,11 @@ import Observation
         guard case let .locked(workspaceID, _) = state, let accountID = activeAccountID, let services = pinRecoveryServices else { return }
         pinRecovery?.cancel()
         pinRecovery = PINRecoveryFlow(accountID: accountID, workspaceID: workspaceID, email: activeAccountEmail, services: services, log: log, sessionMatches: { [weak self] in
-            await self?.sessionBelongs(to: accountID) == true
+            await self?.sessionMatch(for: accountID) ?? .unknown
         }, complete: { [weak self] flow, pin in
-            try await self?.finishPINRecovery(flow, pin: pin)
+            // With the coordinator gone nothing was saved, so the flow must not reach `.done`.
+            guard let self else { throw CancellationError() }
+            try await self.finishPINRecovery(flow, pin: pin)
         })
     }
 
@@ -706,16 +713,18 @@ import Observation
 
     /// The session ended: sign in first (V1 spec story 23). Expects the gate's account, so signing in as another one
     /// says so; the same account comes back to its PIN gate, where the person enters the PIN or chooses Forgot PIN.
-    /// Closing the sign-in also returns to that gate, not to the signed-out picker.
+    /// Closing the sign-in returns to the same gate, not the signed-out picker; the workspace was already left when
+    /// sign-in began (its modules stopped, its pending iOS alerts removed, its navigation reset), as for any sign-in.
     func signInForPINRecovery() async {
         guard let flow = pinRecovery, erasingAccountID == nil else { return }
         accountMismatchNotice = nil
         await performSignIn(expecting: flow.accountID, gateOnCancel: (flow.accountID, flow.workspaceID))
     }
 
-    /// Whether the saved session is still bound to `accountID`. A read that fails counts as no.
-    private func sessionBelongs(to accountID: String) async -> Bool {
-        (try? await authSession.savedAccountID()) == accountID
+    /// Whom the saved session is bound to, compared with `accountID`. A read that fails, or no saved binding, is unknown.
+    private func sessionMatch(for accountID: String) async -> PINRecoveryFlow.SessionMatch {
+        guard let saved = try? await authSession.savedAccountID() else { return .unknown }
+        return saved == accountID ? .matches : .otherAccount
     }
 
     /// The new PIN replaces the old one even if the gate went meanwhile: the person proved the account email and chose
@@ -723,9 +732,9 @@ import Observation
     /// workspace still running behind it comes straight back.
     private func finishPINRecovery(_ flow: PINRecoveryFlow, pin: String) async throws {
         let accountID = flow.accountID, workspaceID = flow.workspaceID
-        // Defense in depth: the code was verified under this session, but a session now bound to another account must
-        // not replace this account's PIN.
-        guard await sessionBelongs(to: accountID) else { throw PINRecoveryError.otherAccountSignedIn }
+        // Defense in depth: the code was verified under this session, but a session now bound to another account, or
+        // whose account can't be told, must not replace this account's PIN.
+        if let refusal = await sessionMatch(for: accountID).refusal { throw refusal }
         try await setup.replacePIN(accountID: accountID, workspaceID: workspaceID, pin: pin)
         guard pinRecovery === flow, case .locked(workspaceID, _) = state, activeAccountID == accountID else { return }
         let operation = generations.next()

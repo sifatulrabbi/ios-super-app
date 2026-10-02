@@ -212,6 +212,23 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
         case savedButLocked(message: String)
     }
 
+    /// Whom the saved session belongs to, compared with the gate's account.
+    nonisolated enum SessionMatch: Equatable, Sendable {
+        case matches
+        case otherAccount
+        /// The binding could not be read, or none is saved. Still refused, but as a passing problem, not another account.
+        case unknown
+
+        /// The error that refuses to go on; nil when it matches.
+        var refusal: PINRecoveryError? {
+            switch self {
+            case .matches: nil
+            case .otherAccount: .otherAccountSignedIn
+            case .unknown: .unavailable
+            }
+        }
+    }
+
     let accountID: String
     let workspaceID: String
     /// The account email the code goes to, for the confirm step; nil when none is saved.
@@ -223,7 +240,7 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
     private let client: any PINRecoveryClient
     private let installations: any InstallationStore
     private let log: DiagnosticLog?
-    private let sessionMatches: () async -> Bool
+    private let sessionMatches: () async -> SessionMatch
     private let complete: (PINRecoveryFlow, String) async throws -> Void
     /// Every step that awaits takes one; cancelling or starting another makes the older ones stale.
     private let generations = Generations()
@@ -233,9 +250,9 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
     private var hasSentCode = false
     private var firstPIN: String?
 
-    /// `sessionMatches` says whether the saved session still belongs to `accountID`; it is asked before a code is sent.
+    /// `sessionMatches` says whom the saved session belongs to; it is asked before a code is sent.
     /// `log` records a failed save as a typed code only; nil logs nothing. `complete` gets this flow and the confirmed PIN.
-    init(accountID: String, workspaceID: String, email: String? = nil, services: PINRecoveryServices, log: DiagnosticLog? = nil, sessionMatches: @escaping () async -> Bool, complete: @escaping (PINRecoveryFlow, String) async throws -> Void) {
+    init(accountID: String, workspaceID: String, email: String? = nil, services: PINRecoveryServices, log: DiagnosticLog? = nil, sessionMatches: @escaping () async -> SessionMatch, complete: @escaping (PINRecoveryFlow, String) async throws -> Void) {
         self.accountID = accountID
         self.workspaceID = workspaceID
         self.email = email
@@ -259,10 +276,11 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
         step = .sending
         firstPIN = nil
         do {
-            // Defense in depth: a session that now belongs to another account must not spend this account's codes.
-            let matches = await sessionMatches()
+            // Defense in depth: a session that now belongs to another account, or whose account can't be told, must not
+            // spend this account's codes.
+            let match = await sessionMatches()
             guard operation.isCurrent else { return }
-            guard matches else { throw PINRecoveryError.otherAccountSignedIn }
+            if let refusal = match.refusal { throw refusal }
             let installationID = try await installations.installationID()
             guard operation.isCurrent else { return }
             let challenge = try await client.start(installationID: installationID)
