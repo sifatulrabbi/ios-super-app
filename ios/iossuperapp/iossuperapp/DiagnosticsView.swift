@@ -51,6 +51,7 @@ struct DiagnosticsView: View {
             .task(id: report) {
                 exportFile = report.flatMap { try? DiagnosticExport.write($0) }
             }
+            .onDisappear { DiagnosticExport.remove() }
             .task {
                 report = await diagnostics.report()
                 if let focus {
@@ -107,9 +108,9 @@ struct DiagnosticsView: View {
             }
             ForEach(Array(report.recentErrors.enumerated()), id: \.offset) { _, entry in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(entry.category): \(entry.code)").font(.footnote.monospaced())
+                    Text("\(entry.category.rawValue): \(entry.code)").font(.footnote.monospaced())
                         .accessibilityIdentifier("diagnosticsRecentError")
-                    if !entry.message.isEmpty { Text(entry.message).font(.caption).foregroundStyle(.secondary) }
+                    if let moduleID = entry.moduleID { Text(moduleID).font(.caption).foregroundStyle(.secondary) }
                     Text(Date(timeIntervalSince1970: Double(entry.time) / 1_000), format: .dateTime).font(.caption2).foregroundStyle(.secondary)
                 }
             }

@@ -1,10 +1,15 @@
 import Foundation
 import Synchronization
 import Testing
+import ModuleKit
+import ModuleHost
 @testable import iossuperapp
 
-/// The diagnostic log: bounded on disk, redacted before it is written, and read back newest first.
+/// The diagnostic log: typed entries only, bounded on disk, read back newest first and per account.
 struct DiagnosticLogTests {
+    static let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    static let otherWorkspaceID = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+
     private func directory() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("isa28-\(UUID().uuidString)", isDirectory: true) }
 
     private func bytesOnDisk(_ directory: URL) -> Int {
@@ -19,38 +24,42 @@ struct DiagnosticLogTests {
         let clock = Counter()
         let log = DiagnosticLog(directory: directory, now: { clock.next() })
 
-        await log.record(.info, category: "app", code: "launched")
-        await log.record(.warning, category: "session", code: "session_problem", message: "Could not restore Recents.")
-        await log.record(.error, category: "module", code: "startup_failed", message: "dev.fixture")
+        await log.record(.info, .setup, .localSetupError)
+        await log.record(.warning, .session, .sessionProblem)
+        await log.record(.error, .module, DiagnosticLog.Code(.startupFailed), moduleID: ModuleID("dev.fixture"))
 
-        let recent = await log.recent(minimumLevel: .warning, limit: 10)
+        let recent = await log.recent(minimumLevel: .warning, limit: 10, workspaceID: nil)
         #expect(recent.map(\.code) == ["startup_failed", "session_problem"])
-        #expect(recent.first?.message == "dev.fixture")
-        #expect(await log.recent(minimumLevel: .info, limit: 2).map(\.code) == ["startup_failed", "session_problem"])
+        #expect(recent.first?.moduleID == "dev.fixture")
+        #expect(await log.recent(minimumLevel: .debug, limit: 2, workspaceID: nil).map(\.code) == ["startup_failed", "session_problem"])
     }
 
-    @Test func aMessageIsRedactedBeforeItIsWritten() async throws {
+    /// From the ISA-28 review: one account's Diagnostics showed and exported another account's entries.
+    @Test func eachAccountSeesItsOwnEntriesAndTheAppWideOnes() async {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = DiagnosticLog(directory: directory)
 
-        await log.record(.error, category: "auth", code: "refresh_failed", message: "Bearer abc123 for someone@example.com, pin 004286")
+        await log.record(.error, .module, DiagnosticLog.Code(.startupFailed), workspaceID: Self.workspaceID)
+        await log.record(.error, .module, DiagnosticLog.Code(.startupTimeout), workspaceID: Self.otherWorkspaceID)
+        await log.record(.error, .setup, .localSetupError)
 
-        let onDisk = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        for secret in ["abc123", "someone@example.com", "004286"] { #expect(!onDisk.contains(secret)) }
-        #expect(onDisk.contains("refresh_failed"))
+        #expect(await log.recent(minimumLevel: .debug, limit: 10, workspaceID: Self.workspaceID).map(\.code) == ["local_setup_error", "startup_failed"])
+        #expect(await log.recent(minimumLevel: .debug, limit: 10, workspaceID: nil).map(\.code) == ["local_setup_error"])
     }
 
-    @Test func codesAndCategoriesCannotCarryFreeText() async {
+    @Test func anInvalidModuleOrWorkspaceIDIsDroppedNotWritten() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = DiagnosticLog(directory: directory)
 
-        await log.record(.error, category: "module free text", code: "token=abc /Users/me")
+        await log.record(.error, .module, DiagnosticLog.Code(.startupFailed), moduleID: ModuleID("not a module"), workspaceID: "token-abc123")
 
-        let entry = await log.recent(minimumLevel: .debug, limit: 1).first
-        #expect(entry?.category == "invalid")
-        #expect(entry?.code == "invalid")
+        let entry = await log.recent(minimumLevel: .debug, limit: 1, workspaceID: nil).first
+        #expect(entry?.moduleID == nil)
+        #expect(entry?.workspaceID == nil)
+        let onDisk = try String(contentsOf: directory.appendingPathComponent("log-0.jsonl"), encoding: .utf8)
+        #expect(!onDisk.contains("token-abc123"))
     }
 
     @Test func theLogStaysWithinTwoFilesAndDropsTheOldestEntries() async {
@@ -59,28 +68,43 @@ struct DiagnosticLogTests {
         let clock = Counter()
         let log = DiagnosticLog(directory: directory, maxFileBytes: 2_000, now: { clock.next() })
 
-        for index in 0..<200 { await log.record(.error, category: "test", code: "entry_\(index)", message: String(repeating: "x", count: 40)) }
+        for _ in 0..<200 { await log.record(.error, .module, DiagnosticLog.Code(.startupFailed), moduleID: ModuleID("dev.fixture")) }
+        await log.record(.error, .setup, .localSetupError)
 
         #expect(bytesOnDisk(directory) <= 2 * 2_000)
         #expect(Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).isSubset(of: ["log-0.jsonl", "log-1.jsonl"]))
-        let recent = await log.recent(minimumLevel: .debug, limit: 1_000)
-        #expect(recent.first?.code == "entry_199", "The newest survives")
-        #expect(!recent.contains { $0.code == "entry_0" }, "The oldest was rotated out")
+        let recent = await log.recent(minimumLevel: .debug, limit: 1_000, workspaceID: nil)
+        #expect(recent.first?.code == "local_setup_error", "The newest survives")
+        #expect(recent.count < 201, "The oldest were rotated out")
+        #expect(recent.last.map { $0.time > 1 } == true)
     }
 
-    @Test func aDamagedLineIsSkippedNotFatal() async throws {
+    /// From the ISA-28 review: a line cut off by a crash swallowed the next entry, and a split UTF-8 character hid the file.
+    @Test func aDamagedLineLosesOnlyItself() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = DiagnosticLog(directory: directory)
-        await log.record(.error, category: "a", code: "first")
+        await log.record(.error, .setup, .localSetupError)
         let file = directory.appendingPathComponent("log-0.jsonl")
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
-        try handle.write(contentsOf: Data("{not json\n".utf8))
+        try handle.write(contentsOf: Data("{\"time\":5,\"lev".utf8) + Data([0xE2, 0x82]))
         try handle.close()
-        await log.record(.error, category: "a", code: "second")
+        await log.record(.warning, .session, .sessionProblem)
 
-        #expect(await log.recent(minimumLevel: .debug, limit: 10).map(\.code) == ["second", "first"])
+        #expect(await log.recent(minimumLevel: .debug, limit: 10, workspaceID: nil).map(\.code) == ["session_problem", "local_setup_error"])
+    }
+
+    @Test func theFirstWriteNeverRemovesAnOlderFile() async throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"{"time":1,"level":"error","category":"setup","code":"local_setup_error"}"#.utf8 + [0x0A]).write(to: directory.appendingPathComponent("log-1.jsonl"))
+        let log = DiagnosticLog(directory: directory, maxFileBytes: 10)
+
+        await log.record(.warning, .session, .sessionProblem)
+
+        #expect(await log.recent(minimumLevel: .debug, limit: 10, workspaceID: nil).map(\.code) == ["session_problem", "local_setup_error"])
     }
 }
 

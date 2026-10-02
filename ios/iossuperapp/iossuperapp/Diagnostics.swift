@@ -69,6 +69,9 @@ nonisolated struct DiagnosticReport: Codable, Equatable, Sendable {
 nonisolated enum DiagnosticExport {
     static let cap = 512 * 1_024
 
+    /// Even with every log entry and migration row dropped, the report didn't fit.
+    struct TooLarge: Error {}
+
     static func encode(_ report: DiagnosticReport, cap: Int = cap) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -89,26 +92,24 @@ nonisolated enum DiagnosticExport {
             trimmed.omittedEntries = omitted
             data = try encoder.encode(trimmed)
         }
+        guard data.count <= cap else { throw TooLarge() }
         return data
     }
 
-    /// Writes the export to a temporary file named for the share sheet.
+    /// The one export file, replaced on every write and removed when Diagnostics closes, so exports never pile up.
+    static func fileURL(in directory: URL = FileManager.default.temporaryDirectory) -> URL {
+        directory.appendingPathComponent("diagnostics-export", isDirectory: true).appendingPathComponent("diagnostics.json")
+    }
+
     static func write(_ report: DiagnosticReport, to directory: URL = FileManager.default.temporaryDirectory) throws -> URL {
-        let url = directory.appendingPathComponent("diagnostics-\(report.generatedAtMilliseconds).json")
+        let url = fileURL(in: directory)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try encode(report).write(to: url, options: .atomic)
         return url
     }
-}
 
-/// Which modules just failed, so each failure is logged once, as it happens.
-nonisolated enum ModuleFailureEvents {
-    static func newFailures(old: [ModuleTile], new: [ModuleTile]) -> [(ModuleID, ModuleFailure)] {
-        let before = Dictionary(old.map { ($0.descriptor.id, $0.health) }, uniquingKeysWith: { first, _ in first })
-        return new.compactMap { tile in
-            guard case .failed(let failure) = tile.health else { return nil }
-            if case .failed = before[tile.descriptor.id] { return nil }
-            return (tile.descriptor.id, failure)
-        }
+    static func remove(in directory: URL = FileManager.default.temporaryDirectory) {
+        try? FileManager.default.removeItem(at: fileURL(in: directory))
     }
 }
 
@@ -173,7 +174,7 @@ nonisolated struct DiagnosticsCollector: Sendable {
             shell: shell,
             migrations: migrations,
             problems: problems,
-            recentErrors: await log?.recent(minimumLevel: .warning, limit: Self.recentErrorLimit) ?? []
+            recentErrors: await log?.recent(minimumLevel: .warning, limit: Self.recentErrorLimit, workspaceID: account?.workspaceID) ?? []
         )
     }
 

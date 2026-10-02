@@ -15,14 +15,18 @@ struct ContentView: View {
             let composition = UITestComposition.make()
             _coordinator = State(initialValue: composition.coordinator)
             _host = State(initialValue: composition.host)
-            _diagnostics = State(initialValue: DiagnosticsService(host: composition.host, rootURL: composition.rootURL))
+            let diagnostics = DiagnosticsService(host: composition.host, rootURL: composition.rootURL)
+            Self.logFailures(of: composition.host, to: diagnostics.log)
+            _diagnostics = State(initialValue: diagnostics)
             return
         }
         #endif
         let rootURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalStore", isDirectory: true)
         let host = ModuleHost(registry: AppModules.registry(), loggerSubsystem: Bundle.main.bundleIdentifier ?? "iossuperapp", systemNotifications: UserNotificationsAdapter())
         _host = State(initialValue: host)
-        _diagnostics = State(initialValue: DiagnosticsService(host: host, rootURL: rootURL))
+        let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
+        Self.logFailures(of: host, to: diagnostics.log)
+        _diagnostics = State(initialValue: diagnostics)
         _coordinator = State(initialValue: RootCoordinator(
             auth: WorkOSAuthProvider(),
             sessions: KeychainSessionStore(),
@@ -49,21 +53,23 @@ struct ContentView: View {
         }
         .onChange(of: coordinator.state, initial: true) { _, state in
             if case .home = state { NotificationPresenter.shared.setUnlocked(true) } else { NotificationPresenter.shared.setUnlocked(false) }
-            if case .localSetupError = state { Task { await diagnostics.log.record(.error, category: "setup", code: "local_setup_error") } }
-        }
-        // What Diagnostics shows as recent errors. Modules never write here: their failures are logged as codes by the shell.
-        .onChange(of: host.tiles) { old, new in
-            let workspaceID = host.account?.workspaceID
-            for (id, failure) in ModuleFailureEvents.newFailures(old: old, new: new) {
-                Task { await diagnostics.log.record(.error, category: "module", code: failure.code.rawValue, message: id.rawValue, workspaceID: workspaceID) }
-            }
+            if case .localSetupError = state { Task { await diagnostics.log.record(.error, .setup, .localSetupError) } }
         }
         .onChange(of: host.sessionProblem) { _, problem in
-            if let problem { Task { await diagnostics.log.record(.warning, category: "session", code: "session_problem", message: problem) } }
+            let workspaceID = host.account?.workspaceID
+            if problem != nil { Task { await diagnostics.log.record(.warning, .session, .sessionProblem, workspaceID: workspaceID) } }
         }
         .onChange(of: scenePhase) { _, phase in
             // A normal trip to the background proves running modules really used their storage; a crash never gets here.
             if phase == .background { Task { await host.confirmRunningModules() } }
+        }
+    }
+
+    /// What Diagnostics shows as recent errors: the host reports each failed start once, and it is logged as a code.
+    private static func logFailures(of host: ModuleHost, to log: DiagnosticLog) {
+        host.onModuleFailure = { [weak host] id, failure in
+            let workspaceID = host?.account?.workspaceID
+            Task { await log.record(.error, .module, DiagnosticLog.Code(failure.code), moduleID: id, workspaceID: workspaceID) }
         }
     }
 

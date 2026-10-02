@@ -103,6 +103,9 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private var sessionsByModule: [ModuleID: ModuleSessionRecord] = [:]
     /// The open workspace's Notification Center: the Notifications screen and the unread count on Home.
     public let notifications = ShellNotifications()
+    /// Called once each time a module's start fails or times out, with its failure (its code is safe to log; its message
+    /// may hold paths). The app's diagnostic log listens here rather than diffing tiles, which can miss a quick repeat.
+    public var onModuleFailure: (@MainActor (ModuleID, ModuleFailure) -> Void)?
     /// iOS notification permission and delivery, for the Permissions screen and the modules' services.
     public let systemNotifications: any SystemNotifications
 
@@ -596,7 +599,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             },
             onActivityTitle: { [weak self] id, title in self?.setActivityTitle(title, for: id) },
             onFullScreen: { [weak self] id, on in self?.requestFullScreen(on, for: id) },
-            onNotificationPosted: { [weak self] in self?.notifications.didPost() }
+            onNotificationPosted: { [weak self] in self?.notifications.didPost() },
+            onFailure: { [weak self] id, failure in self?.onModuleFailure?(id, failure) }
         )
         lanes[id] = lane
         return lane
@@ -629,6 +633,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private let onActivityTitle: @MainActor (ModuleID, String?) -> Void
     private let onFullScreen: @MainActor (ModuleID, Bool) -> Void
     private let onNotificationPosted: @MainActor @Sendable () -> Void
+    private let onFailure: @MainActor (ModuleID, ModuleFailure) -> Void
 
     /// The open run: from building the instance until it is closed, right before `stop()`.
     private var run: ModuleRun?
@@ -658,7 +663,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         onReturnHome: @escaping @MainActor (ModuleID) -> Void,
         onActivityTitle: @escaping @MainActor (ModuleID, String?) -> Void,
         onFullScreen: @escaping @MainActor (ModuleID, Bool) -> Void,
-        onNotificationPosted: @escaping @MainActor @Sendable () -> Void
+        onNotificationPosted: @escaping @MainActor @Sendable () -> Void,
+        onFailure: @escaping @MainActor (ModuleID, ModuleFailure) -> Void
     ) {
         self.entry = entry
         self.startupLimit = startupLimit
@@ -671,6 +677,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         self.onActivityTitle = onActivityTitle
         self.onFullScreen = onFullScreen
         self.onNotificationPosted = onNotificationPosted
+        self.onFailure = onFailure
     }
 
     var health: ModuleHealth {
@@ -740,6 +747,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         lastFailure = failure
         state = newState
         onChange()
+        if let failure { onFailure(entry.descriptor.id, failure) }
     }
 
     private func runStart(in workspace: any ModuleWorkspace, epoch: Int) async {

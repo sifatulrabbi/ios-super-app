@@ -1,8 +1,13 @@
 import Foundation
+import ModuleKit
+import ModuleHost
 
 /// The app's diagnostic log: structured JSON lines in two rotating files, so it never grows past `2 × maxFileBytes`.
-/// Messages are redacted before they are written, and codes and categories are reduced to a safe alphabet, so nothing a
-/// module or a server says can carry a secret onto disk. One actor writes, so lines never interleave.
+///
+/// It holds no free text. Every field is typed: a category, a code built only from the shell's own enums and constants,
+/// an optional module ID, and a workspace ID, each validated. Nothing a server, a module, or the user typed can reach the
+/// file, so there is nothing to redact (a regex redactor was tried first and leaked JSON-quoted and camelCase secrets;
+/// ISA-28 review). One actor writes, so lines never interleave.
 actor DiagnosticLog {
     enum Level: String, Codable, Comparable, Sendable {
         case debug, info, warning, error
@@ -11,12 +16,29 @@ actor DiagnosticLog {
         static func < (lhs: Level, rhs: Level) -> Bool { lhs.rank < rhs.rank }
     }
 
+    enum Category: String, Codable, Sendable {
+        case module, setup, session
+    }
+
+    /// A code the shell defines. There is no initializer from arbitrary text.
+    struct Code: Equatable, Sendable {
+        let rawValue: String
+
+        private init(constant: String) { rawValue = constant }
+        init(_ failure: ModuleFailure.Code) { rawValue = failure.rawValue }
+
+        static let localSetupError = Code(constant: "local_setup_error")
+        static let sessionProblem = Code(constant: "session_problem")
+    }
+
     struct Entry: Codable, Equatable, Sendable {
         var time: Int64
         var level: Level
-        var category: String
+        var category: Category
         var code: String
-        var message: String
+        /// The module the entry is about, when there is one.
+        var moduleID: String?
+        /// The account it happened in; entries without one are app-wide.
         var workspaceID: String?
     }
 
@@ -34,36 +56,52 @@ actor DiagnosticLog {
     private var previous: URL { directory.appendingPathComponent("log-1.jsonl") }
 
     /// Best effort: a log that can't be written must never break what it is logging.
-    func record(_ level: Level, category: String, code: String, message: String = "", workspaceID: String? = nil) {
-        let entry = Entry(time: now(), level: level, category: ShellModuleWorkspace.safeCode(category), code: ShellModuleWorkspace.safeCode(code), message: Redactor.redact(message), workspaceID: workspaceID.map(ShellModuleWorkspace.safeCode))
+    func record(_ level: Level, _ category: Category, _ code: Code, moduleID: ModuleID? = nil, workspaceID: String? = nil) {
+        let entry = Entry(
+            time: now(),
+            level: level,
+            category: category,
+            code: code.rawValue,
+            moduleID: moduleID.flatMap { $0.isValid ? $0.rawValue : nil },
+            workspaceID: workspaceID.flatMap { ULID.isCanonical($0) ? $0 : nil }
+        )
         guard var line = try? JSONEncoder().encode(entry) else { return }
         line.append(0x0A)
         let files = FileManager.default
         try? files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        let size = (try? files.attributesOfItem(atPath: current.path)[.size] as? Int) ?? 0
-        if size + line.count > maxFileBytes {
+        // Read-write: the last byte is checked below, and a write-only handle can't read it.
+        guard let handle = try? FileHandle(forUpdating: current) else {
+            try? line.write(to: current, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return
+        }
+        let size = (try? handle.seekToEnd()) ?? 0
+        if size > 0, Int(size) + line.count > maxFileBytes {
+            try? handle.close()
             try? files.removeItem(at: previous)
             try? files.moveItem(at: current, to: previous)
-        }
-        if files.fileExists(atPath: current.path), let handle = try? FileHandle(forWritingTo: current) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: line)
-        } else {
             try? line.write(to: current, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return
         }
+        defer { try? handle.close() }
+        // A crash mid-write can leave a line without its end; start on a fresh line so only that one entry is lost.
+        if size > 0, (try? handle.seek(toOffset: size - 1)) != nil, let last = try? handle.read(upToCount: 1), last != Data([0x0A]) {
+            line.insert(0x0A, at: 0)
+        }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: line)
     }
 
-    /// The newest entries at or above `minimumLevel`. Unreadable lines are skipped.
-    func recent(minimumLevel: Level, limit: Int) -> [Entry] {
+    /// The newest entries at or above `minimumLevel` that are app-wide or belong to `workspaceID`, so one account's
+    /// Diagnostics never shows another's. Unreadable lines are skipped, one at a time.
+    func recent(minimumLevel: Level, limit: Int, workspaceID: String?) -> [Entry] {
         let decoder = JSONDecoder()
-        let lines = [previous, current].flatMap { file -> [Substring] in
-            guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
-            return text.split(separator: "\n")
+        let lines = [previous, current].flatMap { file -> [Data] in
+            guard let data = try? Data(contentsOf: file) else { return [] }
+            return data.split(separator: 0x0A).map { Data($0) }
         }
         return lines.reversed().lazy
-            .compactMap { try? decoder.decode(Entry.self, from: Data($0.utf8)) }
-            .filter { $0.level >= minimumLevel }
+            .compactMap { try? decoder.decode(Entry.self, from: $0) }
+            .filter { $0.level >= minimumLevel && ($0.workspaceID == nil || $0.workspaceID == workspaceID) }
             .prefix(limit)
             .map { $0 }
     }
