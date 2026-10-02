@@ -296,6 +296,7 @@ extension RootCoordinatorTests {
         #expect(modules.signedOut.map(\.workspaceID) == [Self.workspaceID])
         #expect(modules.signedOut.map(\.erased) == [false])
         #expect(await setup.erased.isEmpty, "The workspace and PIN stay")
+        #expect(modules.cleanups.isEmpty, "Keeping the data keeps the modules' external data too")
         #expect(coordinator.rememberedAccounts.map(\.workspaceID) == [Self.workspaceID], "It is offered in the picker")
     }
 
@@ -330,6 +331,136 @@ extension RootCoordinatorTests {
         #expect(await setup.erased == [Self.workspaceID])
         // Alerts go before the session is cleared; the log is purged only once the erase succeeded.
         #expect(modules.signedOut.map(\.erased) == [false, true])
+    }
+
+    /// ISA-33: erasing also removes what modules keep outside the account's folder. The cleanups run after the session
+    /// is gone and the modules have stopped, and before the folder goes, so a crash partway leaves the account in place
+    /// and erasing it again runs them again. After the folder's rename, nothing on the next launch would know to run them.
+    @Test func eraseSignOutCleansUpModulesExternalDataOnceAfterTheSessionEndsAndBeforeTheFolderGoes() async {
+        let setup = StubLocalSetup()
+        await setup.setRemembered(Self.remembered)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules)
+        await coordinator.restore()
+        await coordinator.submitUnlockPIN("004286")
+        var seen: (stops: Int, sessionSaved: Bool, erased: [String])?
+        modules.onCleanup = { [modules] in seen = (modules.stops, sessions.saved != nil, await setup.erased) }
+
+        await coordinator.signOut(eraseData: true)
+
+        #expect(modules.cleanups.map(\.accountID) == ["user_server"])
+        #expect(modules.cleanups.map(\.workspaceID) == [Self.workspaceID])
+        #expect(seen?.stops == 1, "The modules had stopped")
+        #expect(seen?.sessionSaved == false, "The session was already gone")
+        #expect(seen?.erased == [], "The account's folder was still there")
+        #expect(await setup.erased == [Self.workspaceID])
+    }
+
+    /// The cleanups ran but the folder couldn't go: the account stays, and erasing it again runs them again, which is why
+    /// they must be idempotent.
+    @Test func aFailedEraseAfterTheCleanupsKeepsTheAccountForAnotherTry() async {
+        let setup = StubLocalSetup()
+        await setup.setEraseError(.damagedWorkspace)
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: TestClock(), modules: modules, setup: setup)
+
+        await coordinator.signOut(eraseData: true)
+
+        #expect(modules.cleanups.count == 1)
+        #expect(await setup.erased.isEmpty)
+        #expect(coordinator.state == .localSetupError)
+    }
+
+    @Test func thePickersXCleansUpOnlyThatAccountsExternalDataBeforeErasingIt() async throws {
+        let setup = StubLocalSetup()
+        let modules = ModuleStartSpy(setup: nil)
+        let first = RememberedAccountSummary(accountID: "user_one", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        let second = RememberedAccountSummary(accountID: "user_two", workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ", createdAtMilliseconds: 2)
+        await setup.setAccounts([first, second])
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules)
+        var erasedAtCleanup: [String]?
+        modules.onCleanup = { erasedAtCleanup = await setup.erased }
+
+        try await coordinator.eraseRememberedAccount(first)
+
+        #expect(modules.cleanups.map(\.accountID) == ["user_one"])
+        #expect(modules.cleanups.map(\.workspaceID) == [Self.workspaceID])
+        #expect(erasedAtCleanup == [], "Before the folder goes")
+        #expect(modules.stops == 0, "No workspace is open to stop")
+    }
+
+    /// From the ISA-33 review: the cleanups can take up to the host's limit while the screen still shows the picker, so
+    /// the same row could be tapped to sign in, or erased again, mid-erase.
+    @Test func whileThePickersXIsErasingTheRowIgnoresASignInAndAnotherErase() async throws {
+        let setup = StubLocalSetup()
+        let auth = StubAuth()
+        let modules = ModuleStartSpy(setup: nil)
+        let first = RememberedAccountSummary(accountID: "user_one", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        let second = RememberedAccountSummary(accountID: "user_two", workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ", createdAtMilliseconds: 2)
+        await setup.setAccounts([first, second])
+        let coordinator = RootCoordinator(auth: auth, sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules)
+        var held: CheckedContinuation<Void, Never>?
+        modules.onCleanup = { await withCheckedContinuation { held = $0 } }
+
+        let erasing = Task { try await coordinator.eraseRememberedAccount(first) }
+        while held == nil { await Task.yield() }
+        #expect(coordinator.erasingAccountID == "user_one")
+
+        try await coordinator.eraseRememberedAccount(first)
+        try await coordinator.eraseRememberedAccount(second)
+        await coordinator.signIn(expecting: first)
+
+        #expect(auth.signInCount == 0, "The erasing row's sign-in is ignored")
+        #expect(coordinator.state == .signedOut)
+        #expect(modules.cleanups.map(\.accountID) == ["user_one"], "No second erase started")
+        held?.resume()
+        try await erasing.value
+        #expect(coordinator.erasingAccountID == nil)
+        #expect(await setup.erased == [Self.workspaceID])
+        await coordinator.signIn(expecting: second)
+        #expect(auth.signInCount == 1, "Other rows sign in as usual once it ends")
+    }
+
+    /// From the ISA-33 review: WorkOS decides who signs in, so a plain sign-in or another row's could turn out to be the
+    /// account being erased. Every sign-in waits for the erase to end.
+    @Test func whileThePickersXIsErasingEverySignInIsIgnored() async throws {
+        let setup = StubLocalSetup()
+        let auth = StubAuth()
+        let modules = ModuleStartSpy(setup: nil)
+        let first = RememberedAccountSummary(accountID: "user_one", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        let second = RememberedAccountSummary(accountID: "user_two", workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ", createdAtMilliseconds: 2)
+        await setup.setAccounts([first, second])
+        let coordinator = RootCoordinator(auth: auth, sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules)
+        var held: CheckedContinuation<Void, Never>?
+        modules.onCleanup = { await withCheckedContinuation { held = $0 } }
+        let erasing = Task { try await coordinator.eraseRememberedAccount(first) }
+        while held == nil { await Task.yield() }
+
+        await coordinator.signIn()
+        await coordinator.signIn(expecting: second)
+
+        #expect(auth.signInCount == 0)
+        #expect(coordinator.state == .signedOut)
+        held?.resume()
+        try await erasing.value
+        await coordinator.signIn()
+        #expect(auth.signInCount == 1, "Signing in works again once the erase ends")
+    }
+
+    /// The guard ends even when the erase throws, so the row can be tried again.
+    @Test func aFailedPickerEraseReleasesTheRow() async throws {
+        let setup = StubLocalSetup()
+        await setup.setEraseError(.damagedWorkspace)
+        let account = RememberedAccountSummary(accountID: "user_one", workspaceID: Self.workspaceID, createdAtMilliseconds: 1)
+        await setup.setAccounts([account])
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+
+        await #expect(throws: (any Error).self) { try await coordinator.eraseRememberedAccount(account) }
+
+        #expect(coordinator.erasingAccountID == nil)
     }
 
     /// From the ISA-31 review: clearing the session last let a crash mid-erase reopen on a session the user had ended.
@@ -367,6 +498,7 @@ extension RootCoordinatorTests {
         #expect(await setup.erased.isEmpty)
         #expect(coordinator.state == .localSetupError)
         #expect(modules.signedOut.map(\.erased) == [false], "Only the alerts went; the log is kept")
+        #expect(modules.cleanups.isEmpty, "No module data goes either")
         #expect(sessions.saved != nil)
     }
 
@@ -415,11 +547,13 @@ extension RootCoordinatorTests {
         let sessions = StubSessions()
         sessions.accountID = "user_one"
         sessions.failClear = true
-        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: ModuleStartSpy(setup: nil))
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules)
 
         await #expect(throws: (any Error).self) { try await coordinator.eraseRememberedAccount(account) }
 
         #expect(await setup.erased.isEmpty)
+        #expect(modules.cleanups.isEmpty)
     }
 
     @Test func signingInAsADifferentAccountThanTheRowTappedSaysSo() async {
@@ -1205,6 +1339,14 @@ struct UnlockRequest: Equatable {
 
     var signedOut: [(workspaceID: String, erased: Bool)] = []
     func accountSignedOut(workspaceID: String, erased: Bool) async { signedOut.append((workspaceID, erased)) }
+
+    var cleanups: [(accountID: String, workspaceID: String)] = []
+    /// Runs inside the cleanup, so a test can see what was true at that moment.
+    var onCleanup: (() async -> Void)?
+    func cleanUpExternalData(accountID: String, workspaceID: String) async {
+        cleanups.append((accountID, workspaceID))
+        await onCleanup?()
+    }
 
     func stopModules() async {
         stops += 1

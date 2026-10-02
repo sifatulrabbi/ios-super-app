@@ -52,4 +52,14 @@ enum AppModules {
         await host.systemNotifications.removeAll(withPrefix: SystemNotificationRequest.accountPrefix(workspaceID: workspaceID))
         if erased { await log.purge(workspaceID: workspaceID) }
     }
+
+    /// Builds the account from its IDs alone, so it works for an account that isn't open. A cleanup that didn't finish is
+    /// logged app-wide, with no workspace ID: the erased account's own entries are purged right after, and a line tied to
+    /// it would be its data left behind. The module ID and code are all that's kept.
+    func cleanUpExternalData(accountID: String, workspaceID: String) async {
+        let problems = await host.cleanUpExternalData(for: AccountContext(workosUserID: accountID, workspaceID: workspaceID))
+        for (moduleID, problem) in problems.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            await log.record(.warning, .module, DiagnosticLog.Code(problem), moduleID: moduleID)
+        }
+    }
 }
