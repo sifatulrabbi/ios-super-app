@@ -11,6 +11,10 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// iOS's notification delegate, owned by the app's entry point; its route is the one Home takes taps from.
     private let notifications: NotificationPresenter
+    #if DEBUG
+    /// UI-test mode only: what was announced to VoiceOver, shown before Home so a UI test can read it.
+    @State private var announcements: UITestAnnouncementLog?
+    #endif
 
     init(notifications: NotificationPresenter) {
         self.notifications = notifications
@@ -21,6 +25,7 @@ struct ContentView: View {
             _host = State(initialValue: composition.host)
             Self.logFailures(of: composition.host, to: composition.diagnostics.log)
             _diagnostics = State(initialValue: composition.diagnostics)
+            _announcements = State(initialValue: composition.announcements)
             return
         }
         #endif
@@ -45,7 +50,8 @@ struct ContentView: View {
             presentations: UIKitPresentationDismissal(),
             pinRecoveryServices: PINRecoveryServices(client: HTTPPINRecoveryClient(authSession: authSession, apiURL: AppConfiguration.apiURL), installations: installations),
             sessionMonitor: SessionMonitor(authSession: authSession),
-            log: diagnostics.log
+            log: diagnostics.log,
+            announcer: VoiceOverAnnouncer()
         ))
     }
 
@@ -64,6 +70,18 @@ struct ContentView: View {
                 gate
             }
         }
+        #if DEBUG
+        // An inset, not an overlay, so it never covers (or takes a tap meant for) a control. Kept off Home and its shell.
+        .safeAreaInset(edge: .top) {
+            if let summary = announcements?.summary, !showsHome {
+                Text(summary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityValue(announcements?.messages.joined(separator: "\n") ?? "")
+                    .accessibilityIdentifier("uiTestAnnouncements")
+            }
+        }
+        #endif
         .preferredColorScheme(.dark)
         .task { await coordinator.restore() }
         .task(id: coordinator.state) {
@@ -93,6 +111,11 @@ struct ContentView: View {
                 break
             }
         }
+    }
+
+    private var showsHome: Bool {
+        if case .home = coordinator.state { return true }
+        return false
     }
 
     /// What Diagnostics shows as recent errors: the host reports each failed start once, and it is logged as a code.
@@ -216,23 +239,5 @@ struct ContentView: View {
         }
         .multilineTextAlignment(.center)
         .padding(28)
-    }
-}
-
-extension RootCoordinator.UnlockFeedback {
-    var isLockedOut: Bool {
-        if case .lockedOut = self { return true }
-        return false
-    }
-
-    var message: String {
-        switch self {
-        case .invalidFormat: return "Enter exactly six digits."
-        case .wrongPIN: return "Incorrect PIN. Try again."
-        case .lockedOut(let seconds):
-            if seconds < 60 { return "Too many attempts. Try again in \(seconds) \(seconds == 1 ? "second" : "seconds")." }
-            let minutes = (seconds + 59) / 60
-            return "Too many attempts. Try again in \(minutes) \(minutes == 1 ? "minute" : "minutes")."
-        }
     }
 }

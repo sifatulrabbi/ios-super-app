@@ -210,6 +210,15 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
         case signInRequired(message: String)
         /// The new PIN is saved, but the old retry count or lockout is still recorded; only Back to the gate is offered.
         case savedButLocked(message: String)
+
+        /// The error or status this step shows; nil for a step that shows none. Never what was typed.
+        var message: String? {
+            switch self {
+            case let .enterCode(message), let .newPIN(message), let .confirmPIN(message): message
+            case let .failed(message), let .signInRequired(message), let .savedButLocked(message): message
+            case .confirmSend, .sending, .verifying, .saving, .done: nil
+            }
+        }
     }
 
     /// Whom the saved session belongs to, compared with the gate's account.
@@ -233,13 +242,18 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
     let workspaceID: String
     /// The account email the code goes to, for the confirm step; nil when none is saved.
     let email: String?
-    private(set) var step: Step = .confirmSend
+    /// Every assignment that carries a message announces it (ISA-59): each follows a send, a submit, or a server answer,
+    /// so the same error twice in a row is heard twice.
+    private(set) var step: Step = .confirmSend {
+        didSet { if let message = step.message { announcer.announce(message) } }
+    }
     /// When the current code stops working; nil before one was sent.
     private(set) var codeExpiresAt: Date?
 
     private let client: any PINRecoveryClient
     private let installations: any InstallationStore
     private let log: DiagnosticLog?
+    private let announcer: any Announcer
     private let sessionMatches: () async -> SessionMatch
     private let complete: (PINRecoveryFlow, String) async throws -> Void
     /// Every step that awaits takes one; cancelling or starting another makes the older ones stale.
@@ -252,13 +266,15 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
 
     /// `sessionMatches` says whom the saved session belongs to; it is asked before a code is sent.
     /// `log` records a failed save as a typed code only; nil logs nothing. `complete` gets this flow and the confirmed PIN.
-    init(accountID: String, workspaceID: String, email: String? = nil, services: PINRecoveryServices, log: DiagnosticLog? = nil, sessionMatches: @escaping () async -> SessionMatch, complete: @escaping (PINRecoveryFlow, String) async throws -> Void) {
+    /// `announcer` speaks each step's message to VoiceOver as it appears; nil announces nothing.
+    init(accountID: String, workspaceID: String, email: String? = nil, services: PINRecoveryServices, log: DiagnosticLog? = nil, announcer: (any Announcer)? = nil, sessionMatches: @escaping () async -> SessionMatch, complete: @escaping (PINRecoveryFlow, String) async throws -> Void) {
         self.accountID = accountID
         self.workspaceID = workspaceID
         self.email = email
         self.client = services.client
         self.installations = services.installations
         self.log = log
+        self.announcer = announcer ?? NoAnnouncer()
         self.sessionMatches = sessionMatches
         self.complete = complete
     }
