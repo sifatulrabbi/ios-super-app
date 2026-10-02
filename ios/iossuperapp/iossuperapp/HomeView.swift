@@ -7,6 +7,8 @@ import ModuleHost
 struct HomeView: View {
     @Bindable var host: ModuleHost
     @Binding var destination: ShellDestination?
+    /// Routes a tapped Notification Center entry, the same way as a tapped iOS notification.
+    let openNotification: (String) -> Void
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 16)]
 
@@ -55,7 +57,7 @@ struct HomeView: View {
             .navigationDestination(item: $destination) { destination in
                 switch destination {
                 case .settings: SettingsView(host: host)
-                case .notifications: NotificationsView(center: host.notifications, moduleNames: Dictionary(host.availableModules.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }))
+                case .notifications: NotificationsView(center: host.notifications, moduleNames: Dictionary(host.availableModules.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }), onOpen: openNotification)
                 }
             }
         }

@@ -10,13 +10,16 @@ struct ShellView: View {
     enum Tab { case home, recents }
 
     @Bindable var host: ModuleHost
+    /// The unlocked workspace. This view exists only after the PIN, which is what makes notification taps route after unlock.
+    let workspaceID: String
+    var routes = PendingNotificationRoute.shared
     @State private var tab: Tab = .home
     @State private var destination: ShellDestination?
 
     var body: some View {
         Group {
             switch tab {
-            case .home: HomeView(host: host, destination: $destination)
+            case .home: HomeView(host: host, destination: $destination) { id in Task { await route(id) } }
             case .recents:
                 RecentsView(host: host) { id in
                     Task {
@@ -54,6 +57,35 @@ struct ShellView: View {
                 .accessibilityIdentifier("shellExitFullScreen")
             }
         }
+        .task(id: routes.pending) {
+            switch routes.take(forHomeOf: workspaceID) {
+            case .none: break
+            // Not awaited here: taking the route changes this task's id, which cancels it, and a cancelled route failed
+            // to mark the entry read and gave up waiting for the module (found by the ISA-26 relaunch UI test).
+            case .route(let id): Task { await route(id) }
+            case .otherAccount: showNotifications(notice: "That notification belongs to another account on this iPhone.")
+            }
+        }
+    }
+
+    /// Opens what a notification points at, or the Notification Center with a note when that isn't possible.
+    private func route(_ notificationID: String) async {
+        switch await host.openNotification(notificationID) {
+        case .opened:
+            destination = nil
+            tab = .home
+        case .moduleUnavailable:
+            showNotifications(notice: "That module isn't available right now, so its notification is shown here.")
+        case .notFound:
+            showNotifications(notice: "That notification is no longer here.")
+        }
+    }
+
+    private func showNotifications(notice: String) {
+        host.closeScreen()
+        host.notifications.notice = notice
+        tab = .home
+        destination = .notifications
     }
 }
 
@@ -255,6 +287,8 @@ struct NotificationsView: View {
     let center: ShellNotifications
     /// Display names by module ID. A module missing from this build shows its ID instead.
     let moduleNames: [ModuleID: String]
+    /// Opens what an entry points at.
+    var onOpen: (String) -> Void = { _ in }
 
     var body: some View {
         Group {
@@ -267,11 +301,20 @@ struct NotificationsView: View {
             }
         }
         .navigationTitle("Notifications")
+        .safeAreaInset(edge: .top) {
+            if let notice = center.notice {
+                Text(notice).font(.footnote).padding().frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.yellow.opacity(0.2))
+                    .accessibilityIdentifier("notificationsNotice")
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if let problem = center.problem {
                 Text(problem).font(.footnote).foregroundStyle(.red).padding().accessibilityIdentifier("notificationsProblem")
             }
         }
+        // The note explains one routing outcome; it doesn't outlive the visit.
+        .onDisappear { center.notice = nil }
     }
 
     private func row(_ entry: NotificationRecord) -> some View {
@@ -281,23 +324,28 @@ struct NotificationsView: View {
                 .frame(width: 10, height: 10)
                 .padding(.top, 6)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(entry.title).font(entry.isRead ? .body : .body.bold())
-                    // The dot and bold weight are visual only; VoiceOver hears the state with the title.
-                    .accessibilityLabel(entry.isRead ? entry.title : "Unread: \(entry.title)")
-                    .accessibilityIdentifier("notificationTitle")
-                if !entry.body.isEmpty {
-                    Text(entry.body).font(.subheadline).foregroundStyle(.secondary)
+            Button { onOpen(entry.id) } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.title).font(entry.isRead ? .body : .body.bold())
+                        // The dot and bold weight are visual only; VoiceOver hears the state with the title.
+                        .accessibilityLabel(entry.isRead ? entry.title : "Unread: \(entry.title)")
+                        .accessibilityIdentifier("notificationTitle")
+                    if !entry.body.isEmpty {
+                        Text(entry.body).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 4) {
+                        Text(moduleNames[entry.moduleID] ?? entry.moduleID.rawValue)
+                        Text("·")
+                        Text(Date(timeIntervalSince1970: Double(entry.createdAtMilliseconds) / 1_000), format: .relative(presentation: .named))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
-                HStack(spacing: 4) {
-                    Text(moduleNames[entry.moduleID] ?? entry.moduleID.rawValue)
-                    Text("·")
-                    Text(Date(timeIntervalSince1970: Double(entry.createdAtMilliseconds) / 1_000), format: .relative(presentation: .named))
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            Spacer()
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("notificationOpen")
             Button(entry.isRead ? "Mark as unread" : "Mark as read") {
                 Task { await center.setRead(!entry.isRead, id: entry.id) }
             }

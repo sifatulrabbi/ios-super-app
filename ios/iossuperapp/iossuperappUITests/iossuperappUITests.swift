@@ -457,6 +457,69 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     @MainActor
+    func testATappedNotificationWaitsForThePINThenOpensTheFixtureAtItsDestination() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixtureNotify"].tap()
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForValue(app.buttons["shellNotifications"], "1 unread"))
+
+        // As if the iOS alert was tapped while the app wasn't running.
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline", "-ui-test-open-latest-notification"]
+        app.launch()
+        XCTAssertTrue(app.secureTextFields["unlockPINEntry"].waitForExistence(timeout: 10), "The PIN comes first")
+        XCTAssertFalse(app.staticTexts["fixtureCount"].exists)
+        enterUnlockPIN(app, "004286")
+
+        XCTAssertTrue(app.staticTexts["fixtureOpenedFromNotification"].waitForExistence(timeout: 15))
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForValue(app.buttons["shellNotifications"], ""), "Opening it marked it read")
+    }
+
+    @MainActor
+    func testTappingAnEntryInTheNotificationCenterOpensItsModule() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixtureNotify"].tap()
+        app.buttons["shellHome"].tap()
+
+        app.buttons["shellNotifications"].tap()
+        let entry = app.buttons["notificationOpen"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+
+        XCTAssertTrue(app.staticTexts["fixtureOpenedFromNotification"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testAnEntryForADisabledModuleStaysInTheCenterWithANote() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        app.buttons["fixtureNotify"].tap()
+        app.buttons["shellHome"].tap()
+        app.buttons["shellSettings"].tap()
+        let toggle = app.switches["moduleEnabled.dev.fixture"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.switches.firstMatch.tap()
+        app.buttons["shellHome"].tap()
+
+        app.buttons["shellNotifications"].tap()
+        let entry = app.buttons["notificationOpen"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+
+        XCTAssertTrue(app.staticTexts["notificationsNotice"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["notificationOpen"].exists, "The entry is still there")
+    }
+
+    @MainActor
     private func openPermissions(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
         let link = app.buttons["settingsPermissions"]
