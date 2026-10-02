@@ -230,7 +230,7 @@ private final class PosterModule: ShellModule {
     }
 
     static func entry(id: String, box: Box) -> ModuleEntry {
-        let descriptor = ModuleDescriptor(id: ModuleID(id), displayName: "Poster", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, settingsSchemaVersion: 1, enabledByDefault: true)
+        let descriptor = ModuleDescriptor(id: ModuleID(id), displayName: "Poster", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, enabledByDefault: true)
         return ModuleEntry(descriptor: descriptor) { context in
             box.set(context.notifications)
             return PosterModule()

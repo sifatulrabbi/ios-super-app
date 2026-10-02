@@ -194,11 +194,33 @@ import ModuleKit
             func stop() async {}
             @MainActor func makeRootView(session: ModuleSession) -> AnyView { AnyView(EmptyView()) }
         }
-        let descriptor = ModuleDescriptor(id: ModuleID("dev.reader"), displayName: "Reader", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, settingsSchemaVersion: 1, enabledByDefault: true)
+        let descriptor = ModuleDescriptor(id: ModuleID("dev.reader"), displayName: "Reader", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, enabledByDefault: true)
         let host = try host([ModuleEntry(descriptor: descriptor) { ReadsSettings(context: $0) }])
         await host.start(in: OldSettingsWorkspace())
 
         await eventually { host.health(ModuleID("dev.reader")) == .failed(ModuleFailure(.settingsUnavailable)) }
+    }
+
+    @Test func aFailedSettingsMigrationFailsTheStartWithItsOwnCodeAndKeepsTheRow() async throws {
+        let v1 = StoredModuleSettings(schemaVersion: 1, payload: Data(#"{"step":4}"#.utf8))
+        let storage = MemorySettingsStorage(v1)
+        let host = try host([SettingsReader<BrokenMigrationSettings>.entry])
+        await host.start(in: OneSettingsRowWorkspace(storage: storage))
+
+        await eventually { host.health(ModuleID("dev.reader")) == .failed(ModuleFailure(.settingsMigrationFailed)) }
+        guard case .failed(let failure) = host.health(ModuleID("dev.reader")) else { Issue.record("not failed"); return }
+        #expect(failure.code == .settingsMigrationFailed)
+        #expect(failure.message.contains("migrationFailed(from: 1, to: 2)"))
+        #expect(storage.current == v1)
+    }
+
+    @Test func aModuleStartsOnMigratedSettingsAndTheRowIsUpgraded() async throws {
+        let storage = MemorySettingsStorage(StoredModuleSettings(schemaVersion: 1, payload: Data(#"{"step":4}"#.utf8)))
+        let host = try host([SettingsReader<StrideSettings>.entry])
+        await host.start(in: OneSettingsRowWorkspace(storage: storage))
+
+        await eventually { host.health(ModuleID("dev.reader")) == .ready }
+        #expect(storage.current?.schemaVersion == 3)
     }
 
     @Test func notificationsPostIntoTheWorkspaceInboxAndAHostWithoutIOSDeliveryNeverPrompts() async throws {
@@ -212,4 +234,27 @@ import ModuleKit
         #expect(workspace.inbox.records.map(\.moduleID) == [ModuleID("dev.one")])
         await #expect(throws: ShellServiceError.notAvailableYet) { try await context.permissions.request(.notifications) }
     }
+}
+
+/// A workspace whose every module shares one in-memory settings row the test can inspect.
+private final class OneSettingsRowWorkspace: ModuleWorkspace {
+    let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    let storage: MemorySettingsStorage
+    init(storage: MemorySettingsStorage) { self.storage = storage }
+    func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> { Set(descriptors.map(\.id)) }
+    func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { FileManager.default.temporaryDirectory }
+    func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { storage }
+}
+
+/// `dev.reader`, a module whose start reads settings of type `D`, so settings errors surface as start failures.
+private final class SettingsReader<D: ModuleSettingsDefinition>: ShellModule {
+    static var entry: ModuleEntry {
+        let descriptor = ModuleDescriptor(id: ModuleID("dev.reader"), displayName: "Reader", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, enabledByDefault: true)
+        return ModuleEntry(descriptor: descriptor) { SettingsReader(context: $0) }
+    }
+    let context: ModuleContext
+    init(context: ModuleContext) { self.context = context }
+    func start() async throws { _ = try await context.settings.value(D.self) }
+    func stop() async {}
+    @MainActor func makeRootView(session: ModuleSession) -> AnyView { AnyView(EmptyView()) }
 }

@@ -183,7 +183,7 @@ private final class RoutingModule: ShellModule, ShellModuleRouting {
     init(accepted: Set<String>) { self.accepted = accepted }
 
     static func entry(id: String, accepts: Set<String>) -> ModuleEntry {
-        let descriptor = ModuleDescriptor(id: ModuleID(id), displayName: "Router", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, settingsSchemaVersion: 1, enabledByDefault: true)
+        let descriptor = ModuleDescriptor(id: ModuleID(id), displayName: "Router", systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: 1, enabledByDefault: true)
         return ModuleEntry(descriptor: descriptor) { _ in RoutingModule(accepted: accepts) }
     }
 

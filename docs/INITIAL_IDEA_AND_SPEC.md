@@ -1250,7 +1250,6 @@ public struct ModuleDescriptor: Sendable, Hashable {
     public let icon: ModuleIcon
     public let releaseVersion: String
     public let storageSchemaVersion: Int
-    public let settingsSchemaVersion: Int
     public let enabledByDefault: Bool
     public let declaredPermissions: Set<SystemPermission>
     public let featureFlag: FeatureFlag?
@@ -1261,7 +1260,7 @@ Distinguish:
 
 - **releaseVersion** — module code/release version;
 - **storageSchemaVersion** — version of private module data format;
-- **settingsSchemaVersion** — version of shell-owned module settings.
+- **settings schema version** — version of shell-owned module settings. It is not on the descriptor: it lives only on the module's `ModuleSettingsDefinition.schemaVersion`, next to the `migrate(from:payload:)` hook that brings older saved settings forward, so there is one source of truth.
 
 Do not create a new data directory merely because a code patch changes from `1.0.0` to `1.0.1` if the storage schema did not change.
 
