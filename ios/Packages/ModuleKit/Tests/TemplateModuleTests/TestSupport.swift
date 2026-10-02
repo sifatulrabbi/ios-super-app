@@ -116,9 +116,12 @@ struct NoSessions: ModuleSessionStore {
     func setActivityTitle(_ title: String?, for sessionID: String) async throws {}
 }
 
-/// Waits for a condition the host reaches asynchronously, giving up after about two seconds.
+/// Waits for a condition the host reaches asynchronously, giving up after 30 seconds of wall-clock time or when the test is
+/// cancelled. Generous on purpose (ISA-47): under a full parallel `swift test` run the main actor is shared by many tests,
+/// and a passing wait returns as soon as its condition holds.
 @MainActor func eventually(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<2_000 {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+    while ContinuousClock.now < deadline, !Task.isCancelled {
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(1))
     }
