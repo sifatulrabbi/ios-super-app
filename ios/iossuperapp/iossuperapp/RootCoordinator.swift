@@ -36,10 +36,13 @@ struct BootstrapIdentity: Equatable {
 /// It begins startup and returns without waiting for modules, so Home never waits on one.
 @MainActor protocol ModuleStartHook {
     func startModules(accountID: String, workspaceID: String) async
+    /// Stops every module of the open workspace, before the PIN gate shows again.
+    func stopModules() async
 }
 
 @MainActor struct NoModuleStartHook: ModuleStartHook {
     func startModules(accountID: String, workspaceID: String) async {}
+    func stopModules() async {}
 }
 
 @MainActor @Observable final class RootCoordinator {
@@ -93,8 +96,14 @@ struct BootstrapIdentity: Equatable {
     private var operationGeneration = 0
     private var activeAccountID: String?
     private var firstPIN: String?
+    /// The open account's auto-lock choice, read when its workspace opens.
+    private(set) var autoLock = AutoLock.defaultValue
+    /// When the app last went to the background from Home; nil otherwise.
+    private var backgroundedAt: Date?
+    private let now: () -> Date
 
-    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil) {
+    init(auth: AuthProvider, sessions: SessionStore, installations: InstallationStore, bootstrap: BootstrapClient, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, now: @escaping () -> Date = Date.init) {
+        self.now = now
         self.auth = auth
         self.sessions = sessions
         self.installations = installations
@@ -119,6 +128,52 @@ struct BootstrapIdentity: Equatable {
                 state = error is CancellationError ? .signedOut : failureState(for: error)
             }
         }
+    }
+
+    // MARK: Auto-lock
+
+    /// The app went to the background. Time away counts from Home and from the steps that lead there after the PIN
+    /// (unlocking, opening the workspace), since those can reach Home while the app is away. The first background since
+    /// the last return is the one that counts.
+    func didEnterBackground() {
+        switch state {
+        case .home, .unlocking, .startingWorkspace:
+            if backgroundedAt == nil { backgroundedAt = now() }
+        default:
+            break
+        }
+    }
+
+    /// The app is back. Decided at once, with no waiting: if it was away at least the account's auto-lock time, the PIN
+    /// gate replaces whatever was showing in this same update, so no screen is visible or usable past the limit and a
+    /// notification tap that woke the app waits for the PIN. Then every module stops; an unlock meanwhile queues its start
+    /// behind that stop in the host. An unfinished unlock or workspace start is cancelled the same way.
+    func willEnterForeground() {
+        let since = backgroundedAt
+        backgroundedAt = nil
+        guard let since, let limit = autoLock.seconds, now().timeIntervalSince(since) >= limit else { return }
+        let workspaceID: String
+        switch state {
+        case let .home(id), let .unlocking(id), let .startingWorkspace(id): workspaceID = id
+        default: return
+        }
+        _ = nextOperation()
+        state = .locked(workspaceID: workspaceID, feedback: nil)
+        stopping = Task { await modules.stopModules() }
+    }
+
+    /// The stop that follows an auto-lock, so tests can wait for it.
+    private(set) var stopping: Task<Void, Never>?
+
+    /// True from going to the background until the return has been decided. Home holds notification routes meanwhile,
+    /// so a tap that wakes the app can't be taken before a lock replaces Home (ISA-30 delta review).
+    var awaitingReturnDecision: Bool { backgroundedAt != nil }
+
+    /// Saves the open account's choice. The current value stays if it can't be saved.
+    func setAutoLock(_ value: AutoLock) async throws {
+        guard case let .home(workspaceID) = state, let accountID = activeAccountID else { return }
+        try await setup.setAutoLock(value, accountID: accountID, workspaceID: workspaceID)
+        autoLock = value
     }
 
     /// A setup failure outside opening a workspace: nothing to restore, but the screen still shows what failed.
@@ -271,6 +326,9 @@ struct BootstrapIdentity: Equatable {
     /// The only path to Home: open the shell database, then run the module-start hook.
     private func startWorkspace(accountID: String, workspaceID: String, operation: Int) async {
         state = .startingWorkspace(workspaceID: workspaceID)
+        // An auto-lock's stop finishes before the workspace opens again, whatever the host's own ordering.
+        await stopping?.value
+        guard operation == operationGeneration else { return }
         do {
             try await setup.openWorkspace(accountID: accountID, workspaceID: workspaceID)
         } catch {
@@ -286,6 +344,10 @@ struct BootstrapIdentity: Equatable {
             return
         }
         guard operation == operationGeneration else { return }
+        // A choice that can't be read keeps the default rather than keeping the user out.
+        let chosen = (try? await setup.autoLock(accountID: accountID, workspaceID: workspaceID)) ?? .defaultValue
+        guard operation == operationGeneration else { return }
+        autoLock = chosen
         await modules.startModules(accountID: accountID, workspaceID: workspaceID)
         if operation == operationGeneration { state = .home(workspaceID: workspaceID) }
     }

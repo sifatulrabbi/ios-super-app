@@ -42,4 +42,8 @@ enum AppModules {
     func startModules(accountID: String, workspaceID: String) async {
         await host.start(in: adaptWorkspace(ShellModuleWorkspace(rootURL: rootURL, accountID: accountID, workspaceID: workspaceID)))
     }
+
+    func stopModules() async {
+        await host.stopAll()
+    }
 }

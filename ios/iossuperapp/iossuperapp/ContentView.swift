@@ -42,8 +42,18 @@ struct ContentView: View {
             if case let .home(workspaceID) = coordinator.state {
                 ShellView(host: host, workspaceID: workspaceID)
                     .environment(diagnostics)
+                    .environment(coordinator)
             } else {
                 gate
+            }
+        }
+        .overlay {
+            if PrivacyCover.isShown(phase: scenePhase, state: coordinator.state) {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("privacyCover")
             }
         }
         .preferredColorScheme(.dark)
@@ -64,8 +74,26 @@ struct ContentView: View {
             if problem != nil { Task { await diagnostics.log.record(.warning, .session, .sessionProblem, workspaceID: workspaceID) } }
         }
         .onChange(of: scenePhase) { _, phase in
-            // A normal trip to the background proves running modules really used their storage; a crash never gets here.
-            if phase == .background { Task { await host.confirmRunningModules() } }
+            switch phase {
+            case .background:
+                // A normal trip to the background proves running modules really used their storage; a crash never gets here.
+                Task { await host.confirmRunningModules() }
+                coordinator.didEnterBackground()
+            case .active:
+                coordinator.willEnterForeground()
+            default:
+                break
+            }
+        }
+    }
+
+    /// Hides the workspace whenever the app isn't in front: the app-switcher snapshot is taken then, and on the way back
+    /// the `.inactive` frames come before the auto-lock decision at `.active`.
+    enum PrivacyCover {
+        static func isShown(phase: ScenePhase, state: RootCoordinator.State) -> Bool {
+            guard phase != .active else { return false }
+            if case .home = state { return true }
+            return false
         }
     }
 
