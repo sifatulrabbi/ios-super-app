@@ -37,6 +37,33 @@ final class ModuleLog: Sendable {
         var accounts: [String: Set<String>] = [:]
         /// `start()` calls that have not returned yet, per module ID.
         var startsRunning: [String: Int] = [:]
+        /// `stop()` calls and lifecycle hooks that have not returned yet, per module ID (ISA-58).
+        var stopsRunning: [String: Int] = [:]
+        var hooksRunning: [String: Int] = [:]
+        var hooks: [String: Int] = [:]
+    }
+
+    /// Lifecycle hooks that began, per module ID.
+    func hooks(_ id: String) -> Int { state.withLock { $0.hooks[id, default: 0] } }
+
+    /// A hook must never overlap its module's start, stop, or another hook: the lane runs them one at a time.
+    fileprivate func recordHookBegan(_ id: String) {
+        state.withLock {
+            if $0.startsRunning[id, default: 0] + $0.stopsRunning[id, default: 0] + $0.hooksRunning[id, default: 0] > 0 {
+                $0.violations.append("\(id): a lifecycle hook began while a start, stop, or hook of it was running")
+            }
+            $0.hooksRunning[id, default: 0] += 1
+            $0.hooks[id, default: 0] += 1
+        }
+    }
+
+    fileprivate func recordHookEnded(_ id: String) { state.withLock { $0.hooksRunning[id, default: 0] -= 1 } }
+
+    fileprivate func recordStopBegan(_ id: String) {
+        state.withLock {
+            if $0.hooksRunning[id, default: 0] > 0 { $0.violations.append("\(id): stop() began while a lifecycle hook was running") }
+            $0.stopsRunning[id, default: 0] += 1
+        }
     }
     private let state = Mutex(State())
 
@@ -60,13 +87,19 @@ final class ModuleLog: Sendable {
         }
     }
 
-    fileprivate func recordStartBegan(_ id: String) { state.withLock { $0.startsRunning[id, default: 0] += 1 } }
+    fileprivate func recordStartBegan(_ id: String) {
+        state.withLock {
+            if $0.hooksRunning[id, default: 0] > 0 { $0.violations.append("\(id): start() began while a lifecycle hook was running") }
+            $0.startsRunning[id, default: 0] += 1
+        }
+    }
     fileprivate func recordStartEnded(_ id: String) { state.withLock { $0.startsRunning[id, default: 0] -= 1 } }
 
     fileprivate func recordStopped(_ id: String) {
         state.withLock {
             // stop() must never overlap the instance's own start(), or the next instance could be built beside it.
             if $0.startsRunning[id, default: 0] > 0 { $0.violations.append("\(id): stop() returned while a start() was still running") }
+            $0.stopsRunning[id, default: 0] -= 1
             $0.stopped[id, default: 0] += 1
             $0.live[id, default: 0] -= 1
             if $0.live[id, default: 0] < 0 { $0.violations.append("\(id): stopped more often than built") }
@@ -80,14 +113,27 @@ final class ScriptedModule: ShellModule {
     private let log: ModuleLog
     private let stopGate: Gate?
     private let context: ModuleContext
+    private let hookScript: (@Sendable () -> StartScript)?
 
-    init(context: ModuleContext, script: StartScript, log: ModuleLog, stopGate: Gate? = nil) {
+    init(context: ModuleContext, script: StartScript, log: ModuleLog, stopGate: Gate? = nil, hookScript: (@Sendable () -> StartScript)? = nil) {
         self.context = context
         self.id = context.moduleID.rawValue
         self.script = script
         self.log = log
         self.stopGate = stopGate
+        self.hookScript = hookScript
         log.recordMade(context)
+    }
+
+    /// Runs one lifecycle hook as `hookScript` says (only the waiting cases matter; anything else returns at once).
+    fileprivate func runHook() async {
+        log.recordHookBegan(id)
+        defer { log.recordHookEnded(id) }
+        switch hookScript?() {
+        case .waitFor(let gate)?: try? await gate.wait()
+        case .ignoreCancellationUntil(let gate)?: await gate.waitIgnoringCancellation()
+        default: return
+        }
     }
 
     func start() async throws {
@@ -115,12 +161,20 @@ final class ScriptedModule: ShellModule {
     }
 
     func stop() async {
+        log.recordStopBegan(id)
         // A held stop shows whether the host waits for stop() to return before building the next instance.
         await stopGate?.waitIgnoringCancellation()
         log.recordStopped(id)
     }
 
     @MainActor func makeRootView(session: ModuleSession) -> AnyView { AnyView(Text(id)) }
+}
+
+/// Every scripted module hears lifecycle events, so interleavings can mix them with starts and stops (ISA-58).
+extension ScriptedModule: ShellModuleLifecycle {
+    func appDidEnterBackground() async { await runHook() }
+    func appWillEnterForeground() async { await runHook() }
+    func didReceiveMemoryWarning() async { await runHook() }
 }
 
 extension ModuleEntry {
@@ -133,13 +187,14 @@ extension ModuleEntry {
         stopGate: Gate? = nil,
         script: @escaping @Sendable () -> StartScript = { .succeed },
         // After `script`, so existing trailing closures keep binding to `script`.
-        makeStopGate: @escaping @Sendable () -> Gate? = { nil }
+        makeStopGate: @escaping @Sendable () -> Gate? = { nil },
+        hookScript: (@Sendable () -> StartScript)? = nil
     ) -> ModuleEntry {
         let descriptor = ModuleDescriptor(
             id: ModuleID(id), displayName: name, systemImage: "square", releaseVersion: "1.0.0",
             storageSchemaVersion: storageSchemaVersion, enabledByDefault: enabledByDefault
         )
-        return ModuleEntry(descriptor: descriptor) { ScriptedModule(context: $0, script: script(), log: log, stopGate: stopGate ?? makeStopGate()) }
+        return ModuleEntry(descriptor: descriptor) { ScriptedModule(context: $0, script: script(), log: log, stopGate: stopGate ?? makeStopGate(), hookScript: hookScript) }
     }
 }
 

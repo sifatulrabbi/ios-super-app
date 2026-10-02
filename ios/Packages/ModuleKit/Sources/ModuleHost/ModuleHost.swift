@@ -55,6 +55,22 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     }
 }
 
+/// What the app tells running modules through `ModuleHost.deliver(_:)`; each case calls the `ShellModuleLifecycle` hook
+/// of the same name.
+public enum AppLifecycleEvent: Sendable, Hashable {
+    case didEnterBackground
+    case willEnterForeground
+    case didReceiveMemoryWarning
+
+    func deliver(to module: any ShellModuleLifecycle) async {
+        switch self {
+        case .didEnterBackground: await module.appDidEnterBackground()
+        case .willEnterForeground: await module.appWillEnterForeground()
+        case .didReceiveMemoryWarning: await module.didReceiveMemoryWarning()
+        }
+    }
+}
+
 /// Starts the enabled modules of one unlocked workspace and tracks each one's health.
 ///
 /// Each module has one lane that runs every start and stop for that module strictly in order, and an operation begins only
@@ -66,6 +82,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private let startupLimit: Duration
     /// How long reading the account's enabled modules may take. It is a small local database read.
     private let stateReadLimit: Duration
+    /// How long one lifecycle hook may run before it is cancelled, and how long `deliver(_:)` waits for all of them.
+    private let lifecycleLimit: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let loggerSubsystem: String
     /// One lane per module, created on first use and kept for the life of the host, so ordering spans workspaces.
@@ -117,6 +135,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         registry: ModuleRegistry,
         startupLimit: Duration = .seconds(30),
         stateReadLimit: Duration = .seconds(10),
+        lifecycleLimit: Duration = .seconds(5),
         loggerSubsystem: String = "ModuleHost",
         systemNotifications: any SystemNotifications = NoSystemNotifications(),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -124,6 +143,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         self.registry = registry
         self.startupLimit = startupLimit
         self.stateReadLimit = stateReadLimit
+        self.lifecycleLimit = lifecycleLimit
         self.loggerSubsystem = loggerSubsystem
         self.systemNotifications = systemNotifications
         self.sleep = sleep
@@ -253,6 +273,24 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             guard let descriptor = registry.entries.first(where: { $0.descriptor.id == id })?.descriptor else { continue }
             await workspace.storageConfirmed(for: descriptor)
         }
+    }
+
+    /// Tells every ready module of the open workspace about `event`, through its `ShellModuleLifecycle` hook if it has one.
+    /// A module that is starting, stopping, failed, or turned off hears nothing. Each hook is queued in its module's lane,
+    /// so it never runs beside that module's start, stop, or another hook, and it is skipped if that instance is no longer
+    /// the ready one when its turn comes. A hook is cancelled at `lifecycleLimit`; the lane still waits for it to return,
+    /// as it does for a timed-out start, so one that ignores the cancellation holds back only its own module. Returns when
+    /// every hook has returned or `lifecycleLimit` has passed, whichever comes first, and never blocks the main actor.
+    /// Cancelling the caller (the app's background time ran out, say) returns at once. Whichever way it returns, every
+    /// hook this call queued that hasn't finished is cancelled: a running one sees cancellation, and one still waiting in
+    /// its lane (behind a slow hook of the same module) never runs. So no hook starts after this call gave up, when the
+    /// app's background time may already be over.
+    public func deliver(_ event: AppLifecycleEvent) async {
+        let limit = lifecycleLimit
+        let deliveries = active.compactMap { id in laneHealth(id) == .ready ? lanes[id]?.enqueueLifecycle(event, limit: limit) : nil }
+        guard !deliveries.isEmpty else { return }
+        await waitAtMost(limit) { for delivery in deliveries { await delivery.value } }
+        for delivery in deliveries { delivery.cancel() }
     }
 
     /// The open session of a module, for building its screen.

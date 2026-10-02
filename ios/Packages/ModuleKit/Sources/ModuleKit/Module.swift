@@ -90,6 +90,30 @@ public struct ModuleStorageMigration: Sendable {
     }
 }
 
+/// Adopted by a module that reacts to the app leaving or returning to the screen, or to memory pressure. Optional, and each
+/// hook defaults to doing nothing, so a module implements only the ones it needs.
+///
+/// The shell calls a hook only on a running instance (its `start()` succeeded and no stop was asked for), in the module's
+/// own lane, so a hook never runs at the same time as that module's `start()`, `stop()`, or another hook. Like `stop()`, the
+/// hooks are nonisolated `async` and run off the main thread. Each must be quick: after a few seconds the shell cancels it
+/// and stops waiting, and a hook that ignores the cancellation keeps the module's next stop waiting behind it. Make them
+/// idempotent and don't count on pairs: hooks may arrive back to back (two memory warnings), and an instance that became
+/// ready while the app was away hears a foreground with no background before it. They fire while the shell's PIN lock is up too: the lock hides the screen, but modules keep running.
+public protocol ShellModuleLifecycle: Sendable {
+    /// The app left the screen. Save anything not yet saved; iOS may suspend or end the app at any moment after this.
+    func appDidEnterBackground() async
+    /// The app came back to the screen after being in the background. Refresh what may have gone stale while away.
+    func appWillEnterForeground() async
+    /// iOS is short of memory. Drop caches and anything you can rebuild, such as offscreen views' data.
+    func didReceiveMemoryWarning() async
+}
+
+public extension ShellModuleLifecycle {
+    func appDidEnterBackground() async {}
+    func appWillEnterForeground() async {}
+    func didReceiveMemoryWarning() async {}
+}
+
 /// A module that shows its own settings in the shell's central Settings screen. Optional; the values themselves still live
 /// in `ModuleContext.settings`.
 public protocol ShellModuleSettingsUI {
