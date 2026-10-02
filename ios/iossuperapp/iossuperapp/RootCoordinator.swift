@@ -52,7 +52,10 @@ import Observation
     /// Every change goes through `leaveRunningWorkspaceIfNeeded`, so no route out of the workspace (sign-out, a failed
     /// unlock, Try again, a sign-in) can leave its modules running under another screen or account.
     private(set) var state: State = .signedOut {
-        didSet { leaveRunningWorkspaceIfNeeded() }
+        didSet {
+            leaveRunningWorkspaceIfNeeded()
+            dropPINRecoveryIfGateLeft()
+        }
     }
 
     /// What went wrong when the state is `.localSetupError`, for the recovery screen.
@@ -85,7 +88,8 @@ import Observation
     private var backgroundedAt: Date?
     private let now: () -> Date
 
-    init(authSession: AuthSession, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, now: @escaping () -> Date = Date.init) {
+    init(authSession: AuthSession, setup: any LocalSetupServicing, modules: (any ModuleStartHook)? = nil, presentations: (any PresentationDismissing)? = nil, pinRecoveryServices: PINRecoveryServices? = nil, now: @escaping () -> Date = Date.init) {
+        self.pinRecoveryServices = pinRecoveryServices
         self.now = now
         self.presentations = presentations ?? NoPresentationDismissal()
         self.authSession = authSession
@@ -101,7 +105,8 @@ import Observation
         await performSignIn(expecting: nil)
     }
 
-    private func performSignIn(expecting expected: String?) async {
+    /// `gateOnCancel`, when set, is the PIN gate a cancelled sign-in returns to instead of the signed-out picker.
+    private func performSignIn(expecting expected: String?, gateOnCancel: (accountID: String, workspaceID: String)? = nil) async {
         let operation = generations.next()
         // Bound to this sign-in, so one that was cancelled, failed, or superseded never judges a later one.
         expectedAccount = expected.map { (operation, $0) }
@@ -111,6 +116,13 @@ import Observation
         await leaving?.value
         guard operation.isCurrent else { return }
         let outcome = await authSession.signIn(isCurrent: { operation.isCurrent }, willBootstrap: { state = .bootstrapping })
+        if case .cancelled = outcome, let gate = gateOnCancel {
+            if operation.isCurrent {
+                expectedAccount = nil
+                await showGate(accountID: gate.accountID, workspaceID: gate.workspaceID, operation: operation)
+            }
+            return
+        }
         await apply(outcome, operation: operation, cancelled: .signedOut)
     }
 
@@ -579,5 +591,65 @@ import Observation
         } catch {
             if operation.isCurrent { failSetup(error) }
         }
+    }
+
+    // MARK: Forgot PIN (ISA-41)
+
+    private let pinRecoveryServices: PINRecoveryServices?
+    /// Shown in place of the PIN gate while set. Lives only while that gate is up; leaving it drops the flow.
+    private(set) var pinRecovery: PINRecoveryFlow?
+
+    /// The gate's "Forgot PIN?", also during a lockout. Opens the flow on its confirm step; nothing is sent until the
+    /// person chooses Send there.
+    func startPINRecovery() {
+        guard case let .locked(workspaceID, _) = state, let accountID = activeAccountID, let services = pinRecoveryServices else { return }
+        pinRecovery?.cancel()
+        pinRecovery = PINRecoveryFlow(accountID: accountID, workspaceID: workspaceID, email: activeAccountEmail, services: services, sessionMatches: { [weak self] in
+            await self?.sessionBelongs(to: accountID) == true
+        }, complete: { [weak self] flow, pin in
+            try await self?.finishPINRecovery(flow, pin: pin)
+        })
+    }
+
+    /// Back to the gate with nothing changed.
+    func cancelPINRecovery() {
+        pinRecovery?.cancel()
+        pinRecovery = nil
+    }
+
+    /// The session ended: sign in first (V1 spec story 23). Expects the gate's account, so signing in as another one
+    /// says so; the same account comes back to its PIN gate, where the person enters the PIN or chooses Forgot PIN.
+    /// Closing the sign-in also returns to that gate, not to the signed-out picker.
+    func signInForPINRecovery() async {
+        guard let flow = pinRecovery, erasingAccountID == nil else { return }
+        accountMismatchNotice = nil
+        await performSignIn(expecting: flow.accountID, gateOnCancel: (flow.accountID, flow.workspaceID))
+    }
+
+    /// Whether the saved session is still bound to `accountID`. A read that fails counts as no.
+    private func sessionBelongs(to accountID: String) async -> Bool {
+        (try? await authSession.savedAccountID()) == accountID
+    }
+
+    /// The new PIN replaces the old one even if the gate went meanwhile: the person proved the account email and chose
+    /// it. Only the current flow, with a gate still up for its account, goes on, exactly as a correct PIN does, so a
+    /// workspace still running behind it comes straight back.
+    private func finishPINRecovery(_ flow: PINRecoveryFlow, pin: String) async throws {
+        let accountID = flow.accountID, workspaceID = flow.workspaceID
+        // Defense in depth: the code was verified under this session, but a session now bound to another account must
+        // not replace this account's PIN.
+        guard await sessionBelongs(to: accountID) else { throw PINRecoveryError.otherAccountSignedIn }
+        try await setup.replacePIN(accountID: accountID, workspaceID: workspaceID, pin: pin)
+        guard pinRecovery === flow, case .locked(workspaceID, _) = state, activeAccountID == accountID else { return }
+        let operation = generations.next()
+        state = .unlocking(workspaceID: workspaceID)
+        await startWorkspace(accountID: accountID, workspaceID: workspaceID, operation: operation)
+    }
+
+    private func dropPINRecoveryIfGateLeft() {
+        guard let flow = pinRecovery else { return }
+        if case let .locked(id, _) = state, id == flow.workspaceID { return }
+        flow.cancel()
+        pinRecovery = nil
     }
 }

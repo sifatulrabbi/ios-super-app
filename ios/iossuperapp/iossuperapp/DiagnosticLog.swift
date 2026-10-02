@@ -37,6 +37,8 @@ actor DiagnosticLog {
         /// The erase stopped waiting for a module's external cleanup and cancelled it. It may still finish later, so this
         /// doesn't mean the cleanup never ran or that the data is still there.
         static let externalCleanupTimedOut = Code(constant: "external_cleanup_timed_out")
+        /// Forgot PIN verified the code but the new PIN was not saved (or this session's account didn't match).
+        static let pinRecoverySaveFailed = Code(constant: "pin_recovery_save_failed")
 
         init(_ problem: ModuleHost.ExternalCleanupProblem) {
             switch problem {
