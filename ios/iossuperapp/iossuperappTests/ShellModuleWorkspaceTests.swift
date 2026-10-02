@@ -98,7 +98,7 @@ struct ShellModuleWorkspaceTests {
         try FileManager.default.createDirectory(at: newer, withIntermediateDirectories: true)
         try Data("keep".utf8).write(to: newer.appendingPathComponent("notes.json"))
 
-        await #expect(throws: ModuleFailure(.storageUnavailable)) {
+        await #expect(throws: ModuleFailure(.storageUnsupported)) {
             try await workspace.storageRoot(for: Self.descriptor("dev.fixture", storage: 1))
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: moduleFolder.path) == ["data-v2"])
@@ -115,7 +115,7 @@ struct ShellModuleWorkspaceTests {
             try FileManager.default.createDirectory(at: moduleFolder.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
         }
 
-        await #expect(throws: ModuleFailure(.storageUnavailable)) {
+        await #expect(throws: ModuleFailure(.storageUnsupported)) {
             try await workspace.storageRoot(for: Self.descriptor("dev.fixture", storage: 1))
         }
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: moduleFolder.path)) == ["data-v1", "data-v2"])
@@ -129,7 +129,7 @@ struct ShellModuleWorkspaceTests {
         let moduleFolder = root.appendingPathComponent("Accounts/\(Self.workspaceID)/modules/dev.fixture", isDirectory: true)
         try FileManager.default.createDirectory(at: moduleFolder.appendingPathComponent("data-v01", isDirectory: true), withIntermediateDirectories: true)
 
-        await #expect(throws: ModuleFailure(.storageUnavailable)) {
+        await #expect(throws: ModuleFailure(.storageUnsupported)) {
             try await workspace.storageRoot(for: Self.descriptor("dev.fixture", storage: 1))
         }
     }

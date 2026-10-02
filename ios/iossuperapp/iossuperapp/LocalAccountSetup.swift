@@ -423,6 +423,23 @@ actor LocalAccountSetupService: LocalSetupServicing {
                 """)
             try db.execute(sql: "CREATE UNIQUE INDEX module_sessions_one_open_per_module ON module_sessions (module_id) WHERE state = 'open'")
         }
+        migrator.registerMigration("workspace-v4-module-migrations") { db in
+            // The module data migration journal. Recovery decides from the folders on disk; these rows only pair them up.
+            try db.execute(sql: """
+                CREATE TABLE module_migrations (
+                    migration_id TEXT NOT NULL PRIMARY KEY,
+                    module_id TEXT NOT NULL,
+                    from_schema INTEGER NOT NULL,
+                    to_schema INTEGER NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN ('started', 'switched', 'completed', 'failed')),
+                    started_at_ms INTEGER NOT NULL,
+                    finished_at_ms INTEGER,
+                    error_code TEXT,
+                    switched_launch TEXT,
+                    confirmed_launch TEXT
+                )
+                """)
+        }
         for migration in extra { migrator.registerMigration(migration.identifier, migrate: migration.migrate) }
         return migrator
     }

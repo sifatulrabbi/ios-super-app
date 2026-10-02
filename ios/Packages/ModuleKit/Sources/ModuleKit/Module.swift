@@ -60,6 +60,27 @@ public struct ModuleSession: Hashable, Sendable {
     public init(id: String) { self.id = id }
 }
 
+/// How a module moves its private data from an older storage schema to the current one. The shell runs the steps on a copy
+/// of the data, validates the result, and only then switches to it; the original stays until the module has started on the copy.
+public struct ModuleStorageMigration: Sendable {
+    /// The oldest `data-v<N>` this build can still migrate from. Older data is reported, never deleted.
+    public let oldestSupportedVersion: Int
+    /// One step, from `version` to `version + 1`, editing the files in `directory` in place.
+    public let migrate: @Sendable (_ version: Int, _ directory: URL) async throws -> Void
+    /// Throws unless `directory` holds usable data in the current format. It should really open the module's store.
+    public let validate: @Sendable (_ directory: URL) async throws -> Void
+
+    public init(
+        oldestSupportedVersion: Int,
+        migrate: @escaping @Sendable (_ version: Int, _ directory: URL) async throws -> Void,
+        validate: @escaping @Sendable (_ directory: URL) async throws -> Void
+    ) {
+        self.oldestSupportedVersion = oldestSupportedVersion
+        self.migrate = migrate
+        self.validate = validate
+    }
+}
+
 /// A module that shows its own settings in the shell's central Settings screen. Optional; the values themselves still live
 /// in `ModuleContext.settings`.
 public protocol ShellModuleSettingsUI {

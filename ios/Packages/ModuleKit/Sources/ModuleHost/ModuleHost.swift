@@ -9,6 +9,10 @@ public struct ModuleFailure: Error, Hashable, Sendable {
         case startupTimeout = "startup_timeout"
         case startupFailed = "startup_failed"
         case storageUnavailable = "storage_unavailable"
+        /// The module's data is in a form this build can't use (newer, too old, or ambiguous). Nothing was deleted.
+        case storageUnsupported = "storage_unsupported"
+        /// Migrating the module's data failed; its previous data is untouched.
+        case storageMigrationFailed = "storage_migration_failed"
         case stateUnavailable = "state_unavailable"
         case capabilityConflict = "capability_conflict"
         case settingsUnavailable = "settings_unavailable"
@@ -166,6 +170,16 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
 
     /// Closes whatever module screen is showing, without closing its session.
     public func closeScreen() { openModule = nil }
+
+    /// The app went to the background normally: every module running now has really used its storage, which lets a data
+    /// migration's old copy be removed later. A crash never calls this.
+    public func confirmRunningModules() async {
+        guard let workspace else { return }
+        for id in active where health(id) == .ready {
+            guard let descriptor = registry.entries.first(where: { $0.descriptor.id == id })?.descriptor else { continue }
+            await workspace.storageConfirmed(for: descriptor)
+        }
+    }
 
     /// The open session of a module, for building its screen.
     public func session(for id: ModuleID) -> ModuleSession? {
@@ -470,6 +484,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private var stopEpoch = 0
     /// The in-flight start's work and its timer, so a stop request can cancel both at once.
     private var running: (work: Task<Void, Error>, timer: Task<Void, Error>)?
+    /// Storage preparation (which may run a data migration) for the start in progress, so a stop request can cancel it.
+    private var preparing: Task<URL, Error>?
     private var lastFailure: ModuleFailure?
     private var state: State = .idle
 
@@ -536,6 +552,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         stopEpoch += 1
         running?.work.cancel()
         running?.timer.cancel()
+        preparing?.cancel()
         return enqueue { lane in await lane.runStop() }
     }
 
@@ -564,7 +581,12 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         let descriptor = entry.descriptor
         let root: URL
         do {
-            root = try await workspace.storageRoot(for: descriptor)
+            // A data migration may run here. It has no time limit, but a stop request cancels it between its steps.
+            let migration = entry.storageMigration
+            let preparation = Task { try await workspace.prepareStorage(for: descriptor, migration: migration) }
+            preparing = preparation
+            defer { preparing = nil }
+            root = try await preparation.value
         } catch {
             set(.idle, failure: error as? ModuleFailure ?? ModuleFailure(.storageUnavailable, message: String(describing: type(of: error))))
             return
@@ -637,6 +659,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         switch await work.result {
         case .success:
             set(.ready(module))
+            // Only now may a migration's old copy go: the module has really started on the migrated data.
+            await workspace.storageStarted(for: descriptor)
         case .failure(let error):
             let failure = Self.failure(for: error)
             await close(run)

@@ -10,18 +10,21 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     private let workspaceDirectory: URL
     private let nowMilliseconds: @Sendable () -> Int64
     private let makeSessionID: @Sendable () throws -> String
+    private let launchID: String
 
     init(
         rootURL: URL,
         accountID: String,
         workspaceID: String,
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
-        makeSessionID: @escaping @Sendable () throws -> String = { try ULID.new() }
+        makeSessionID: @escaping @Sendable () throws -> String = { try ULID.new() },
+        launchID: String = AppLaunch.id
     ) {
         account = AccountContext(workosUserID: accountID, workspaceID: workspaceID)
         workspaceDirectory = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
         self.nowMilliseconds = nowMilliseconds
         self.makeSessionID = makeSessionID
+        self.launchID = launchID
     }
 
     var sessions: any ModuleSessionStore {
@@ -38,25 +41,42 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     }
 
     func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL {
+        try await prepareStorage(for: descriptor, migration: nil)
+    }
+
+    func prepareStorage(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?) async throws -> URL {
+        try await migrator(for: descriptor, migration: migration).prepare()
+    }
+
+    func storageConfirmed(for descriptor: ModuleDescriptor) async {
+        // Best effort: an unconfirmed migration only keeps its old copy a little longer.
+        try? migrator(for: descriptor, migration: nil).confirm()
+    }
+
+    func storageStarted(for descriptor: ModuleDescriptor) async {
+        // Best effort: if removing the old copy fails, the next start finds both folders, paired by the journal, and tries again.
+        try? migrator(for: descriptor, migration: nil).finishAfterStart()
+    }
+
+    /// The module's folder and migration journal for this account. Modules data lives under `modules/<id>/` only.
+    func migrator(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?, fault: @escaping @Sendable (ModuleDataMigrator.Step) throws -> Void = { _ in }) throws -> ModuleDataMigrator {
         guard descriptor.id.isValid, ULID.isCanonical(account.workspaceID) else { throw ModuleFailure(.storageUnavailable, message: "Invalid module or workspace ID") }
         let files = FileManager.default
-        let moduleFolder = workspaceDirectory.appendingPathComponent("modules", isDirectory: true).appendingPathComponent(descriptor.id.rawValue, isDirectory: true)
-        let current = "data-v\(descriptor.storageSchemaVersion)"
-        let root = moduleFolder.appendingPathComponent(current, isDirectory: true)
-        if files.fileExists(atPath: moduleFolder.path) {
-            // Data in another schema folder needs a migration (ISA-8). Never start the module beside it, even when the current folder exists too.
-            // Compare names exactly, so a zero-padded `data-v01` counts as another folder rather than as `data-v1`.
-            let others = try files.contentsOfDirectory(atPath: moduleFolder.path)
-                .filter { $0.wholeMatch(of: /data-v[0-9]+/) != nil && $0 != current }
-                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            if let other = others.first {
-                throw ModuleFailure(.storageUnavailable, message: "Found \(other); this build reads \(current)")
-            }
-        }
-        for folder in [moduleFolder.deletingLastPathComponent(), moduleFolder, root] {
-            try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
-        }
-        return root
+        let modules = workspaceDirectory.appendingPathComponent("modules", isDirectory: true)
+        try files.createDirectory(at: modules, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        let directory = workspaceDirectory
+        let workspaceID = account.workspaceID
+        var migrator = ModuleDataMigrator(
+            moduleFolder: modules.appendingPathComponent(descriptor.id.rawValue, isDirectory: true),
+            moduleID: descriptor.id,
+            currentVersion: descriptor.storageSchemaVersion,
+            migration: migration,
+            journal: ShellModuleMigrationJournal(open: { try Self.openShellDatabase(directory: directory, workspaceID: workspaceID) }, nowMilliseconds: nowMilliseconds),
+            makeID: { try ULID.new() },
+            launchID: launchID
+        )
+        migrator.fault = fault
+        return migrator
     }
 
     func setEnabled(_ enabled: Bool, for id: ModuleID) async throws {
