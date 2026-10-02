@@ -403,8 +403,8 @@ struct FileOpsTests {
 
     /// The journal half of a kill only: a kill after the copy leaves the `started` row a real kill leaves (the catch
     /// block's `failed` update never lands), and the next start repairs it to `failed/interrupted` and migrates again.
-    /// It does not prove the disk half: until the migrator's file operations go through `FileOps` (plan step 4), its catch
-    /// block still removes `.migrating-<id>` with a direct `FileManager` call, which a real kill would not.
+    /// It does not prove the disk half: these migrators use `.live` files, so the catch block still removes
+    /// `.migrating-<id>`, which a real kill would not. `ModuleDataMigratorCrashTests` kills the file steps too.
     @Test(.timeLimit(.minutes(1))) func aKillMidMigrationLeavesTheStartedRowForTheNextStartToRepair() async throws {
         let (folder, module) = try seededModuleFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -440,8 +440,8 @@ struct FileOpsTests {
         #expect(base.all.first?.errorCode == "step_failed")
     }
 
-    /// A clean run through the double records every journal write and hook in order: the numbering an exhaustive migrator
-    /// sweep will walk once the migrator's file operations go through `FileOps` too.
+    /// A clean run through the double records every journal write and hook in order. With `.live` files the folder steps
+    /// aren't on the counter; `ModuleDataMigratorCrashTests` pins the full order with them.
     @Test(.timeLimit(.minutes(1))) func aCleanMigrationRecordsEveryJournalWriteAndHookInOrder() async throws {
         let (folder, module) = try seededModuleFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

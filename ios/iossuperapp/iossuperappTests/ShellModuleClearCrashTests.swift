@@ -18,9 +18,9 @@ import ModuleHost
 /// - No `.clearing-` or `.deleted-` folder is left, and both modules start.
 /// - The other module is never touched.
 ///
-/// Limits (see `CrashingFileOps`): reads tell the truth after the kill, and direct `FileManager` calls in
-/// `ModuleDataMigrator` still run after a kill in the next launch. Such a run is the same as that step failing, which the
-/// code must handle anyway, so the invariant still has to hold.
+/// Limits (see `CrashingFileOps`): reads tell the truth after the kill. The next launch's sweep also stops the app at
+/// `ModuleDataMigrator`'s folder steps, which go through the workspace's `files`; `ModuleDataMigratorCrashTests` covers
+/// those on their own.
 struct ShellModuleClearCrashTests {
     static let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 
