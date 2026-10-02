@@ -18,8 +18,8 @@ import ModuleKit
 ///   under test keeps running after `Killed` is thrown. So never assert on what the code returned or did after the kill;
 ///   "relaunch" with fresh objects on the same root and assert only on disk and database state.
 /// - A step is all or nothing. A partly copied folder or a half-removed tree is not modeled; keep the hand-built tests for those.
-/// - Only steps that go through `files`, `checkpoint`, or `KillAwareMigrationJournal` count. A direct `FileManager` call or a
-///   database write that isn't behind a checkpoint still happens after the kill.
+/// - Only steps that go through `files`, `checkpoint`, `KillAwareMigrationJournal`, or `KillAwarePINCredentials` count. A
+///   direct `FileManager` call or a database write that isn't behind a checkpoint still happens after the kill.
 /// - One sweep drives one call path at a time. The counter is safe across threads and nothing slips through after the
 ///   trip, but with concurrent callers which step gets number `n` depends on scheduling, so a kill point isn't repeatable.
 /// - A negative `killBefore` acts like 0: no step happens.
@@ -102,6 +102,35 @@ nonisolated struct KillAwareMigrationJournal: ModuleMigrationJournal {
     func markConfirmed(id: String, launch: String) throws {
         try crash.checkpoint("journal.markConfirmed")
         try base.markConfirmed(id: id, launch: launch)
+    }
+}
+
+/// A PIN credential store that dies with the app: each Keychain write or delete is a step on the same counter as the file
+/// operations, so after the kill no verifier is added, replaced, or removed. Reads pass through and tell the truth. The
+/// wrapped store outlives the "relaunch", as the Keychain outlives the process: hand `base` to the next service.
+///
+/// `LocalAccountSetupService` already takes its store through `PINCredentialStoring`, so this fake needs no production change.
+nonisolated struct KillAwarePINCredentials: PINCredentialStoring {
+    let base: any PINCredentialStoring
+    let crash: CrashingFileOps
+
+    func load(workspaceID: String) throws -> PINCredential? {
+        try base.load(workspaceID: workspaceID)
+    }
+
+    func add(_ credential: PINCredential) throws {
+        try crash.checkpoint("pin.add")
+        try base.add(credential)
+    }
+
+    func replace(_ credential: PINCredential) throws {
+        try crash.checkpoint("pin.replace")
+        try base.replace(credential)
+    }
+
+    func remove(workspaceID: String) throws {
+        try crash.checkpoint("pin.remove")
+        try base.remove(workspaceID: workspaceID)
     }
 }
 
