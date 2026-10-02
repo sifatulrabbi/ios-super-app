@@ -5,9 +5,9 @@ services:
     environment:
       WORKOS_CLIENT_ID: ${WORKOS_CLIENT_ID:?Set WORKOS_CLIENT_ID in .env}
       WORKOS_API_KEY: ${WORKOS_API_KEY:?Set WORKOS_API_KEY in .env}
-      APP_ENV: ${APP_ENV:-production}
-      RECOVERY_EMAIL_SENDER: ${RECOVERY_EMAIL_SENDER:-}
-      RECOVERY_CODE_KEY: ${RECOVERY_CODE_KEY:-}
+      # Forgot PIN: "manual" turns it on, empty turns it off. The HMAC key lives in /data/recovery.key, which the
+      # api creates on first start and the admin service reads.
+      RECOVERY_DELIVERY: ${RECOVERY_DELIVERY:-manual}
     ports:
       - "127.0.0.1:8435:8435"
     volumes:
@@ -21,6 +21,20 @@ services:
     entrypoint: ["/usr/local/bin/migrate"]
     volumes:
       - api_data:/data
+    security_opt:
+      - no-new-privileges:true
+
+  # Operator commands, run on demand: docker compose run --rm admin recovery issue --user user_...
+  admin:
+    image: ios-super-app-api:local
+    entrypoint: ["/usr/local/bin/admin"]
+    volumes:
+      - api_data:/data
+    profiles: ["tools"]
+    # The issued code is on stdout; no log driver may keep a copy. `docker compose run` still attaches the
+    # terminal, so the operator sees the output.
+    logging:
+      driver: none
     security_opt:
       - no-new-privileges:true
 
