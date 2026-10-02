@@ -132,22 +132,38 @@ struct BootstrapIdentity: Equatable {
 
     // MARK: Auto-lock
 
-    /// The app went to the background. Only time away from Home counts; every other screen is already behind the PIN.
+    /// The app went to the background. Time away counts from Home and from the steps that lead there after the PIN
+    /// (unlocking, opening the workspace), since those can reach Home while the app is away. The first background since
+    /// the last return is the one that counts.
     func didEnterBackground() {
-        if case .home = state { backgroundedAt = now() }
+        switch state {
+        case .home, .unlocking, .startingWorkspace:
+            if backgroundedAt == nil { backgroundedAt = now() }
+        default:
+            break
+        }
     }
 
-    /// The app is back. If it was away at least the account's auto-lock time, every module stops before the PIN gate
-    /// shows, so nothing keeps running or holding data while locked. Unlocking starts the workspace again.
-    func willEnterForeground() async {
-        guard case let .home(workspaceID) = state, let since = backgroundedAt else { return }
+    /// The app is back. Decided at once, with no waiting: if it was away at least the account's auto-lock time, the PIN
+    /// gate replaces whatever was showing in this same update, so no screen is visible or usable past the limit and a
+    /// notification tap that woke the app waits for the PIN. Then every module stops; an unlock meanwhile queues its start
+    /// behind that stop in the host. An unfinished unlock or workspace start is cancelled the same way.
+    func willEnterForeground() {
+        let since = backgroundedAt
         backgroundedAt = nil
-        guard let limit = autoLock.seconds, now().timeIntervalSince(since) >= limit else { return }
-        let operation = nextOperation()
-        await modules.stopModules()
-        guard operation == operationGeneration else { return }
+        guard let since, let limit = autoLock.seconds, now().timeIntervalSince(since) >= limit else { return }
+        let workspaceID: String
+        switch state {
+        case let .home(id), let .unlocking(id), let .startingWorkspace(id): workspaceID = id
+        default: return
+        }
+        _ = nextOperation()
         state = .locked(workspaceID: workspaceID, feedback: nil)
+        stopping = Task { await modules.stopModules() }
     }
+
+    /// The stop that follows an auto-lock, so tests can wait for it.
+    private(set) var stopping: Task<Void, Never>?
 
     /// Saves the open account's choice. The current value stays if it can't be saved.
     func setAutoLock(_ value: AutoLock) async throws {

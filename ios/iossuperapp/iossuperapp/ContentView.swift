@@ -47,6 +47,15 @@ struct ContentView: View {
                 gate
             }
         }
+        .overlay {
+            if PrivacyCover.isShown(phase: scenePhase, state: coordinator.state) {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("privacyCover")
+            }
+        }
         .preferredColorScheme(.dark)
         .task { await coordinator.restore() }
         .task(id: coordinator.state) {
@@ -71,10 +80,20 @@ struct ContentView: View {
                 Task { await host.confirmRunningModules() }
                 coordinator.didEnterBackground()
             case .active:
-                Task { await coordinator.willEnterForeground() }
+                coordinator.willEnterForeground()
             default:
                 break
             }
+        }
+    }
+
+    /// Hides the workspace whenever the app isn't in front: the app-switcher snapshot is taken then, and on the way back
+    /// the `.inactive` frames come before the auto-lock decision at `.active`.
+    enum PrivacyCover {
+        static func isShown(phase: ScenePhase, state: RootCoordinator.State) -> Bool {
+            guard phase != .active else { return false }
+            if case .home = state { return true }
+            return false
         }
     }
 

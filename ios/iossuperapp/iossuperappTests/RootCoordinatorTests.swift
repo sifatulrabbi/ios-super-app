@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import iossuperapp
 
@@ -311,14 +312,15 @@ extension RootCoordinatorTests {
         if seconds > 0 {
             coordinator.didEnterBackground()
             clock.advance(seconds - 1)
-            await coordinator.willEnterForeground()
+            coordinator.willEnterForeground()
             #expect(coordinator.state == .home(workspaceID: Self.workspaceID), "Not yet")
         }
         coordinator.didEnterBackground()
         clock.advance(seconds)
-        await coordinator.willEnterForeground()
+        coordinator.willEnterForeground()
 
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
+        await coordinator.stopping?.value
         #expect(modules.stops == 1)
     }
 
@@ -329,25 +331,81 @@ extension RootCoordinatorTests {
 
         coordinator.didEnterBackground()
         clock.advance(7 * 24 * 3_600)
-        await coordinator.willEnterForeground()
+        coordinator.willEnterForeground()
 
         #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
         #expect(modules.stops == 0)
     }
 
-    @Test func theModulesStopBeforeThePINGateShowsAndUnlockStartsThemAgain() async {
+    /// From the ISA-30 review: deciding after awaiting the stop left Home (and Settings) visible and usable past the
+    /// limit. The gate now replaces it in the same update, and the modules stop after.
+    @Test func theGateShowsAtOnceThenTheModulesStopAndUnlockStartsThemAgain() async {
         let clock = TestClock()
         let modules = ModuleStartSpy(setup: nil)
         let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules)
         #expect(modules.startedWorkspaces.count == 1)
 
         coordinator.didEnterBackground()
-        await coordinator.willEnterForeground()
-        #expect(modules.stateDuringStop == .home(workspaceID: Self.workspaceID), "Stopped while still on Home, before the gate")
+        coordinator.willEnterForeground()
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "Locked before anything awaits")
+        await coordinator.stopping?.value
+        #expect(modules.stateDuringStop == .locked(workspaceID: Self.workspaceID, feedback: nil))
 
         await coordinator.submitUnlockPIN("004286")
         #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
         #expect(modules.startedWorkspaces.count == 2)
+    }
+
+    /// From the ISA-30 review: a background time left over after a lock locked the app again during normal use.
+    @Test func aReturnWithoutGoingAwayAgainNeverLocks() async {
+        let clock = TestClock()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules)
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        await coordinator.submitUnlockPIN("004286")
+
+        clock.advance(10_000)
+        coordinator.willEnterForeground()
+
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+    }
+
+    /// From the ISA-30 review: leaving while the PIN was being checked let Home open in the background, and the return
+    /// skipped the lock.
+    @Test func leavingWhileThePINIsCheckedStillLocksOnReturn() async {
+        let clock = TestClock()
+        let setup = StubLocalSetup()
+        await setup.setSuspendUnlock(true)
+        let modules = ModuleStartSpy(setup: nil)
+        await setup.setRemembered(Self.remembered)
+        await setup.setStoredAutoLock(.immediate)
+        let sessions = StubSessions()
+        sessions.saved = AuthTokens(accessToken: "access", refreshToken: "refresh")
+        sessions.accountID = "user_server"
+        let coordinator = RootCoordinator(auth: StubAuth(), sessions: sessions, installations: StubInstallations(), bootstrap: StubBootstrap(), setup: setup, modules: modules, now: { clock.now })
+        await coordinator.restore()
+        // The account's own choice is read only once its workspace opens, so the default (5 minutes) applies here.
+        let unlocking = Task { await coordinator.submitUnlockPIN("004286") }
+        await setup.waitForUnlockStart()
+        #expect(coordinator.state == .unlocking(workspaceID: Self.workspaceID))
+
+        coordinator.didEnterBackground()
+        clock.advance(3_600)
+        coordinator.willEnterForeground()
+        await setup.releaseUnlock()
+        await unlocking.value
+
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "The cancelled unlock never reaches Home")
+        #expect(modules.startedWorkspaces.isEmpty)
+    }
+
+    @Test func theWorkspaceIsCoveredWheneverTheAppIsNotInFront() {
+        let home = RootCoordinator.State.home(workspaceID: Self.workspaceID)
+        #expect(ContentView.PrivacyCover.isShown(phase: .inactive, state: home))
+        #expect(ContentView.PrivacyCover.isShown(phase: .background, state: home))
+        #expect(!ContentView.PrivacyCover.isShown(phase: .active, state: home))
+        #expect(!ContentView.PrivacyCover.isShown(phase: .inactive, state: .locked(workspaceID: Self.workspaceID, feedback: nil)), "The gate shows nothing private")
     }
 
     @Test func theDefaultIsFiveMinutesWhenNoChoiceWasMade() async {
@@ -364,14 +422,14 @@ extension RootCoordinatorTests {
 
         try await coordinator.setAutoLock(.immediate)
         coordinator.didEnterBackground()
-        await coordinator.willEnterForeground()
+        coordinator.willEnterForeground()
 
         #expect(await setup.storedAutoLock == .immediate)
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
     }
 
-    /// Only time away from Home counts: returning to the PIN gate or a setup screen locks nothing that isn't locked.
-    @Test func goingAwayFromAnyOtherScreenNeverLocks() async {
+    /// Time away from the PIN gate itself changes nothing: it is already locked, and no modules run.
+    @Test func goingAwayFromThePINGateChangesNothing() async {
         let clock = TestClock()
         let setup = StubLocalSetup()
         await setup.setRemembered(Self.remembered)
@@ -385,7 +443,7 @@ extension RootCoordinatorTests {
 
         coordinator.didEnterBackground()
         clock.advance(10_000)
-        await coordinator.willEnterForeground()
+        coordinator.willEnterForeground()
 
         #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil))
         #expect(modules.stops == 0)

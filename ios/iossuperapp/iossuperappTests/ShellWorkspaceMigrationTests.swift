@@ -101,6 +101,7 @@ struct ShellWorkspaceMigrationTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         await #expect(throws: LocalSetupError.self) { try await service.setAutoLock(.never, accountID: "someone_else", workspaceID: Self.workspaceID) }
+        await #expect(throws: LocalSetupError.self) { try await service.autoLock(accountID: "someone_else", workspaceID: Self.workspaceID) }
     }
 
     @Test func aNewWorkspaceHasTheModuleTablesFromTheStart() async throws {

@@ -13,7 +13,13 @@ struct ShellView: View {
     /// The unlocked workspace. This view exists only after the PIN, which is what makes notification taps route after unlock.
     let workspaceID: String
     var routes = PendingNotificationRoute.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var tab: Tab = .home
+
+    private struct RouteTrigger: Equatable {
+        var pending: PendingNotification?
+        var active: Bool
+    }
     @State private var destination: ShellDestination?
 
     var body: some View {
@@ -57,7 +63,13 @@ struct ShellView: View {
                 .accessibilityIdentifier("shellExitFullScreen")
             }
         }
-        .task(id: routes.pending) {
+        // Only while the app is in front: a tap that wakes the app arrives before `.active`, where an auto-lock may yet
+        // replace Home. Yielding first lets that lock remove this view (cancelling the task) before the route is taken,
+        // so the tap waits for the PIN instead of being lost (ISA-30 review).
+        .task(id: RouteTrigger(pending: routes.pending, active: scenePhase == .active)) {
+            guard scenePhase == .active else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
             switch routes.take(forHomeOf: workspaceID) {
             case .none: break
             // Not awaited here: taking the route changes this task's id, which cancels it, and a cancelled route failed
