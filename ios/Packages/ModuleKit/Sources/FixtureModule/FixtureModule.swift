@@ -11,8 +11,24 @@ public final class FixtureModule: ShellModule {
         displayName: "Fixture",
         systemImage: "testtube.2",
         releaseVersion: "1.0.0",
-        storageSchemaVersion: 1,
+        // 2 since ISA-46: the counter file became a record with a change time. `storageMigration` brings v1 data up.
+        storageSchemaVersion: 2,
         enabledByDefault: true
+    )
+
+    /// The worked example of a real storage migration. Each step reads and writes frozen formats from `FixtureStorage`,
+    /// never `FixtureCounter`'s live type. Validation really opens the counter the way `start()` does, so a step that
+    /// wrote something unusable fails before the switch, and the shell keeps `data-v1` as it was. It can't tell "never
+    /// saved" (no file, count 0) from a step that dropped the file, so that mistake would pass as an empty counter.
+    public static let storageMigration = ModuleStorageMigration(
+        oldestSupportedVersion: 1,
+        migrate: { version, directory in
+            switch version {
+            case 1: try FixtureStorage.migrateV1ToV2(in: directory)
+            default: throw FixtureError.noMigrationStep(from: version)
+            }
+        },
+        validate: { directory in _ = try await FixtureCounter(file: directory.appendingPathComponent(FixtureStorage.fileName)).load() }
     )
 
     /// Lets tests drive the shell's startup paths through a real module.
@@ -40,28 +56,36 @@ public final class FixtureModule: ShellModule {
         }
     }
 
-    enum FixtureError: Error { case scriptedFailure, unreadableCounter }
+    enum FixtureError: Error, Equatable {
+        case scriptedFailure
+        case unreadableCounter
+        case noMigrationStep(from: Int)
+        /// An Add after `stop()`.
+        case counterClosed
+    }
 
     private let context: ModuleContext
     private let script: StartScript
-    private let counter: FixtureCounter
+    let counter: FixtureCounter
 
     public init(context: ModuleContext, script: StartScript = StartScript(.succeed)) {
         self.context = context
         self.script = script
-        counter = FixtureCounter(file: context.storage.rootURL.appendingPathComponent("counter.json"))
+        counter = FixtureCounter(file: context.storage.rootURL.appendingPathComponent(FixtureStorage.fileName))
     }
 
     public func start() async throws {
         try await script.run()
         // Reading the counter proves the private root is usable before the module reports ready.
-        _ = try counter.load()
+        _ = try await counter.load()
         _ = try await context.settings.value(FixtureSettings.self)
         try await context.capabilities.register(FixtureEcho.self) { input in "Fixture heard: \(input)" }
         context.logger.info("Fixture started")
     }
 
+    /// Waits for an Add in progress, then refuses new ones, so nothing writes the module's data after it stops.
     public func stop() async {
+        await counter.close()
         context.logger.info("Fixture stopped")
     }
 
@@ -99,48 +123,118 @@ public enum FixtureEcho: ModuleAction {
     public static let id = CapabilityID("fixture.echo")
 }
 
-/// The fixture's private data: one number in a JSON file inside its storage root.
-struct FixtureCounter: Sendable {
-    private struct Stored: Codable { var count: Int }
-    let file: URL
+/// The fixture's on-disk formats, one frozen copy per storage version. Never edit a shipped version's type: a migration
+/// step must keep producing exactly the format it was written for, whatever the live `FixtureCounter` becomes later.
+enum FixtureStorage {
+    static let fileName = "counter.json"
 
+    /// Version 1: `{ "count": N }`.
+    enum V1 {
+        struct Counter: Codable { var count: Int }
+    }
+
+    /// Version 2: `{ "count": N, "updatedAt": <Unix ms of the last change> }`.
+    enum V2 {
+        struct Counter: Codable { var count: Int; var updatedAt: Int64 }
+    }
+
+    /// Rewrites a v1 counter as v2, in place, inside the shell's temporary copy. v1 kept no change time, so `updatedAt`
+    /// is the v1 file's last modification, the closest record of when the count changed. A folder without the file (no
+    /// Add yet) stays empty. An unreadable file throws and is left as it is; the shell's original is never touched anyway.
+    static func migrateV1ToV2(in directory: URL) throws {
+        let file = directory.appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        guard let old = try? JSONDecoder().decode(V1.Counter.self, from: Data(contentsOf: file)) else { throw FixtureModule.FixtureError.unreadableCounter }
+        let modified = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date ?? Date(timeIntervalSince1970: 0)
+        let new = V2.Counter(count: old.count, updatedAt: Int64((modified.timeIntervalSince1970 * 1_000).rounded()))
+        try JSONEncoder().encode(new).write(to: file, options: [.atomic, .completeFileProtection])
+    }
+}
+
+/// The fixture's private data, as the running module reads and writes it: the count and when it last changed, in a JSON
+/// file inside its storage root. Its shape matches `FixtureStorage.V2` today, but it is the live type and may move on.
+///
+/// An actor, which is the whole concurrency story: its methods run off the main actor, one at a time, so two quick
+/// Adds can't both read the same count and lose one. The module and its screens share one instance per run.
+actor FixtureCounter {
+    private struct Stored: Codable { var count: Int; var updatedAt: Int64 }
+
+    let file: URL
+    private var closed = false
+
+    init(file: URL) { self.file = file }
+
+    /// 0 when nothing was saved yet. Anything that doesn't decode, including a v1 file that was never migrated, throws
+    /// and is left as it is.
     func load() throws -> Int {
         guard FileManager.default.fileExists(atPath: file.path) else { return 0 }
         guard let stored = try? JSONDecoder().decode(Stored.self, from: Data(contentsOf: file)) else { throw FixtureModule.FixtureError.unreadableCounter }
         return stored.count
     }
 
-    func save(_ count: Int) throws {
-        try JSONEncoder().encode(Stored(count: count)).write(to: file, options: [.atomic, .completeFileProtection])
+    /// Adds `step` to the saved count and returns the new count. It reads the file rather than trusting the screen's
+    /// copy, so an unreadable file throws and is never overwritten. Throws once the counter is closed.
+    func add(_ step: Int) throws -> Int {
+        guard !closed else { throw FixtureModule.FixtureError.counterClosed }
+        let next = try load() + step
+        let now = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
+        try JSONEncoder().encode(Stored(count: next, updatedAt: now)).write(to: file, options: [.atomic, .completeFileProtection])
+        return next
     }
+
+    /// Called from `stop()`. Runs after any Add already in progress, since the actor runs one call at a time, so once it
+    /// returns nothing writes the file again for this run.
+    func close() { closed = true }
 }
 
 @MainActor @Observable final class FixtureViewModel {
     private let counter: FixtureCounter
     private let context: ModuleContext
-    private(set) var count: Int
+    /// nil until `load()` has read it.
+    private(set) var count: Int?
+    /// What ping, the badge, and notifications report: 0 until the count is read, as on a fresh install.
+    private var shownCount: Int { count ?? 0 }
     private(set) var step = FixtureSettings.defaultValue.step
     private(set) var reply: String?
     private(set) var problem: String?
 
+    /// Touches no files; the screen calls `load()`.
     init(counter: FixtureCounter, context: ModuleContext) {
         self.counter = counter
         self.context = context
-        count = (try? counter.load()) ?? 0
     }
 
-    func loadSettings() async {
-        do { step = try await context.settings.value(FixtureSettings.self).step } catch { problem = "Could not read settings." }
+    /// Reads the count (on the counter actor) and the settings at the same time.
+    ///
+    /// The count is taken only if nothing has set one yet: an Add that finished first set a newer count, and this read
+    /// may be older. So `load()` doesn't refresh the count when the screen comes back; that's fine while this screen is
+    /// the only thing that changes the file.
+    func load() async {
+        let counter = counter
+        let settings = context.settings
+        async let saved = counter.load()
+        async let value = settings.value(FixtureSettings.self)
+        do {
+            let saved = try await saved
+            if count == nil { count = saved }
+        } catch {
+            // A count already showing is still the last one saved; only a screen with no count reports the read.
+            if count == nil { problem = "Could not read the count." }
+        }
+        do { step = try await value.step } catch { problem = "Could not read settings." }
     }
 
     private(set) var fullScreen = false
 
-    func increment() {
+    /// Each Add's save is in order on the counter actor, so the file is always right. Two Adds that finish close together
+    /// may come back to the main actor in either order, so the screen can show the older count for a moment, until the
+    /// next Add or the next time the screen is built.
+    func increment() async {
         do {
-            try counter.save(count + step)
-            count += step
+            let next = try await counter.add(step)
+            count = next
             problem = nil
-            context.shell.setActivityTitle("Count: \(count)")
+            context.shell.setActivityTitle("Count: \(next)")
         } catch {
             problem = "Could not save the count."
         }
@@ -153,20 +247,20 @@ struct FixtureCounter: Sendable {
 
     func ping() async {
         do {
-            reply = try await context.capabilities.perform(FixtureEcho.self, input: "ping \(count)")
+            reply = try await context.capabilities.perform(FixtureEcho.self, input: "ping \(shownCount)")
         } catch {
             problem = "Ping failed: \(error)"
         }
     }
 
-    func showBadge() { context.shell.setBadge(count) }
+    func showBadge() { context.shell.setBadge(shownCount) }
     func returnHome() { context.shell.returnHome() }
 
     /// Posts the current count into the account's Notification Center, and as an iOS alert too when `alert` is set and
     /// alerts were allowed.
     func notify(alert: Bool = false) async {
         do {
-            try await context.notifications.post(ModuleNotification(title: "Fixture count", body: "The count is \(count).", destination: FixtureModule.countDestination, alsoDeliverToSystem: alert))
+            try await context.notifications.post(ModuleNotification(title: "Fixture count", body: "The count is \(shownCount).", destination: FixtureModule.countDestination, alsoDeliverToSystem: alert))
             problem = nil
         } catch {
             problem = "Could not post a notification."
@@ -197,10 +291,10 @@ struct FixtureView: View {
                 Text("Opened from a notification").font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier("fixtureOpenedFromNotification")
             }
-            Text("Count: \(model.count)")
+            Text(model.count.map { "Count: \($0)" } ?? "Count: …")
                 .font(.title2.monospacedDigit())
                 .accessibilityIdentifier("fixtureCount")
-            Button("Add \(model.step)") { model.increment() }
+            Button("Add \(model.step)") { Task { await model.increment() } }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("fixtureIncrement")
             Button("Ping through the shell") { Task { await model.ping() } }
@@ -232,7 +326,7 @@ struct FixtureView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(28)
-        .task { await model.loadSettings() }
+        .task { await model.load() }
     }
 }
 
