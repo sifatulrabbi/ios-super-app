@@ -13,6 +13,14 @@ make health
 
 `make up` builds the Docker image, applies SQLite migrations to a persistent named volume, and starts the API at `127.0.0.1:8435`. `make health` checks both `/healthz` and `/readyz`. Point the Cloudflare Tunnel origin at `http://127.0.0.1:8435`. Use `make logs` to inspect API output and `make down` to stop it without deleting the database volume.
 
+## iOS app configuration
+
+The app reads two public values from its Info.plist: `APIHostname` (the API host, used as `https://<host>`) and `WorkOSClientID`. `ios/iossuperapp/Info.plist` holds them as `$(API_HOSTNAME)` and `$(WORKOS_CLIENT_ID)`, and Xcode fills them in at build time from the target's base xcconfig. While the backend runs only in staging, both the Debug and the Release configuration of the `iossuperapp` target use `ios/iossuperapp/Staging.xcconfig`, so a simulator run, a TestFlight archive, and an App Store archive all talk to staging. A configuration with no base xcconfig still compiles, but its build leaves both values empty and the app stops at launch (`AppConfiguration.value` calls `fatalError`); that is how ISA-66 shipped a Release config that could not run.
+
+To check a Release build, run `bash ios/iossuperapp/scripts/check-release-config.sh <derived-data-path>`. It builds Release for the iOS Simulator and fails unless the built Info.plist has a non-empty `APIHostname` and `WorkOSClientID` with no `$(` left in either. Run it after any change to the build configurations or xcconfig files.
+
+When the backend gets a production host, add `ios/iossuperapp/Production.xcconfig` with the production `API_HOSTNAME` and `WORKOS_CLIENT_ID` (public values only; never `WORKOS_API_KEY`), add it to the project (in Xcode, drag it next to `Staging.xcconfig`, which also creates its file and group entries), and in the project's Info tab set it as the `iossuperapp` target's base configuration for Release. Debug keeps `Staging.xcconfig`. If a separate staging archive is still needed then, duplicate the Release configuration as `Staging-Release`, keep `Staging.xcconfig` on it, and pick it in a separate scheme. Rerun the check script afterwards.
+
 ## ISA-13 Go API
 
 The first backend slice validates a WorkOS AuthKit session access token and registers an account-scoped app installation. It does not handle WorkOS sign-in, local workspaces, app PINs, or recovery. The server stores no bearer token, password, PIN, or module data. The `device_id` it returns is a server record identifier, not proof of a particular physical iPhone or an authorization credential.
