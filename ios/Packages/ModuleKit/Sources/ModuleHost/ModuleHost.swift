@@ -70,7 +70,20 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     /// Set when the enabled-module list could not be read; `reload()` tries again.
     public private(set) var loadFailure: ModuleFailure?
     /// The module whose screen is showing. Home binds its navigation to this; it clears itself when that module stops being ready.
-    public var openModule: ModuleID?
+    /// Only `open(_:)` sets it, after opening the module's session, so a showing screen always has a session.
+    public private(set) var openModule: ModuleID? {
+        didSet { if openModule != oldValue { isFullScreen = false } }
+    }
+    /// Activity titles waiting to be saved, newest per session. One writer saves them, so titles never pile up in the session chain.
+    private var pendingTitles: [String: String?] = [:]
+    private var titleWriter: Task<Void, Never>?
+    /// Open sessions of enabled modules, most recently used first. Restored from the workspace after unlock.
+    public private(set) var recents: [ModuleSessionRecord] = []
+    /// Whether the open module asked to hide the shell bar. Ends whenever its screen closes, and `exitFullScreen()` can always end it.
+    public private(set) var isFullScreen = false
+    /// Set when a session could not be opened, closed, or read; cleared by the next success.
+    public private(set) var sessionProblem: String?
+    private var sessionsByModule: [ModuleID: ModuleSessionRecord] = [:]
 
     public init(
         registry: ModuleRegistry,
@@ -125,10 +138,106 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         return lanes[id]?.readyInstance
     }
 
-    /// Shows a ready module's screen. Ignored for a module that is not ready.
-    public func open(_ id: ModuleID) {
-        guard health(id) == .ready else { return }
-        openModule = id
+    // MARK: Sessions
+
+    /// Opens a ready module's session (reusing its open one) and shows its screen. A module that is not ready stays closed,
+    /// with `sessionProblem` saying why.
+    public func open(_ id: ModuleID) async {
+        guard health(id) == .ready else {
+            if active.contains(id) { sessionProblem = "That module isn't ready yet." }
+            return
+        }
+        await session(cancelledByStopAll: true) { host in
+            guard host.health(id) == .ready, let workspace = host.workspace else { return }
+            do {
+                var record = try await host.bounded { try await workspace.sessions.openOrReuse(for: id) }
+                // The module may have changed its title, or stopped, while the store was being asked.
+                guard host.health(id) == .ready, host.workspace?.account == workspace.account else { return }
+                if let current = host.sessionsByModule[id], current.id == record.id { record.activityTitle = current.activityTitle }
+                host.sessionsByModule[id] = record
+                host.sessionProblem = nil
+                host.publishRecents()
+                host.openModule = id
+            } catch {
+                host.sessionProblem = "Could not open this module. Its data was not changed."
+            }
+        }
+    }
+
+    /// Closes whatever module screen is showing, without closing its session.
+    public func closeScreen() { openModule = nil }
+
+    /// The open session of a module, for building its screen.
+    public func session(for id: ModuleID) -> ModuleSession? {
+        sessionsByModule[id].map { ModuleSession(id: $0.id) }
+    }
+
+    /// Closes a session: it leaves Recents and its screen closes, but the module keeps running and keeps its data.
+    public func closeSession(_ sessionID: String) async {
+        await session(cancelledByStopAll: false) { host in
+            guard let workspace = host.workspace, let moduleID = host.sessionsByModule.first(where: { $0.value.id == sessionID })?.key else { return }
+            do {
+                try await host.bounded { try await workspace.sessions.close(sessionID) }
+            } catch {
+                host.sessionProblem = "Could not close that session."
+                return
+            }
+            host.sessionsByModule[moduleID] = nil
+            if host.openModule == moduleID { host.openModule = nil }
+            host.sessionProblem = nil
+            host.publishRecents()
+        }
+    }
+
+    /// Brings the shell bar back. Always available, so a module can't hide the shell's controls for good.
+    public func exitFullScreen() { isFullScreen = false }
+
+    private func publishRecents() {
+        // Ties sort by session ID, so the order never flickers.
+        recents = sessionsByModule.values.filter { active.contains($0.moduleID) }.sorted {
+            $0.lastActiveAtMilliseconds != $1.lastActiveAtMilliseconds ? $0.lastActiveAtMilliseconds > $1.lastActiveAtMilliseconds : $0.id < $1.id
+        }
+    }
+
+    private func setActivityTitle(_ title: String?, for id: ModuleID) {
+        guard let record = sessionsByModule[id], record.activityTitle != title, let workspace else { return }
+        sessionsByModule[id]?.activityTitle = title
+        publishRecents()
+        pendingTitles[record.id] = .some(title)
+        guard titleWriter == nil else { return }
+        titleWriter = Task {
+            await session(cancelledByStopAll: false) { host in
+                defer { host.titleWriter = nil }
+                // Only for the workspace the titles came from; after a lock or account switch they are dropped.
+                guard host.workspace?.account == workspace.account else {
+                    host.pendingTitles = [:]
+                    return
+                }
+                let titles = host.pendingTitles
+                host.pendingTitles = [:]
+                for (sessionID, title) in titles {
+                    // Recents already shows the new title; a failed save only means it won't survive a restart.
+                    _ = try? await host.bounded { try await workspace.sessions.setActivityTitle(title, for: sessionID) }
+                }
+            }
+        }
+    }
+
+    private func requestFullScreen(_ on: Bool, for id: ModuleID) {
+        guard openModule == id else { return }
+        isFullScreen = on
+    }
+
+    private struct StateTimeout: Error {}
+
+    /// Runs a workspace call with the state-read limit, so a stalled database can't hold the session chain.
+    private func bounded<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        let task = Task { try await operation() }
+        guard await waitAtMost(stateReadLimit, for: { _ = await task.result }) else {
+            task.cancel()
+            throw StateTimeout()
+        }
+        return try await task.value
     }
 
     // MARK: Enablement
@@ -180,6 +289,17 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             active.removeAll { $0 == id }
             if openModule == id { openModule = nil }
             lanes[id]?.requestStop()
+            // A disabled module's session leaves Recents; its private data stays. Home updates before the close is saved.
+            let record = sessionsByModule.removeValue(forKey: id)
+            publishRecents()
+            publish()
+            if let record {
+                do {
+                    try await bounded { try await workspace.sessions.close(record.id) }
+                } catch {
+                    sessionProblem = "Turned off, but its session could not be closed; it may reappear in Recents when turned back on."
+                }
+            }
         }
         publish()
     }
@@ -242,6 +362,16 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             if openModule == id { openModule = nil }
             lanes[id]?.requestStop()
         }
+        // Restore Recents. A failed read leaves it empty and says so; the sessions stay on disk and opening a module finds its own.
+        do {
+            let records = try await bounded { try await workspace.sessions.openSessions() }
+            if self.workspace?.account == workspace.account {
+                sessionsByModule = Dictionary(records.map { ($0.moduleID, $0) }, uniquingKeysWith: { $0.lastActiveAtMilliseconds >= $1.lastActiveAtMilliseconds ? $0 : $1 })
+            }
+        } catch {
+            sessionProblem = "Could not restore Recents. Opening a module still finds its session."
+        }
+        publishRecents()
         publish()
     }
 
@@ -250,6 +380,11 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         workspace = nil
         active = []
         loadFailure = nil
+        sessionsByModule = [:]
+        pendingTitles = [:]
+        sessionProblem = nil
+        openModule = nil
+        publishRecents()
         publish()
         let stops = stopping.compactMap { lanes[$0]?.requestStop() }
         guard !stops.isEmpty else { return }
@@ -289,7 +424,9 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
             onChange: { [weak self] in self?.publish() },
             onReturnHome: { [weak self] id in
                 if self?.openModule == id { self?.openModule = nil }
-            }
+            },
+            onActivityTitle: { [weak self] id, title in self?.setActivityTitle(title, for: id) },
+            onFullScreen: { [weak self] id, on in self?.requestFullScreen(on, for: id) }
         )
         lanes[id] = lane
         return lane
@@ -318,6 +455,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private let router: CapabilityRouter
     private let onChange: @MainActor () -> Void
     private let onReturnHome: @MainActor (ModuleID) -> Void
+    private let onActivityTitle: @MainActor (ModuleID, String?) -> Void
+    private let onFullScreen: @MainActor (ModuleID, Bool) -> Void
 
     /// The open run: from building the instance until it is closed, right before `stop()`.
     private var run: ModuleRun?
@@ -341,7 +480,9 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         loggerSubsystem: String,
         router: CapabilityRouter,
         onChange: @escaping @MainActor () -> Void,
-        onReturnHome: @escaping @MainActor (ModuleID) -> Void
+        onReturnHome: @escaping @MainActor (ModuleID) -> Void,
+        onActivityTitle: @escaping @MainActor (ModuleID, String?) -> Void,
+        onFullScreen: @escaping @MainActor (ModuleID, Bool) -> Void
     ) {
         self.entry = entry
         self.startupLimit = startupLimit
@@ -350,6 +491,8 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
         self.router = router
         self.onChange = onChange
         self.onReturnHome = onReturnHome
+        self.onActivityTitle = onActivityTitle
+        self.onFullScreen = onFullScreen
     }
 
     var health: ModuleHealth {
@@ -449,6 +592,14 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
                 returnHome: { [weak self] in
                     guard let self, !run.isClosed else { return }
                     self.onReturnHome(descriptor.id)
+                },
+                setActivityTitle: { [weak self] title in
+                    guard let self, !run.isClosed else { return }
+                    self.onActivityTitle(descriptor.id, title)
+                },
+                requestFullScreen: { [weak self] on in
+                    guard let self, !run.isClosed else { return }
+                    self.onFullScreen(descriptor.id, on)
                 }
             ),
             notifications: UnavailableNotificationService(),

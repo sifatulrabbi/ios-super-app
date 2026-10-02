@@ -66,7 +66,7 @@ public final class FixtureModule: ShellModule {
         context.logger.info("Fixture stopped")
     }
 
-    @MainActor public func makeRootView() -> AnyView {
+    @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
         AnyView(FixtureView(model: FixtureViewModel(counter: counter, context: context)))
     }
 }
@@ -128,14 +128,22 @@ struct FixtureCounter: Sendable {
         do { step = try await context.settings.value(FixtureSettings.self).step } catch { problem = "Could not read settings." }
     }
 
+    private(set) var fullScreen = false
+
     func increment() {
         do {
             try counter.save(count + step)
             count += step
             problem = nil
+            context.shell.setActivityTitle("Count: \(count)")
         } catch {
             problem = "Could not save the count."
         }
+    }
+
+    func toggleFullScreen() {
+        fullScreen.toggle()
+        context.shell.requestFullScreen(fullScreen)
     }
 
     func ping() async {
@@ -171,6 +179,8 @@ struct FixtureView: View {
                 .accessibilityIdentifier("fixtureBadge")
             Button("Back to Home") { model.returnHome() }
                 .accessibilityIdentifier("fixtureHome")
+            Button(model.fullScreen ? "Leave full screen" : "Full screen") { model.toggleFullScreen() }
+                .accessibilityIdentifier("fixtureFullScreen")
             if let problem = model.problem { Text(problem).foregroundStyle(.red) }
             Text("Count is saved in this module's private storage. Change the step in Settings.")
                 .font(.footnote)

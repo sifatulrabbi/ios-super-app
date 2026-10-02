@@ -40,10 +40,19 @@ public protocol CapabilityBus: Sendable {
 public struct ShellInteraction: Sendable {
     private let setBadgeAction: @MainActor @Sendable (Int?) -> Void
     private let returnHomeAction: @MainActor @Sendable () -> Void
+    private let setActivityTitleAction: @MainActor @Sendable (String?) -> Void
+    private let requestFullScreenAction: @MainActor @Sendable (Bool) -> Void
 
-    public init(setBadge: @escaping @MainActor @Sendable (Int?) -> Void, returnHome: @escaping @MainActor @Sendable () -> Void) {
+    public init(
+        setBadge: @escaping @MainActor @Sendable (Int?) -> Void,
+        returnHome: @escaping @MainActor @Sendable () -> Void,
+        setActivityTitle: @escaping @MainActor @Sendable (String?) -> Void = { _ in },
+        requestFullScreen: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }
+    ) {
         setBadgeAction = setBadge
         returnHomeAction = returnHome
+        setActivityTitleAction = setActivityTitle
+        requestFullScreenAction = requestFullScreen
     }
 
     /// Shows a count on the module's Home tile; nil or zero clears it.
@@ -51,6 +60,13 @@ public struct ShellInteraction: Sendable {
 
     /// Closes the module's screen if it is showing.
     @MainActor public func returnHome() { returnHomeAction() }
+
+    /// A short description of what the open session is doing, shown in Recents; nil clears it.
+    @MainActor public func setActivityTitle(_ title: String?) { setActivityTitleAction(title) }
+
+    /// Asks the shell to hide its bar while the module's screen is showing. The shell keeps a small control to bring the
+    /// bar back, and ends full screen whenever the module's screen closes.
+    @MainActor public func requestFullScreen(_ on: Bool) { requestFullScreenAction(on) }
 }
 
 // MARK: Notifications and permissions

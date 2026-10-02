@@ -41,9 +41,12 @@ struct HomeView: View {
             }
             .navigationTitle("Home")
             // Bound to the host, so a module's returnHome() and a module that stops both close its screen.
-            .navigationDestination(item: $host.openModule) { id in
-                if let module = host.module(id) {
-                    module.makeRootView()
+            // Opening goes through host.open; the navigation stack may only close the screen (its back button).
+            .navigationDestination(item: Binding(get: { host.openModule }, set: { if $0 == nil { host.closeScreen() } })) { id in
+                if let module = host.module(id), let session = host.session(for: id) {
+                    module.makeRootView(session: session)
+                        // A module's full screen hides the navigation bar too; the shell's handle stays.
+                        .toolbar(host.isFullScreen ? .hidden : .automatic, for: .navigationBar)
                 } else {
                     // The module stopped while its screen was being opened.
                     Text("This module is not running.").foregroundStyle(.secondary)
@@ -105,7 +108,7 @@ private struct ModuleTileView: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
         .overlay {
             if tile.health == .ready {
-                Button { host.open(tile.descriptor.id) } label: { Color.clear.contentShape(Rectangle()) }
+                Button { Task { await host.open(tile.descriptor.id) } } label: { Color.clear.contentShape(Rectangle()) }
                     .accessibilityLabel("Open \(tile.descriptor.displayName)")
                     .accessibilityIdentifier("moduleOpen.\(id)")
             }

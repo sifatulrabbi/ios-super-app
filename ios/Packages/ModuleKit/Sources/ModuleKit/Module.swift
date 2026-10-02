@@ -48,8 +48,16 @@ public protocol ShellModule: AnyObject, Sendable {
     func start() async throws
     /// Releases resources. Called after a failed or timed-out start, and when the shell stops all modules.
     func stop() async
-    /// The module's screen, shown when the user opens its Home tile. Called only after `start()` succeeded.
-    @MainActor func makeRootView() -> AnyView
+    /// The module's screen for one session, shown when the user opens its Home tile or its entry in Recents.
+    /// Called only after `start()` succeeded. Detailed session state is the module's own, kept under its storage root by session ID.
+    @MainActor func makeRootView(session: ModuleSession) -> AnyView
+}
+
+/// One visible session of a module. Its ID is stable across restarts; V1 has at most one open session per module.
+public struct ModuleSession: Hashable, Sendable {
+    public let id: String
+
+    public init(id: String) { self.id = id }
 }
 
 /// A module that shows its own settings in the shell's central Settings screen. Optional; the values themselves still live

@@ -55,6 +55,7 @@ private nonisolated struct UnreadableStateWorkspace: ModuleWorkspace {
     func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL { try await base.storageRoot(for: descriptor) }
     func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { base.settingsStorage(for: descriptor) }
     func setEnabled(_ enabled: Bool, for id: ModuleID) async throws { try await base.setEnabled(enabled, for: id) }
+    var sessions: any ModuleSessionStore { base.sessions }
 }
 
 @MainActor private struct FixtureAuth: AuthProvider {

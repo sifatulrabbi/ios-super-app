@@ -22,15 +22,32 @@ struct ShellWorkspaceMigrationTests {
         try SQL.exec(database, """
             DROP TABLE module_state;
             DROP TABLE module_settings;
-            DELETE FROM grdb_migrations WHERE identifier = 'workspace-v2-modules';
+            DROP TABLE module_sessions;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions');
             """)
-        #expect(try SQL.tables(database).isSuperset(of: ["module_state"]) == false)
+        #expect(try SQL.tables(database) == ["workspace_metadata"])
 
         try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
 
-        #expect(try SQL.tables(database).isSuperset(of: ["workspace_metadata", "module_state", "module_settings"]))
+        #expect(try SQL.tables(database).isSuperset(of: ["workspace_metadata", "module_state", "module_settings", "module_sessions"]))
         #expect(try SQL.strings(database, "SELECT workspace_id || ':' || workos_user_id || ':' || created_at_ms FROM workspace_metadata") == ["\(Self.workspaceID):user_server:1800000000000"])
-        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations ORDER BY identifier") == ["workspace-v1", "workspace-v2-modules"])
+        #expect(try SQL.strings(database, "SELECT identifier FROM grdb_migrations ORDER BY identifier") == ["workspace-v1", "workspace-v2-modules", "workspace-v3-sessions"])
+    }
+
+    @Test func aWorkspaceFromTheFirstModuleBuildGainsTheSessionsTableWithItsRowsUntouched() async throws {
+        let (service, root, database) = try await readyWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // What an ISA-17/18/19 build left: v1 and v2, with a saved module choice.
+        try SQL.exec(database, """
+            DROP TABLE module_sessions;
+            DELETE FROM grdb_migrations WHERE identifier = 'workspace-v3-sessions';
+            INSERT INTO module_state (module_id, enabled, updated_at_ms) VALUES ('dev.fixture', 0, 1);
+            """)
+
+        try await service.openWorkspace(accountID: "user_server", workspaceID: Self.workspaceID)
+
+        #expect(try SQL.tables(database).contains("module_sessions"))
+        #expect(try SQL.strings(database, "SELECT module_id || ':' || enabled FROM module_state") == ["dev.fixture:0"])
     }
 
     @Test func aNewWorkspaceHasTheModuleTablesFromTheStart() async throws {
@@ -70,7 +87,8 @@ struct ShellWorkspaceMigrationTests {
         try SQL.exec(database, """
             DROP TABLE module_state;
             DROP TABLE module_settings;
-            DELETE FROM grdb_migrations WHERE identifier = 'workspace-v2-modules';
+            DROP TABLE module_sessions;
+            DELETE FROM grdb_migrations WHERE identifier IN ('workspace-v2-modules', 'workspace-v3-sessions');
             UPDATE workspace_metadata SET workos_user_id = 'another_user';
             """)
 

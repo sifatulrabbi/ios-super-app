@@ -67,7 +67,7 @@ import ModuleHost
         await host.start(in: FakeWorkspace(enabled: ["dev.hang"]))
         await eventually { timer.limitRequests == 1 }
 
-        #expect(timer.requested == [.seconds(10), .seconds(30)], "The enabled-list read, then the module's 30 s startup limit")
+        #expect(timer.requested.filter { $0 == .seconds(30) } == [.seconds(30)], "One 30 s startup limit; the 10 s ones bound state reads")
         timer.fire()
         await eventually { host.health(ModuleID("dev.hang")) == .failed(ModuleFailure(.startupTimeout)) }
         #expect(log.stopped("dev.hang") == 1)
