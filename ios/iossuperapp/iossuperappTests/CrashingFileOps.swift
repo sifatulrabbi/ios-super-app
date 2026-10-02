@@ -78,6 +78,9 @@ final class CrashingFileOps: Sendable {
 /// `ModuleDataMigrator` already takes its journal through `ModuleMigrationJournal`, so this fake needs no production change.
 /// It implements only the protocol's requirements, never the main-actor-isolated `update(id:to:errorCode:)` convenience in
 /// the protocol's extension (ISA-61).
+///
+/// Never wrap `ShellModuleMigrationJournal` in this with the same `CrashingFileOps`: that journal already checkpoints its own
+/// writes through the workspace's `files`, under the same labels, so each write would count twice.
 nonisolated struct KillAwareMigrationJournal: ModuleMigrationJournal {
     let base: any ModuleMigrationJournal
     let crash: CrashingFileOps
