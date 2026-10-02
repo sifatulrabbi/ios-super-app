@@ -4,7 +4,7 @@ import Observation
 
 // MARK: The port
 
-/// A code the server emailed for Forgot PIN.
+/// A pending Forgot PIN challenge on the server; its code comes from the operator.
 nonisolated struct PINRecoveryChallenge: Equatable, Sendable {
     let challengeID: String
     let expiresAt: Date
@@ -23,10 +23,6 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
     case noChallenge
     /// 429 `recovery_rate_limited`; the wait comes from `Retry-After`, nil when it was missing or unreadable.
     case rateLimited(retryAfterSeconds: Int?)
-    /// 503 `recovery_email_unavailable`.
-    case emailUnavailable
-    /// 503 `recovery_delivery_failed`.
-    case deliveryFailed
     /// 503 `recovery_unavailable` or `service_unavailable`, any other 5xx, or no answer at all.
     case unavailable
     /// 400 `invalid_request` and any other refused request body.
@@ -158,8 +154,6 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
         case "recovery_expired": return .expired
         case "recovery_no_challenge": return .noChallenge
         case "recovery_rate_limited": return .rateLimited(retryAfterSeconds: retryAfterSeconds(retryAfter))
-        case "recovery_email_unavailable": return .emailUnavailable
-        case "recovery_delivery_failed": return .deliveryFailed
         case "recovery_unavailable", "service_unavailable": return .unavailable
         case "invalid_request": return .invalidRequest
         case "installation_not_bound": return .installationNotBound
@@ -189,7 +183,8 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
 
 // MARK: The flow
 
-/// Forgot PIN from the PIN gate (V1 spec stories 21-23): ask first, email a code, check it with the server, take a new
+/// Forgot PIN from the PIN gate (V1 spec stories 21-23): ask first, request a code (the operator issues it), check it
+/// with the server, take a new
 /// PIN twice, then hand it to `complete`, which replaces only the local verifier. Holds no navigation of its own: the
 /// coordinator shows it while its gate is up and drops it when the gate goes. Cancelling at any step changes nothing on
 /// this iPhone.
@@ -205,7 +200,7 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
         case confirmPIN(message: String?)
         case saving
         case done
-        /// Every failure offers "Send a new code" and Cancel.
+        /// Every failure offers "Request a new code" and Cancel.
         case failed(message: String)
         /// The session ended (or the server no longer knows this iPhone): sign in first, then the gate comes back.
         case signInRequired(message: String)
@@ -241,8 +236,6 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
 
     let accountID: String
     let workspaceID: String
-    /// The account email the code goes to, for the confirm step; nil when none is saved.
-    let email: String?
     /// Every assignment that carries a message announces it (ISA-59): each follows a send, a submit, or a server answer,
     /// so the same error twice in a row is heard twice.
     private(set) var step: Step = .confirmSend {
@@ -268,10 +261,9 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
     /// `sessionMatches` says whom the saved session belongs to; it is asked before a code is sent.
     /// `log` records a failed save as a typed code only; nil logs nothing. `complete` gets this flow and the confirmed PIN.
     /// `announcer` speaks each step's message to VoiceOver as it appears; nil announces nothing.
-    init(accountID: String, workspaceID: String, email: String? = nil, services: PINRecoveryServices, log: DiagnosticLog? = nil, announcer: (any Announcer)? = nil, sessionMatches: @escaping () async -> SessionMatch, complete: @escaping (PINRecoveryFlow, String) async throws -> Void) {
+    init(accountID: String, workspaceID: String, services: PINRecoveryServices, log: DiagnosticLog? = nil, announcer: (any Announcer)? = nil, sessionMatches: @escaping () async -> SessionMatch, complete: @escaping (PINRecoveryFlow, String) async throws -> Void) {
         self.accountID = accountID
         self.workspaceID = workspaceID
-        self.email = email
         self.client = services.client
         self.installations = services.installations
         self.log = log
@@ -305,7 +297,7 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
             challengeID = challenge.challengeID
             codeExpiresAt = challenge.expiresAt
             // Any code after the first, even one following a used-up or expired code, is announced as new.
-            step = .enterCode(message: hasSentCode ? "We sent a new code." : nil)
+            step = .enterCode(message: hasSentCode ? "Requested a new code. Ask the operator for it." : nil)
             hasSentCode = true
         } catch {
             guard operation.isCurrent else { return }
@@ -323,7 +315,7 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
         let code = input.trimmingCharacters(in: .whitespacesAndNewlines)
         // Same shape as a PIN: exactly six ASCII digits. Checked here so a typo never spends one of the five attempts.
         guard PINInput.isValid(code) else {
-            step = .enterCode(message: "Enter the six-digit code from the email.")
+            step = .enterCode(message: "Enter the six-digit code.")
             return
         }
         let operation = generations.next()
@@ -397,7 +389,7 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
                 show(error)
             default:
                 // The code is used up on the server, so trying again needs a new one.
-                step = .failed(message: "Your new PIN could not be saved. Send a new code to try again.")
+                step = .failed(message: "Your new PIN could not be saved. Request a new code to try again.")
             }
         }
     }
@@ -426,17 +418,15 @@ nonisolated enum PINRecoveryError: Error, Equatable, Sendable {
             return "PIN recovery is not available right now. Check your connection and try again."
         }
         switch error {
-        case .invalidCode: return "That code is incorrect. Check the email and try again."
-        case .attemptsExhausted: return "Too many incorrect codes. Send a new code."
-        case .expired: return "This code has expired. Send a new code."
-        case .noChallenge: return "This code is no longer valid. Send a new code."
+        case .invalidCode: return "That code is incorrect. Try again."
+        case .attemptsExhausted: return "Too many incorrect codes. Request a new code."
+        case .expired: return "This code has expired. Request a new code."
+        case .noChallenge: return "This code is no longer valid. Request a new code."
         case .rateLimited(let seconds):
             guard let seconds, seconds > 0 else { return "Too many codes were requested. Try again later." }
             return "Too many codes were requested. Try again in \(waitText(seconds))."
-        case .emailUnavailable: return "Your account email can't be used for recovery right now. Try again later."
-        case .deliveryFailed: return "The code could not be emailed. Send a new code."
         case .unavailable: return "PIN recovery is not available right now. Check your connection and try again."
-        case .invalidRequest: return "Something went wrong. Send a new code."
+        case .invalidRequest: return "Something went wrong. Request a new code."
         case .installationNotBound: return "This iPhone is no longer registered to your account. Sign in again, then choose Forgot PIN."
         case .sessionEnded: return "Your session has ended. Sign in first, then enter your PIN or choose Forgot PIN."
         case .serverRejected: return "The server could not verify this session. Try again later."

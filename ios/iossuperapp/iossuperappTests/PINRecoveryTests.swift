@@ -46,8 +46,9 @@ struct HTTPPINRecoveryClientTests {
         (410, "recovery_expired", .expired),
         (404, "recovery_no_challenge", .noChallenge),
         (429, "recovery_rate_limited", .rateLimited(retryAfterSeconds: 1800)),
-        (503, "recovery_email_unavailable", .emailUnavailable),
-        (503, "recovery_delivery_failed", .deliveryFailed),
+        // The email-era codes (removed in ISA-64) fall back to their 503 status, as any unknown code does.
+        (503, "recovery_email_unavailable", .unavailable),
+        (503, "recovery_delivery_failed", .unavailable),
         (503, "recovery_unavailable", .unavailable),
         (503, "service_unavailable", .unavailable),
         (400, "invalid_request", .invalidRequest),
@@ -134,10 +135,9 @@ struct HTTPPINRecoveryClientTests {
 struct PINRecoveryFlowTests {
     @Test(.timeLimit(.minutes(1))) func aNewFlowAsksFirstAndSendsNothingUntilConfirmed() async {
         let client = ScriptedRecoveryClient()
-        let flow = Self.flow(client, email: "person@example.com")
+        let flow = Self.flow(client)
 
         #expect(flow.step == .confirmSend)
-        #expect(flow.email == "person@example.com")
         #expect(client.calls == 0, "Opening Forgot PIN spends none of the account's codes")
 
         await flow.sendCode()
@@ -195,20 +195,20 @@ struct PINRecoveryFlowTests {
         await flow.sendCode()
 
         await flow.submitCode("12345a")
-        #expect(flow.step == .enterCode(message: "Enter the six-digit code from the email."))
+        #expect(flow.step == .enterCode(message: "Enter the six-digit code."))
         #expect(client.verifications.isEmpty)
 
         await flow.submitCode("000000")
-        #expect(flow.step == .enterCode(message: "That code is incorrect. Check the email and try again."))
+        #expect(flow.step == .enterCode(message: "That code is incorrect. Try again."))
         await flow.submitCode("123456")
         #expect(flow.step == .newPIN(message: nil))
     }
 
     @Test(arguments: [
-        (PINRecoveryError.attemptsExhausted, PINRecoveryFlow.Step.failed(message: "Too many incorrect codes. Send a new code.")),
-        (.expired, .failed(message: "This code has expired. Send a new code.")),
-        (.noChallenge, .failed(message: "This code is no longer valid. Send a new code.")),
-        (.invalidRequest, .failed(message: "Something went wrong. Send a new code.")),
+        (PINRecoveryError.attemptsExhausted, PINRecoveryFlow.Step.failed(message: "Too many incorrect codes. Request a new code.")),
+        (.expired, .failed(message: "This code has expired. Request a new code.")),
+        (.noChallenge, .failed(message: "This code is no longer valid. Request a new code.")),
+        (.invalidRequest, .failed(message: "Something went wrong. Request a new code.")),
         (.unavailable, .failed(message: "PIN recovery is not available right now. Check your connection and try again.")),
         (.serverRejected, .failed(message: "The server could not verify this session. Try again later.")),
         (.sessionEnded, .signInRequired(message: "Your session has ended. Sign in first, then enter your PIN or choose Forgot PIN.")),
@@ -228,8 +228,6 @@ struct PINRecoveryFlowTests {
         (.rateLimited(retryAfterSeconds: 45), .failed(message: "Too many codes were requested. Try again in 45 seconds.")),
         (.rateLimited(retryAfterSeconds: 7_200), .failed(message: "Too many codes were requested. Try again in 2 hours.")),
         (.rateLimited(retryAfterSeconds: nil), .failed(message: "Too many codes were requested. Try again later.")),
-        (.emailUnavailable, .failed(message: "Your account email can't be used for recovery right now. Try again later.")),
-        (.deliveryFailed, .failed(message: "The code could not be emailed. Send a new code.")),
         (.unavailable, .failed(message: "PIN recovery is not available right now. Check your connection and try again.")),
         (.sessionEnded, .signInRequired(message: "Your session has ended. Sign in first, then enter your PIN or choose Forgot PIN.")),
     ])
@@ -246,7 +244,7 @@ struct PINRecoveryFlowTests {
         let flow = Self.flow(client)
         await flow.sendCode()
         await flow.sendCode()
-        #expect(flow.step == .enterCode(message: "We sent a new code."))
+        #expect(flow.step == .enterCode(message: "Requested a new code. Ask the operator for it."))
 
         client.startErrors = [.rateLimited(retryAfterSeconds: 600)]
         await flow.sendCode()
@@ -265,7 +263,7 @@ struct PINRecoveryFlowTests {
         await flow.sendCode()
         #expect(flow.step == .failed(message: "Too many codes were requested. Try again in 1 minute."))
         await flow.sendCode()
-        #expect(flow.step == .enterCode(message: "We sent a new code."))
+        #expect(flow.step == .enterCode(message: "Requested a new code. Ask the operator for it."))
     }
 
     @Test func mismatchedPINsGoBackToTheFirstEntryAndNothingIsSaved() async {
@@ -288,7 +286,7 @@ struct PINRecoveryFlowTests {
         await flow.submitCode("123456")
         flow.submitNewPIN("111111")
         await flow.submitConfirmPIN("111111")
-        #expect(flow.step == .failed(message: "Your new PIN could not be saved. Send a new code to try again."))
+        #expect(flow.step == .failed(message: "Your new PIN could not be saved. Request a new code to try again."))
     }
 
     @Test func cancellingMakesAnAnswerStillInFlightChangeNothing() async {
@@ -399,7 +397,7 @@ struct PINRecoveryFlowTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = DiagnosticLog(directory: directory)
         for (error, pin) in [(LocalSetupError.damagedWorkspace, "111111"), (.pinReplacedRetryStateKept, "222222")] {
-            let flow = Self.flow(ScriptedRecoveryClient(), email: "person@example.com", log: log) { _ in throw error }
+            let flow = Self.flow(ScriptedRecoveryClient(), log: log) { _ in throw error }
             await flow.sendCode()
             await flow.submitCode("123456")
             flow.submitNewPIN(pin)
@@ -414,8 +412,8 @@ struct PINRecoveryFlowTests {
         for secret in ["111111", "222222", "123456", "person@example.com"] { #expect(!written.contains(secret)) }
     }
 
-    private static func flow(_ client: ScriptedRecoveryClient, email: String? = nil, sessionMatches: @escaping () async -> PINRecoveryFlow.SessionMatch = { .matches }, log: DiagnosticLog? = nil, complete: @escaping (String) async throws -> Void = { _ in }) -> PINRecoveryFlow {
-        PINRecoveryFlow(accountID: "user_server", workspaceID: RecoveryWorld.workspaceID, email: email, services: PINRecoveryServices(client: client, installations: RecoveryStubInstallations()), log: log, sessionMatches: sessionMatches) { _, pin in try await complete(pin) }
+    private static func flow(_ client: ScriptedRecoveryClient, sessionMatches: @escaping () async -> PINRecoveryFlow.SessionMatch = { .matches }, log: DiagnosticLog? = nil, complete: @escaping (String) async throws -> Void = { _ in }) -> PINRecoveryFlow {
+        PINRecoveryFlow(accountID: "user_server", workspaceID: RecoveryWorld.workspaceID, services: PINRecoveryServices(client: client, installations: RecoveryStubInstallations()), log: log, sessionMatches: sessionMatches) { _, pin in try await complete(pin) }
     }
 }
 
@@ -470,7 +468,7 @@ struct PINRecoveryCoordinatorTests {
         #expect(world.modules.stops == 0)
     }
 
-    @Test(.timeLimit(.minutes(1))) func forgotPINAsksBeforeSendingANamedCode() async throws {
+    @Test(.timeLimit(.minutes(1))) func forgotPINAsksBeforeRequestingACode() async throws {
         let world = try await RecoveryWorld.ready()
         defer { world.tearDown() }
         let coordinator = world.restartedCoordinator()
@@ -480,7 +478,6 @@ struct PINRecoveryCoordinatorTests {
 
         let flow = try #require(coordinator.pinRecovery)
         #expect(flow.step == .confirmSend)
-        #expect(flow.email == "person@example.com", "The saved account email is named on the confirm step")
         #expect(world.client.calls == 0, "A stray tap on Forgot PIN? spends none of the 3 codes an hour")
     }
 
