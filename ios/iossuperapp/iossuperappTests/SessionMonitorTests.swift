@@ -285,6 +285,7 @@ struct SessionCheckFlowTests {
         lazy var setup = LocalAccountSetupService(rootURL: root, credentialStore: credentials, pinHasher: CheckHasher())
         lazy var log = DiagnosticLog(directory: root.appendingPathComponent("Diagnostics", isDirectory: true))
         let presentations = CheckPresentations()
+        let recovery = CheckRecoveryClient()
         private(set) var coordinator: RootCoordinator!
 
         init(monitor: Bool = true) { coordinator = makeCoordinator(monitor: monitor) }
@@ -293,7 +294,7 @@ struct SessionCheckFlowTests {
         func makeCoordinator(monitor: Bool = true) -> RootCoordinator {
             let session = AuthSession(auth: auth, sessions: sessions, installations: CheckInstallation(), bootstrap: bootstrap)
             let clock = clock
-            let made = RootCoordinator(authSession: session, setup: setup, modules: modules, presentations: presentations, sessionMonitor: monitor ? SessionMonitor(authSession: session, now: { clock.now }) : nil, log: log, now: { clock.now })
+            let made = RootCoordinator(authSession: session, setup: setup, modules: modules, presentations: presentations, pinRecoveryServices: PINRecoveryServices(client: recovery, installations: CheckInstallation()), sessionMonitor: monitor ? SessionMonitor(authSession: session, now: { clock.now }) : nil, log: log, now: { clock.now })
             presentations.state = { [weak made] in made?.state }
             coordinator = made
             return made
@@ -453,6 +454,48 @@ struct SessionCheckFlowTests {
         #expect(coordinator.state == .signInRequired)
         #expect(coordinator.sessionEndedNotice == "Your session ended. Sign in again.")
         #expect(harness.modules.stops == 1)
+    }
+
+    /// Forgot PIN (ISA-41) and the session check never meet at the gate: a check never starts there, and one still out
+    /// when the gate came up is dropped, so recovery goes on undisturbed. The session found ended wins on the Home that
+    /// recovery opens: the person goes to sign-in, and the new PIN is kept for the next unlock.
+    @Test(.timeLimit(.minutes(1))) func aCheckOutWhenTheGateCameUpLeavesRecoveryAloneAndTheNextHomeEndsTheSession() async throws {
+        let harness = Harness()
+        await harness.signInWithTheCheckDueOnHome()
+        harness.bootstrap.holdNext = true
+        // Enough 401s for the held check and its retry, then for the check of the Home that recovery opens.
+        harness.bootstrap.responses = Array(repeating: .failure(ServerAuthError.unauthorized), count: 4)
+        await harness.coordinator.submitPIN("004286")
+        await harness.coordinator.submitPIN("004286")
+        let coordinator = harness.coordinator!
+        await harness.bootstrap.waitForHeld()
+
+        coordinator.didEnterBackground()
+        coordinator.willEnterForeground()
+        guard case let .locked(workspaceID, _) = coordinator.state else {
+            Issue.record("Expected the gate; got \(coordinator.state)")
+            return
+        }
+        coordinator.startPINRecovery()
+        let flow = try #require(coordinator.pinRecovery)
+        await flow.sendCode()
+        await flow.submitCode("123456")
+        harness.bootstrap.release()
+        await coordinator.waitForSessionCheck()
+
+        #expect(coordinator.pinRecovery === flow, "The late result never reaches the gate")
+        #expect(coordinator.state.isLocked)
+        #expect(coordinator.sessionEndedNotice == nil)
+        #expect(flow.step == .newPIN(message: nil))
+
+        flow.submitNewPIN("111111")
+        await flow.submitConfirmPIN("111111")
+        await coordinator.waitForSessionCheck()
+
+        #expect(coordinator.state == .signInRequired)
+        #expect(coordinator.sessionEndedNotice == "Your session ended. Sign in again.")
+        #expect(coordinator.pinRecovery == nil)
+        #expect(try await harness.setup.unlock(accountID: "user_one", workspaceID: workspaceID, pin: "111111") == .unlocked, "The new PIN is kept")
     }
 
     @Test(.timeLimit(.minutes(1))) func aResultArrivingAfterASignOutIsIgnored() async {
@@ -731,6 +774,17 @@ private extension RootCoordinator.State {
     }
 }
 
+/// Forgot PIN without a server: every start succeeds, and only 123456 verifies.
+@MainActor private final class CheckRecoveryClient: PINRecoveryClient {
+    func start(installationID: String) async throws -> PINRecoveryChallenge {
+        PINRecoveryChallenge(challengeID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", expiresAt: Date(timeIntervalSince1970: 1_800_000_600))
+    }
+
+    func verify(installationID: String, challengeID: String, code: String) async throws {
+        guard code == "123456" else { throw PINRecoveryError.invalidCode }
+    }
+}
+
 @MainActor private final class CheckInstallation: InstallationStore {
     var fail = false
     func installationID() async throws -> String {
@@ -821,5 +875,6 @@ private nonisolated final class CheckCredentials: PINCredentialStoring, @uncheck
             values[credential.workspaceID] = credential
         }
     }
+    func replace(_ credential: PINCredential) throws { lock.withLock { values[credential.workspaceID] = credential } }
     func remove(workspaceID: String) throws { lock.withLock { values[workspaceID] = nil } }
 }

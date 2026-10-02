@@ -458,7 +458,19 @@ final class UnlockTestCredentials: PINCredentialStoring, @unchecked Sendable {
     /// Stores the credential and then fails, like the process dying right after the Keychain write.
     var throwAfterAdd = false
 
-    func load(workspaceID: String) throws -> PINCredential? { lock.withLock { values[workspaceID] } }
+    /// Once a replace has stored its credential, every read fails, like a Keychain that errors on the read-back.
+    var loadsFailAfterReplace = false
+    private var loadsFail = false
+
+    func load(workspaceID: String) throws -> PINCredential? {
+        try lock.withLock {
+            if loadsFail { throw LocalSetupError.invalidCredential }
+            return values[workspaceID]
+        }
+    }
+
+    /// Reads what is stored even when reads are set to fail.
+    func stored(workspaceID: String) -> PINCredential? { lock.withLock { values[workspaceID] } }
 
     /// Puts any credential under any key, to simulate a damaged Keychain item.
     func force(_ credential: PINCredential, forWorkspace workspaceID: String) { lock.withLock { values[workspaceID] = credential } }
@@ -468,6 +480,17 @@ final class UnlockTestCredentials: PINCredentialStoring, @unchecked Sendable {
             guard values[credential.workspaceID] == nil else { throw LocalSetupError.credentialAlreadyExists }
             values[credential.workspaceID] = credential
             if throwAfterAdd { throw LocalSetupError.invalidCredential }
+        }
+    }
+
+    /// Stores the replacement and then fails, like the process dying right after the Keychain write.
+    var throwAfterReplace = false
+
+    func replace(_ credential: PINCredential) throws {
+        try lock.withLock {
+            values[credential.workspaceID] = credential
+            if loadsFailAfterReplace { loadsFail = true }
+            if throwAfterReplace { throw LocalSetupError.invalidCredential }
         }
     }
 

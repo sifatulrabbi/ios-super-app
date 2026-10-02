@@ -1821,6 +1821,8 @@ private final class RootTestPINCredentials: PINCredentialStoring, @unchecked Sen
         values[credential.workspaceID] = credential
     }
 
+    func replace(_ credential: PINCredential) throws { values[credential.workspaceID] = credential }
+
     func remove(workspaceID: String) throws { values[workspaceID] = nil }
 }
 
@@ -1965,6 +1967,10 @@ private actor StubLocalSetup: LocalSetupServicing {
         }
         if failOpen { throw openError }
         openCount += 1
+    }
+    var replacedPINs: [UnlockRequest] = []
+    func replacePIN(accountID: String, workspaceID: String, pin: String) async throws {
+        replacedPINs.append(UnlockRequest(accountID: accountID, workspaceID: workspaceID, pin: pin))
     }
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws {
         createCount += 1

@@ -27,10 +27,11 @@ struct ContentView: View {
         let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
         Self.logFailures(of: host, to: diagnostics.log)
         _diagnostics = State(initialValue: diagnostics)
+        let installations = KeychainInstallationStore()
         let authSession = AuthSession(
             auth: WorkOSAuthProvider(),
             sessions: KeychainSessionStore(),
-            installations: KeychainInstallationStore(),
+            installations: installations,
             bootstrap: HTTPBootstrapClient()
         )
         _coordinator = State(initialValue: RootCoordinator(
@@ -38,6 +39,7 @@ struct ContentView: View {
             setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log),
             presentations: UIKitPresentationDismissal(),
+            pinRecoveryServices: PINRecoveryServices(client: HTTPPINRecoveryClient(authSession: authSession, apiURL: AppConfiguration.apiURL), installations: installations),
             sessionMonitor: SessionMonitor(authSession: authSession),
             log: diagnostics.log
         ))
@@ -51,6 +53,9 @@ struct ContentView: View {
                 ShellView(host: host, workspaceID: workspaceID, navigation: navigations.navigation(for: coordinator.runningWorkspace))
                     .environment(diagnostics)
                     .environment(coordinator)
+            } else if let recovery = coordinator.pinRecovery {
+                // Set only while the PIN gate is up; it takes the gate's place until it finishes or is cancelled.
+                PINRecoveryView(flow: recovery, coordinator: coordinator)
             } else {
                 gate
             }
@@ -148,6 +153,10 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(feedback?.isLockedOut == true)
                 .accessibilityIdentifier("unlockSubmit")
+                // Also during a lockout: recovery is the way past one without waiting (ISA-41).
+                Button("Forgot PIN?") { coordinator.startPINRecovery() }
+                    .font(.footnote)
+                    .accessibilityIdentifier("forgotPIN")
                 // Keeps this account's data; signing in as it again asks for this PIN.
                 Button("Use another account") { Task { await coordinator.signOut(eraseData: false) } }
                     .font(.footnote)

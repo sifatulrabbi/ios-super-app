@@ -93,6 +93,65 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 10))
     }
 
+    /// ISA-41: Forgot PIN from a locked-out gate replaces only the PIN; the fixture's private data is still there.
+    @MainActor
+    func testForgotPINFromALockoutReplacesThePINAndKeepsModuleData() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        let count = app.staticTexts["fixtureCount"]
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        app.buttons["fixtureIncrement"].tap()
+        app.buttons["fixtureIncrement"].tap()
+        XCTAssertTrue(waitForLabel(count, "Count: 2"))
+
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow"]
+        app.launch()
+        for _ in 1...5 { enterUnlockPIN(app, "999999") }
+        XCTAssertTrue(app.staticTexts["Too many attempts. Try again in 30 seconds."].waitForExistence(timeout: 10))
+
+        app.buttons["forgotPIN"].tap()
+        // Nothing is sent until the confirm step's Send, which names the account email.
+        XCTAssertTrue(waitForLabel(app.staticTexts["pinRecoveryConfirmText"], "Send a code to fixture@example.com?"))
+        XCTAssertFalse(app.textFields["recoveryCodeEntry"].exists)
+        app.buttons["pinRecoveryConfirmSend"].tap()
+        let code = app.textFields["recoveryCodeEntry"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10))
+        code.tap()
+        code.typeText("000000")
+        app.buttons["recoveryCodeSubmit"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["recoveryFeedback"], "That code is incorrect. Check the email and try again."))
+        code.tap()
+        code.typeText("123456")
+        app.buttons["recoveryCodeSubmit"].tap()
+
+        let newPIN = app.secureTextFields["recoveryPINEntry"]
+        XCTAssertTrue(newPIN.waitForExistence(timeout: 10))
+        newPIN.tap()
+        newPIN.typeText("551177")
+        app.buttons["recoveryPINSubmit"].tap()
+        XCTAssertTrue(app.staticTexts["Confirm your new app PIN"].waitForExistence(timeout: 5))
+        newPIN.tap()
+        newPIN.typeText("551177")
+        app.buttons["recoveryPINSubmit"].tap()
+
+        XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureCount"], "Count: 2"), "Recovery keeps module data")
+
+        // The new PIN is the one saved: the old one no longer opens the gate.
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline"]
+        app.launch()
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(app.staticTexts["Incorrect PIN. Try again."].waitForExistence(timeout: 10))
+        enterUnlockPIN(app, "551177")
+        XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 10))
+    }
+
     @MainActor
     private func createFirstPIN(_ app: XCUIApplication, pin: String, extraArguments: [String] = []) {
         app.launchArguments = ["-ui-test-pin-flow", "-ui-test-reset"] + extraArguments
