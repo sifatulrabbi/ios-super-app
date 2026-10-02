@@ -288,6 +288,21 @@ nonisolated struct ShellModuleSettingsStorage: ModuleSettingsStorage {
                 """, arguments: [moduleID.rawValue, settings.schemaVersion, json, now])
         }
     }
+
+    /// One UPDATE whose WHERE matches the expected row, so SQLite checks and writes atomically even against another
+    /// connection's save. `load` reads `payload_json` as UTF-8 text, so comparing the same text matches exactly what it read.
+    func save(_ settings: StoredModuleSettings, replacing expected: StoredModuleSettings) async throws -> Bool {
+        guard let json = String(data: settings.payload, encoding: .utf8) else { throw ModuleSettingsError.unreadable }
+        guard let expectedJSON = String(data: expected.payload, encoding: .utf8) else { return false }
+        let now = nowMilliseconds()
+        return try await open().write { db in
+            try db.execute(sql: """
+                UPDATE module_settings SET schema_version = ?, payload_json = ?, updated_at_ms = ?
+                WHERE module_id = ? AND schema_version = ? AND payload_json = ?
+                """, arguments: [settings.schemaVersion, json, now, moduleID.rawValue, expected.schemaVersion, expectedJSON])
+            return db.changesCount == 1
+        }
+    }
 }
 
 /// The account's `notifications` table. Rows are only added and marked read or unread; V1 never deletes them.

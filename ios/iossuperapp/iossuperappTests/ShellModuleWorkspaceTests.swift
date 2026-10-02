@@ -9,7 +9,7 @@ struct ShellModuleWorkspaceTests {
     static let otherWorkspaceID = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
 
     private static func descriptor(_ id: String, enabledByDefault: Bool = true, storage: Int = 1) -> ModuleDescriptor {
-        ModuleDescriptor(id: ModuleID(id), displayName: id, systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: storage, settingsSchemaVersion: 1, enabledByDefault: enabledByDefault)
+        ModuleDescriptor(id: ModuleID(id), displayName: id, systemImage: "square", releaseVersion: "1.0.0", storageSchemaVersion: storage, enabledByDefault: enabledByDefault)
     }
 
     /// A real ready workspace on disk, made by the same service the app uses.

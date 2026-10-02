@@ -9,8 +9,8 @@ struct DiagnosticsCollectorTests {
     static let workspaceID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
     static let otherWorkspaceID = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
     static let userID = "user_01HZSECRETUSERID9XYZ"
-    let fixture = ModuleDescriptor(id: ModuleID("dev.fixture"), displayName: "Fixture", systemImage: "square", releaseVersion: "1.2.3", storageSchemaVersion: 2, settingsSchemaVersion: 1, enabledByDefault: true)
-    let other = ModuleDescriptor(id: ModuleID("dev.other"), displayName: "Other", systemImage: "square", releaseVersion: "0.1.0", storageSchemaVersion: 1, settingsSchemaVersion: 1, enabledByDefault: true)
+    let fixture = ModuleDescriptor(id: ModuleID("dev.fixture"), displayName: "Fixture", systemImage: "square", releaseVersion: "1.2.3", storageSchemaVersion: 2, enabledByDefault: true)
+    let other = ModuleDescriptor(id: ModuleID("dev.other"), displayName: "Other", systemImage: "square", releaseVersion: "0.1.0", storageSchemaVersion: 1, enabledByDefault: true)
     let collector = DiagnosticsCollector(app: .init(version: "1.0", build: "7", os: "iOS 26.0"), now: { 42 })
 
     private func root() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("isa27-\(UUID().uuidString)", isDirectory: true) }

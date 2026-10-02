@@ -15,7 +15,10 @@ public struct ModuleFailure: Error, Hashable, Sendable {
         case storageMigrationFailed = "storage_migration_failed"
         case stateUnavailable = "state_unavailable"
         case capabilityConflict = "capability_conflict"
+        /// The module's saved settings could not be read: they come from a newer build or don't decode. Nothing was changed.
         case settingsUnavailable = "settings_unavailable"
+        /// Migrating the module's saved settings to its current version failed; they are untouched.
+        case settingsMigrationFailed = "settings_migration_failed"
     }
 
     public let code: Code
@@ -926,6 +929,7 @@ public struct ModuleTile: Identifiable, Hashable, Sendable {
     private static func failure(for error: any Error) -> ModuleFailure {
         switch error {
         case CapabilityError.conflict(let id): return ModuleFailure(.capabilityConflict, message: "Another module already provides \(id)")
+        case ModuleSettingsError.migrationFailed: return ModuleFailure(.settingsMigrationFailed, message: String(describing: error))
         case is ModuleSettingsError: return ModuleFailure(.settingsUnavailable, message: String(describing: error))
         default: return ModuleFailure(.startupFailed, message: String(describing: type(of: error)))
         }
