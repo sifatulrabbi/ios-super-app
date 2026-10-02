@@ -178,6 +178,8 @@ nonisolated struct ModuleDataMigrator {
 nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
     let open: @Sendable () throws -> DatabaseQueue
     let nowMilliseconds: @Sendable () -> Int64
+    /// The workspace's file operations: each write below is a step on them, so a test can stop the app before it (ISA-36).
+    let files: FileOps
 
     func rows(for moduleID: ModuleID) throws -> [ModuleMigrationRow] {
         try open().read { db in
@@ -189,6 +191,7 @@ nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
 
     func insertStarted(id: String, moduleID: ModuleID, from: Int, to: Int) throws {
         let now = nowMilliseconds()
+        try files.checkpoint("journal.insertStarted")
         try open().write { db in
             try db.execute(sql: "INSERT INTO module_migrations (migration_id, module_id, from_schema, to_schema, state, started_at_ms) VALUES (?, ?, ?, ?, 'started', ?)", arguments: [id, moduleID.rawValue, from, to, now])
         }
@@ -197,12 +200,14 @@ nonisolated struct ShellModuleMigrationJournal: ModuleMigrationJournal {
     func update(id: String, to state: ModuleMigrationRow.State, errorCode: String?, launch: String?) throws {
         let now = nowMilliseconds()
         let finished: Int64? = (state == .completed || state == .failed) ? now : nil
+        try files.checkpoint("journal.update.\(state.rawValue)")
         try open().write { db in
             try db.execute(sql: "UPDATE module_migrations SET state = ?, error_code = ?, finished_at_ms = COALESCE(?, finished_at_ms), switched_launch = COALESCE(?, switched_launch) WHERE migration_id = ?", arguments: [state.rawValue, errorCode, finished, launch, id])
         }
     }
 
     func markConfirmed(id: String, launch: String) throws {
+        try files.checkpoint("journal.markConfirmed")
         try open().write { db in
             try db.execute(sql: "UPDATE module_migrations SET confirmed_launch = ? WHERE migration_id = ? AND confirmed_launch IS NULL", arguments: [launch, id])
         }

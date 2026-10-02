@@ -13,6 +13,8 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     private let launchID: String
     /// Test seam: runs after Clear Data renamed the folder and before it touches the database.
     private let beforeClearingRows: @Sendable () throws -> Void
+    /// The file operations Clear Data and its sweeps use; a test passes one that stops the app at any step (ISA-36).
+    private let files: FileOps
 
     init(
         rootURL: URL,
@@ -21,7 +23,8 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         nowMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
         makeSessionID: @escaping @Sendable () throws -> String = { try ULID.new() },
         launchID: String = AppLaunch.id,
-        beforeClearingRows: @escaping @Sendable () throws -> Void = {}
+        beforeClearingRows: @escaping @Sendable () throws -> Void = {},
+        files: FileOps = .live
     ) {
         account = AccountContext(workosUserID: accountID, workspaceID: workspaceID)
         workspaceDirectory = WorkspaceLayout.directory(root: rootURL, workspaceID: workspaceID)
@@ -29,6 +32,7 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
         self.makeSessionID = makeSessionID
         self.launchID = launchID
         self.beforeClearingRows = beforeClearingRows
+        self.files = files
     }
 
     var sessions: any ModuleSessionStore {
@@ -80,7 +84,6 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     /// database writers, which must never happen on the main actor.
     @concurrent func clearData(for descriptor: ModuleDescriptor) async throws {
         guard descriptor.id.isValid, ULID.isCanonical(account.workspaceID) else { throw ModuleFailure(.storageUnavailable, message: "Invalid module or workspace ID") }
-        let files = FileManager.default
         let modules = workspaceDirectory.appendingPathComponent("modules", isDirectory: true)
         let folder = modules.appendingPathComponent(descriptor.id.rawValue, isDirectory: true)
         var clearing: URL?
@@ -97,7 +100,7 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
             if let clearing { try? files.moveItem(at: clearing, to: folder) }
             throw error
         }
-        if let clearing { Self.discard(clearing, in: modules) }
+        if let clearing { Self.discard(clearing, in: modules, files: files) }
     }
 
     static let clearingPrefix = ".clearing-"
@@ -112,8 +115,7 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     }
 
     /// Marks a cleared folder as finished, then removes it. A leftover `.deleted-…` is swept by any later start.
-    private static func discard(_ clearing: URL, in modules: URL) {
-        let files = FileManager.default
+    private static func discard(_ clearing: URL, in modules: URL, files: FileOps) {
         let deleted = modules.appendingPathComponent(deletedPrefix + clearing.lastPathComponent.dropFirst(clearingPrefix.count), isDirectory: true)
         guard (try? files.moveItem(at: clearing, to: deleted)) != nil else { return }
         try? files.removeItem(at: deleted)
@@ -122,11 +124,12 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     /// Finishes a clear of this module that a crash interrupted, before anything can start on its data. Only this module's
     /// `.clearing-…` folders are touched, from this module's own lane, so no running instance can have written since.
     private func finishInterruptedClears(of id: ModuleID, in modules: URL) throws {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: modules.path)) ?? []
+        let names = (try? files.contentsOfDirectory(atPath: modules.path)) ?? []
         let leftovers = names.filter { Self.clearedModule(named: $0) == id.rawValue }
         guard !leftovers.isEmpty else { return }
+        try files.checkpoint("finishInterruptedClears.deleteShellRows")
         try Self.deleteShellRows(of: id, directory: workspaceDirectory, workspaceID: account.workspaceID)
-        for name in leftovers { Self.discard(modules.appendingPathComponent(name, isDirectory: true), in: modules) }
+        for name in leftovers { Self.discard(modules.appendingPathComponent(name, isDirectory: true), in: modules, files: files) }
     }
 
     /// The module ID in a `.clearing-<ulid>-<module>` name.
@@ -138,8 +141,7 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     }
 
     /// Removes folders whose clear already finished. They are never data anything uses.
-    private static func sweepDeleted(in modules: URL) {
-        let files = FileManager.default
+    private static func sweepDeleted(in modules: URL, files: FileOps) {
         for name in (try? files.contentsOfDirectory(atPath: modules.path)) ?? [] where name.hasPrefix(deletedPrefix) {
             try? files.removeItem(at: modules.appendingPathComponent(name))
         }
@@ -148,10 +150,9 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
     /// The module's folder and migration journal for this account. Modules data lives under `modules/<id>/` only.
     func migrator(for descriptor: ModuleDescriptor, migration: ModuleStorageMigration?, fault: @escaping @Sendable (ModuleDataMigrator.Step) throws -> Void = { _ in }) throws -> ModuleDataMigrator {
         guard descriptor.id.isValid, ULID.isCanonical(account.workspaceID) else { throw ModuleFailure(.storageUnavailable, message: "Invalid module or workspace ID") }
-        let files = FileManager.default
         let modules = workspaceDirectory.appendingPathComponent("modules", isDirectory: true)
         try files.createDirectory(at: modules, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
-        Self.sweepDeleted(in: modules)
+        Self.sweepDeleted(in: modules, files: files)
         let directory = workspaceDirectory
         let workspaceID = account.workspaceID
         var migrator = ModuleDataMigrator(
@@ -159,7 +160,7 @@ nonisolated struct ShellModuleWorkspace: ModuleWorkspace {
             moduleID: descriptor.id,
             currentVersion: descriptor.storageSchemaVersion,
             migration: migration,
-            journal: ShellModuleMigrationJournal(open: { try Self.openShellDatabase(directory: directory, workspaceID: workspaceID) }, nowMilliseconds: nowMilliseconds),
+            journal: ShellModuleMigrationJournal(open: { try Self.openShellDatabase(directory: directory, workspaceID: workspaceID) }, nowMilliseconds: nowMilliseconds, files: files),
             makeID: { try ULID.new() },
             launchID: launchID
         )
