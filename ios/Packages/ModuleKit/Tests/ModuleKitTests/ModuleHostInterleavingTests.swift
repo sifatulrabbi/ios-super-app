@@ -44,12 +44,16 @@ struct SplitMix64: RandomNumberGenerator {
     /// Seeds run one after another: run as parallel test arguments, 150 hosts flood the main actor and starve the
     /// timing-sensitive tests in the other suites.
     @Test func noInterleavingEverRunsTwoInstancesOfAModule() async throws {
+        var hooks = 0
         for seed in 0..<150 {
-            try await run(seed: seed)
+            hooks += try await run(seed: seed)
         }
+        // The lifecycle path really took part (ISA-58), not just the starts and stops.
+        #expect(hooks > 0)
     }
 
-    private func run(seed: Int) async throws {
+    /// Returns how many lifecycle hooks ran.
+    private func run(seed: Int) async throws -> Int {
         var random = SplitMix64(seed: UInt64(seed))
         let log = ModuleLog()
         let timer = ManualTimer()
@@ -69,8 +73,17 @@ struct SplitMix64: RandomNumberGenerator {
         }
         // About a third of instances get a stop() that blocks until its gate opens.
         let stopGate: @Sendable () -> Gate? = { scriptSeeds.withLock { $0.next() % 3 == 0 } ? gates.make() : nil }
+        // Lifecycle hooks return at once, hang honoring cancellation, or hang ignoring it.
+        let hookScript: @Sendable () -> StartScript = {
+            switch scriptSeeds.withLock({ Int($0.next() % 3) }) {
+            case 0: return .succeed
+            case 1: return .waitFor(gates.make())
+            default: return .ignoreCancellationUntil(gates.make())
+            }
+        }
         let ids = ["dev.alpha", "dev.beta"]
-        let host = ModuleHost(registry: try ModuleRegistry(ids.map { .scripted(id: $0, name: $0, log: log, script: script, makeStopGate: stopGate) }), sleep: timer.sleep)
+        let host = ModuleHost(registry: try ModuleRegistry(ids.map { .scripted(id: $0, name: $0, log: log, script: script, makeStopGate: stopGate, hookScript: hookScript) }), sleep: timer.sleep)
+        let events: [AppLifecycleEvent] = [.didEnterBackground, .willEnterForeground, .didReceiveMemoryWarning]
         // Account B has beta disabled, so beta must never be built for B.
         let workspaces = [
             FakeWorkspace(enabled: Set(ids)),
@@ -81,7 +94,7 @@ struct SplitMix64: RandomNumberGenerator {
 
         for _ in 0..<40 {
             let workspace = Int(random.next() % 2)
-            switch Int(random.next() % 10) {
+            switch Int(random.next() % 11) {
             case 0, 1: pending.run { await host.start(in: workspaces[workspace]) }
             case 2: pending.run { await host.stopAll() }
             case 3: host.retry(ModuleID(ids[Int(random.next() % 2)]))
@@ -101,6 +114,9 @@ struct SplitMix64: RandomNumberGenerator {
                     pending.run { try? await host.setEnabled(enable, for: ModuleID("dev.alpha")) }
                 }
             case 8: timer.fire()
+            case 9:
+                let event = events[Int(random.next() % 3)]
+                pending.run { await host.deliver(event) }
             default: gates.openRandom(Int(random.next() % 64))
             }
             try await Task.sleep(for: .microseconds(Int(random.next() % 1_500)))
@@ -122,6 +138,7 @@ struct SplitMix64: RandomNumberGenerator {
         if let context = ids.lazy.compactMap({ log.context($0) }).first {
             await #expect(throws: CapabilityError.unavailable(Echo.id), "seed \(seed)") { try await context.capabilities.perform(Echo.self, input: "") }
         }
+        return ids.reduce(0) { $0 + log.hooks($1) }
     }
 
     /// Opens every gate and fires every timer until `done`, so no scripted module stays stuck forever.

@@ -841,6 +841,43 @@ extension RootCoordinatorTests {
         #expect(modules.stops == 0)
     }
 
+    /// ISA-58: through the app's lifecycle router, a return past the auto-lock time locks in the same update, before any
+    /// module hears of it, and the modules still hear both the background and the return: a lock only hides them.
+    @Test(.timeLimit(.minutes(1))) func theLifecycleRouterLocksAtOnceAndTheModulesStillHearTheTrip() async {
+        let clock = TestClock()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .immediate, clock: clock, modules: modules)
+        let calls = CallLog()
+        let lifecycle = AppLifecycle(coordinator: coordinator, modules: RecordingModules(calls), notificationCenter: NotificationCenter())
+
+        lifecycle.scenePhaseChanged(to: .background)
+        await lifecycle.settled()
+        lifecycle.scenePhaseChanged(to: .active)
+        #expect(coordinator.state == .locked(workspaceID: Self.workspaceID, feedback: nil), "Locked before anything awaits")
+        #expect(!calls.entries.contains("modules.willEnterForeground"), "The lock came first")
+        await lifecycle.settled()
+
+        #expect(calls.entries == ["confirm", "modules.didEnterBackground", "modules.willEnterForeground"])
+        #expect(modules.stops == 0, "A lock keeps the modules running")
+    }
+
+    /// ISA-58: with Never, the same trip leaves Home showing; the modules hear it the same way.
+    @Test(.timeLimit(.minutes(1))) func theLifecycleRouterLeavesHomeUnderNeverAndTheModulesHearTheTrip() async {
+        let clock = TestClock()
+        let modules = ModuleStartSpy(setup: nil)
+        let coordinator = await unlockedCoordinator(autoLock: .never, clock: clock, modules: modules)
+        let calls = CallLog()
+        let lifecycle = AppLifecycle(coordinator: coordinator, modules: RecordingModules(calls), notificationCenter: NotificationCenter())
+
+        lifecycle.scenePhaseChanged(to: .background)
+        clock.advance(3_600)
+        lifecycle.scenePhaseChanged(to: .active)
+        await lifecycle.settled()
+
+        #expect(coordinator.state == .home(workspaceID: Self.workspaceID))
+        #expect(calls.entries == ["confirm", "modules.didEnterBackground", "modules.willEnterForeground"])
+    }
+
     /// ISA-32: a lock that cancels a workspace open before any module was asked to start leaves nothing running, so the
     /// next unlock opens and starts the workspace in full.
     @Test(.timeLimit(.minutes(1))) func aLockWhileTheWorkspaceOpensIsFinishedByTheNextUnlock() async {

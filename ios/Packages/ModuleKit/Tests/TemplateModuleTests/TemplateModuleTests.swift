@@ -68,6 +68,35 @@ import ModuleHost
         await module.stop()
     }
 
+    /// Lifecycle hooks may come in any order, back to back, before or after a start: none may throw, trap, or touch data.
+    @Test(.timeLimit(.minutes(1))) func lifecycleHooksAreSafeInAnyOrderAndWhenRepeated() async throws {
+        let services = try TestServices()
+        let module = TemplateModule(context: services.context(id: TemplateModule.descriptor.id))
+        await module.didReceiveMemoryWarning()
+        try await module.start()
+        await module.appDidEnterBackground()
+        await module.appDidEnterBackground()
+        await module.appWillEnterForeground()
+        await module.didReceiveMemoryWarning()
+        await module.stop()
+
+        #expect(try TemplateStore(directory: services.root).load() == TemplateData(visits: 0))
+    }
+
+    /// The host delivers events to the running template and it stays ready.
+    @Test(.timeLimit(.minutes(1))) func aRealHostDeliversLifecycleEventsAndTheModuleStaysReady() async throws {
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        await host.start(in: TemporaryWorkspace())
+        #expect(await eventually { host.health(TemplateModule.descriptor.id) == .ready })
+
+        await host.deliver(.didEnterBackground)
+        await host.deliver(.willEnterForeground)
+        await host.deliver(.didReceiveMemoryWarning)
+
+        #expect(host.health(TemplateModule.descriptor.id) == .ready)
+        await host.stopAll()
+    }
+
     @Test(.timeLimit(.minutes(1))) func settingsReadTheDefaultUntilSavedThenTheSavedValue() async throws {
         let settings = ModuleSettings(storage: MemorySettingsStorage())
         #expect(try await settings.value(TemplateSettings.self) == TemplateSettings.defaultValue)

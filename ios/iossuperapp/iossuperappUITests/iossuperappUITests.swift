@@ -781,6 +781,32 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(status, "Ready"))
     }
 
+    /// ISA-58: the shell tells a running module each time the app leaves and comes back. The default Immediately
+    /// auto-lock puts up the PIN gate on every return, and the module still hears both: the lock only hides it. The counts
+    /// belong to this fixture instance, so seeing them climb on the still-open screen also shows nothing restarted it.
+    @MainActor
+    func testTheFixtureHearsTheAppLeaveAndComeBackEvenBehindTheLock() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        let backgrounds = app.staticTexts["fixtureBackgroundCount"]
+        let foregrounds = app.staticTexts["fixtureForegroundCount"]
+        XCTAssertTrue(waitForLabel(backgrounds, "Background: 0"))
+        XCTAssertTrue(waitForLabel(foregrounds, "Foreground: 0"))
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(backgrounds, "Background: 1"), backgrounds.label)
+        XCTAssertTrue(waitForLabel(foregrounds, "Foreground: 1"), foregrounds.label)
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(backgrounds, "Background: 2"), backgrounds.label)
+        XCTAssertTrue(waitForLabel(foregrounds, "Foreground: 2"), foregrounds.label)
+        XCTAssertTrue(waitForLabel(app.staticTexts["fixtureMemoryWarningCount"], "Memory: 0"), "No memory warning was sent")
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {
