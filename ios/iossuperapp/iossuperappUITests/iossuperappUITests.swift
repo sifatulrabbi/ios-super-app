@@ -1032,6 +1032,38 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForValue(preview, "0"), "and keeps the preview off")
     }
 
+    /// ISA-73: a leading swipe on a row pins the note: it moves above a newer note and reads as pinned. Unpinning puts
+    /// it back in last-changed order.
+    @MainActor
+    func testPinningANoteMovesItToTheTopAndUnpinningPutsItBack() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        openNotes(app)
+        addNote(app, "Older note")
+        addNote(app, "Newer note")
+        let older = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Older note")).firstMatch
+        let newer = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Newer note")).firstMatch
+        XCTAssertTrue(older.waitForExistence(timeout: 10))
+        XCTAssertTrue(newer.waitForExistence(timeout: 10))
+        XCTAssertLessThan(newer.frame.minY, older.frame.minY, "Last changed first before pinning")
+        XCTAssertFalse(older.label.contains("Pinned"), older.label)
+
+        older.swipeRight()
+        let pin = app.buttons["Pin"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 5), "The swipe shows Pin")
+        pin.tap()
+        XCTAssertTrue(waitFor(older) { older.frame.minY < newer.frame.minY }, "The pinned note moved to the top")
+        XCTAssertTrue(waitFor(older) { older.label.contains("Pinned") }, "The row reads as pinned: \(older.label)")
+
+        older.swipeRight()
+        let unpin = app.buttons["Unpin"]
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5), "A pinned note's swipe shows Unpin")
+        unpin.tap()
+        XCTAssertTrue(waitFor(newer) { newer.frame.minY < older.frame.minY }, "Back in last-changed order")
+        XCTAssertTrue(waitFor(older) { !older.label.contains("Pinned") }, older.label)
+    }
+
     /// ISA-72: the Fixture's "Save to Notes" calls Notes' CreateNote capability through the shell (the Fixture is the
     /// caller, as the Browser's "save page to note" will be; Notes provides it), and the note is in Notes' list with the
     /// source line after the text. The app has no hook to open a module at an arbitrary destination, so `note:<ulid>`

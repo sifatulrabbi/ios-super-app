@@ -330,6 +330,15 @@ actor InMemoryNotesRepository: NotesRepository {
         return note
     }
 
+    /// Like SQLite's: the text and the last-change time stay.
+    func setPinned(id: String, to pinned: Bool) throws -> Note {
+        try ready()
+        guard var note = stored[id] else { throw NotesRepositoryError.notFound }
+        note.pinned = pinned
+        stored[id] = note
+        return note
+    }
+
     struct DeleteFailed: Error {}
     struct WriteFailed: Error {}
     struct CreateFailed: Error {}

@@ -31,7 +31,7 @@ import NotesModule
     }
 
     private func notesFile(_ root: URL, _ workspaceID: String) -> URL {
-        modules(root, workspaceID).appendingPathComponent("core.notes/data-v1/notes.sqlite")
+        modules(root, workspaceID).appendingPathComponent("core.notes/data-v\(NotesModule.descriptor.storageSchemaVersion)/notes.sqlite")
     }
 
     private func insertNote(_ file: URL, id: String? = nil, body: String) async throws {

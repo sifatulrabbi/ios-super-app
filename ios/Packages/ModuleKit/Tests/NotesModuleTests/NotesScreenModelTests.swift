@@ -301,6 +301,79 @@ import Testing
         #expect(try await repository.list(sortedBy: .updated).count == 1, "No second note")
     }
 
+    // MARK: Pinning (ISA-73)
+
+    /// Pinning moves the note to the top at once, in either order; unpinning puts it back in its place.
+    @Test(.timeLimit(.minutes(1))) func pinningMovesANoteFirstUnderBothOrdersAndUnpinningPutsItBack() async throws {
+        let repository = try await opened([
+            Self.note("01A", "Apple", updated: 1),
+            Self.note("01B", "Banana", updated: 3),
+            Self.note("01C", "Cherry", updated: 2),
+        ])
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory)
+        await model.refresh()
+        #expect(model.notes.map(\.id) == ["01B", "01C", "01A"])
+
+        await model.setPinned(id: "01A", to: true)
+        #expect(model.notes.map(\.id) == ["01A", "01B", "01C"], "Shown first without waiting for a refresh")
+        #expect(model.notes.first?.pinned == true)
+        #expect(try await repository.note(id: "01A")?.pinned == true, "Saved")
+
+        await model.chooseSort(.title)
+        await model.refresh()
+        await model.setPinned(id: "01C", to: true)
+        #expect(model.notes.map(\.id) == ["01A", "01C", "01B"], "Pinned first, by title among themselves")
+
+        await model.setPinned(id: "01A", to: false)
+        #expect(model.notes.map(\.id) == ["01C", "01A", "01B"])
+        #expect(model.problem == nil)
+    }
+
+    /// Editing a pinned note keeps it pinned and at the top.
+    @Test(.timeLimit(.minutes(1))) func anEditedPinnedNoteStaysPinnedAndFirst() async throws {
+        let repository = try await opened([Self.note("01A", "Old", updated: 1), Self.note("01B", "New", updated: 2)])
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory, sleep: ManualSleep().sleep)
+        await model.refresh()
+        await model.setPinned(id: "01A", to: true)
+
+        await model.open("01A")
+        model.edit("Old, edited")
+        await model.closeEditor()
+
+        #expect(model.notes.map(\.id) == ["01A", "01B"])
+        #expect(model.notes.first?.pinned == true)
+        #expect(try await repository.note(id: "01A")?.pinned == true)
+    }
+
+    /// A pin that can't be saved says so, without details, and the list keeps the order that is saved.
+    @Test(.timeLimit(.minutes(1))) func aPinThatFailsSaysSoAndLeavesTheListAsSaved() async throws {
+        let repository = try await opened([Self.note("01A", "Apple", updated: 1), Self.note("01B", "Banana", updated: 2)])
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory)
+        await model.refresh()
+
+        await model.setPinned(id: "01Z", to: true) // gone meanwhile
+        #expect(model.problem == "Could not pin that note.")
+        #expect(model.notes.map(\.id) == ["01B", "01A"])
+
+        await model.setPinned(id: "01A", to: true)
+        #expect(model.problem == nil, "The next pin that works clears it")
+        await repository.close()
+        await model.setPinned(id: "01A", to: false)
+        #expect(model.problem == "Could not unpin that note.")
+        #expect(model.notes.first?.pinned == true, "Still shown pinned, as saved")
+    }
+
+    /// After `close()` (the module's stop), a pin writes nothing.
+    @Test(.timeLimit(.minutes(1))) func afterCloseAPinWritesNothing() async throws {
+        let repository = try await opened([Self.note("01A", "Apple", updated: 1)])
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory)
+        model.close()
+
+        await model.setPinned(id: "01A", to: true)
+
+        #expect(try await repository.note(id: "01A")?.pinned == false)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aListThatCantBeReadSaysSoWithoutDetails() async throws {
         let repository = InMemoryNotesRepository() // never opened
         let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory)

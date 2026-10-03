@@ -7,6 +7,8 @@ struct Note: Identifiable, Hashable, Sendable {
     var body: String
     let createdAtMilliseconds: Int64
     var updatedAtMilliseconds: Int64
+    /// Shown above every unpinned note, in either sort order. Not an edit: pinning leaves `updatedAtMilliseconds` alone.
+    var pinned = false
 
     /// What a note with no text yet is called in the list.
     static let untitled = "New note"
@@ -84,9 +86,11 @@ public enum NoteSort: String, CaseIterable, Sendable, Codable {
         }
     }
 
-    /// Puts `notes` in this order. Both repositories use it, so the fake and SQLite agree.
+    /// Puts `notes` in this order, pinned notes first and then the rest, each group in this order. Both repositories use
+    /// it, so the fake and SQLite agree.
     func apply(_ notes: [Note]) -> [Note] {
         notes.sorted { lhs, rhs in
+            if lhs.pinned != rhs.pinned { return lhs.pinned }
             if self == .title {
                 let order = lhs.title.localizedStandardCompare(rhs.title)
                 if order != .orderedSame { return order == .orderedAscending }
@@ -105,7 +109,8 @@ enum NotesRepositoryError: Error, Equatable {
     case closed
     /// No note has this ID (deleted meanwhile, say).
     case notFound
-    /// The file's `PRAGMA user_version` isn't the one this build reads. The file is left exactly as it was.
+    /// The file's `PRAGMA user_version` isn't the one this build (or a migration step) reads. The file is left exactly as
+    /// it was.
     case unsupportedSchema(found: Int)
     /// The version is right but the `notes` table or one of its columns is missing. Left as it was.
     case damagedSchema
@@ -129,6 +134,8 @@ protocol NotesRepository: Sendable {
     func create(body: String) async throws -> Note
     /// Throws `notFound` when the note is gone.
     func updateBody(id: String, to body: String) async throws -> Note
+    /// Pins or unpins a note, leaving its text and last-change time as they are. Throws `notFound` when the note is gone.
+    func setPinned(id: String, to pinned: Bool) async throws -> Note
     /// Deleting a note that is already gone succeeds.
     func delete(id: String) async throws
 }

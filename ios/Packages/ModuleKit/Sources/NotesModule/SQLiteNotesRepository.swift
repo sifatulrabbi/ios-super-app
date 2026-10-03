@@ -7,7 +7,7 @@ import ModuleKit
 /// `storageSchemaVersion`, a new version is a storage migration step, and GRDB's `DatabaseMigrator` is never used.
 enum NotesSchema {
     /// Equal to `NotesModule.descriptor.storageSchemaVersion`; a test pins the two together.
-    static let version = 1
+    static let version = 2
     static let fileName = "notes.sqlite"
 
     /// Version 1. Never edit it once shipped: a later migration step starts from exactly this shape.
@@ -26,24 +26,92 @@ enum NotesSchema {
         }
     }
 
+    /// The step from version 1 to version 2 (ISA-73): adds `pinned`, 0 or 1, and every v1 note becomes 0. Frozen like
+    /// `V1`, and self-contained: its SQL, the file name, the input it accepts, and its checks are all written out here,
+    /// never shared with today's code, so a later change to the current schema or its checks can't change what this step
+    /// does to a v1 file. Never edit it once shipped. A new file replays `V1.create` and then `apply`.
+    enum V1ToV2 {
+        /// The file the step works on, as v1 named it.
+        static let fileName = "notes.sqlite"
+        /// The input the step expects: a v1 `notes` table with these columns, at `user_version` 1.
+        static let inputColumns = ["id", "body", "created_at_ms", "updated_at_ms"]
+
+        static func apply(_ db: Database) throws {
+            try db.execute(sql: """
+                ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                PRAGMA user_version = 2;
+                """)
+        }
+
+        /// The storage migration step, on the shell's copy of `data-v1`. It runs only on a v1 file: any other version
+        /// (one it already migrated, one from a newer build) or a v1 table missing a column throws, and the file is left
+        /// as it was, so a second run can't change anything. The column and the version change in one transaction, so a
+        /// failure partway leaves the v1 file. No file, or an empty one a crash left (no tables, version 0), means
+        /// nothing was saved: left as it is, for the start to initialize. A rollback journal a crashed v1 write left
+        /// beside the file is rolled back by SQLite when the step opens it, so the step sees the last committed notes.
+        /// Closes the file before returning, so the shell can rename the folder. `afterChange` runs inside the
+        /// transaction, after the change; it is for tests.
+        static func run(in directory: URL, afterChange: (Database) throws -> Void = { _ in }) throws {
+            let file = directory.appendingPathComponent(fileName)
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            let queue = try DatabaseQueue(path: file.path)
+            do {
+                let (found, objects) = try queue.read { db in
+                    (try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0, try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master") ?? 0)
+                }
+                if found == 0, objects == 0 {
+                    try queue.close()
+                    return
+                }
+                guard found == 1 else { throw NotesRepositoryError.unsupportedSchema(found: found) }
+                do {
+                    try queue.read { db in _ = try Row.fetchAll(db, sql: "SELECT \(inputColumns.joined(separator: ", ")) FROM notes LIMIT 0") }
+                } catch is DatabaseError {
+                    throw NotesRepositoryError.damagedSchema
+                }
+                try queue.write { db in
+                    try apply(db)
+                    try afterChange(db)
+                }
+                try queue.close()
+            } catch {
+                try? queue.close()
+                throw error
+            }
+        }
+    }
+
+    /// The columns of the current version, the ones the repository reads.
+    static let columns = ["id", "body", "created_at_ms", "updated_at_ms", "pinned"]
+
+    /// Version 0 and no tables: a file SQLite made before any schema went in. It holds no notes.
+    private static func isEmpty(_ db: Database) throws -> Bool {
+        let version = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
+        let objects = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master") ?? 0
+        return version == 0 && objects == 0
+    }
+
     /// Opens `file` and proves it holds the current schema. A file that doesn't exist yet, or exists but is empty (no
     /// tables, version 0), gets the current schema when `createIfNew` is set, in one transaction, so a crash leaves either
-    /// an empty file or a complete one. Anything else (another version, a version-0 file with tables, bytes that aren't
-    /// SQLite) throws and is left exactly as it was, for a later build or fix to read. Never repairs by overwriting.
+    /// an empty file or a complete one. The new schema is every version's frozen SQL in order, so a new file has exactly
+    /// the shape a migrated one has. Anything else (another version, an older one the shell hasn't migrated, a version-0
+    /// file with tables, bytes that aren't SQLite) throws and is left exactly as it was, for a later build, the shell's
+    /// storage migration, or a fix to read. Never migrates and never repairs by overwriting.
     static func open(_ file: URL, createIfNew: Bool) throws -> DatabaseQueue {
         let queue = try DatabaseQueue(path: file.path)
         do {
             let found = try queue.read { db in try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0 }
-            if found == 0, createIfNew, try queue.read({ db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master") ?? 0 }) == 0 {
+            if found == 0, createIfNew, try queue.read(isEmpty) {
                 // A second check inside the write, so nothing that appeared meanwhile is written over.
                 try queue.write { db in
-                    guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master") == 0 else { throw NotesRepositoryError.unsupportedSchema(found: 0) }
+                    guard try isEmpty(db) else { throw NotesRepositoryError.unsupportedSchema(found: 0) }
                     try V1.create(db)
+                    try V1ToV2.apply(db)
                 }
             } else if found != version {
                 throw NotesRepositoryError.unsupportedSchema(found: found)
             }
-            try checkTable(queue)
+            try checkColumns(columns, in: queue)
             return queue
         } catch {
             try? queue.close()
@@ -51,10 +119,10 @@ enum NotesSchema {
         }
     }
 
-    /// The right version isn't enough: the table and its columns must read too. One check for `open` and `validate`.
-    private static func checkTable(_ queue: DatabaseQueue) throws {
+    /// The right version isn't enough: the table and these columns must read too. One check for `open` and `validate`.
+    private static func checkColumns(_ columns: [String], in queue: DatabaseQueue) throws {
         do {
-            try queue.read { db in _ = try Row.fetchAll(db, sql: "SELECT id, body, created_at_ms, updated_at_ms FROM notes LIMIT 0") }
+            try queue.read { db in _ = try Row.fetchAll(db, sql: "SELECT \(columns.joined(separator: ", ")) FROM notes LIMIT 0") }
         } catch is DatabaseError {
             throw NotesRepositoryError.damagedSchema
         }
@@ -62,11 +130,18 @@ enum NotesSchema {
 
     /// The storage migration's validation: opens the copy (which checks the version and the table, as `start()` does),
     /// and closes it before returning, so the shell can rename the folder. A folder with no file yet (no note ever saved)
-    /// is valid.
+    /// is valid, and so is an empty file a crash left, which the start initializes.
     static func validate(directory: URL) throws {
         let file = directory.appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: file.path) else { return }
-        try open(file, createIfNew: false).close()
+        let queue = try DatabaseQueue(path: file.path)
+        let empty: Bool
+        do { empty = try queue.read(isEmpty) } catch {
+            try? queue.close()
+            throw error
+        }
+        try queue.close()
+        if !empty { try open(file, createIfNew: false).close() }
     }
 }
 
@@ -133,15 +208,17 @@ actor SQLiteNotesRepository: NotesRepository {
         }
     }
 
-    private static let columns = "id, body, created_at_ms, updated_at_ms"
+    private static let columns = NotesSchema.columns.joined(separator: ", ")
+    /// `NoteSort.updated` in SQL: pinned first, then last changed first.
+    private static let order = "ORDER BY pinned DESC, updated_at_ms DESC, id DESC"
 
     private static func note(_ row: Row) -> Note {
-        Note(id: row["id"], body: row["body"], createdAtMilliseconds: row["created_at_ms"], updatedAtMilliseconds: row["updated_at_ms"])
+        Note(id: row["id"], body: row["body"], createdAtMilliseconds: row["created_at_ms"], updatedAtMilliseconds: row["updated_at_ms"], pinned: row["pinned"])
     }
 
     func list(sortedBy sort: NoteSort) throws -> [Note] {
         let rows = try database().read { db in
-            try Row.fetchAll(db, sql: "SELECT \(Self.columns) FROM notes ORDER BY updated_at_ms DESC, id DESC")
+            try Row.fetchAll(db, sql: "SELECT \(Self.columns) FROM notes \(Self.order)")
         }
         return ordered(rows.map(Self.note), by: sort)
     }
@@ -151,14 +228,14 @@ actor SQLiteNotesRepository: NotesRepository {
         let rows = try database().read { db in
             try Row.fetchAll(
                 db,
-                sql: "SELECT \(Self.columns) FROM notes WHERE body LIKE ? ESCAPE '\\' ORDER BY updated_at_ms DESC, id DESC",
+                sql: "SELECT \(Self.columns) FROM notes WHERE body LIKE ? ESCAPE '\\' \(Self.order)",
                 arguments: [NotesSearch.likePattern(for: text)]
             )
         }
         return ordered(rows.map(Self.note), by: sort)
     }
 
-    /// SQL already returns last-changed-first; only the title order is done here, since the title isn't stored.
+    /// SQL already returns the `updated` order; only the title order is done here, since the title isn't stored.
     private func ordered(_ notes: [Note], by sort: NoteSort) -> [Note] {
         sort == .updated ? notes : sort.apply(notes)
     }
@@ -186,6 +263,16 @@ actor SQLiteNotesRepository: NotesRepository {
         let stamp = now()
         return try database().write { db in
             try db.execute(sql: "UPDATE notes SET body = ?, updated_at_ms = ? WHERE id = ?", arguments: [body, stamp, id])
+            guard db.changesCount == 1, let row = try Row.fetchOne(db, sql: "SELECT \(Self.columns) FROM notes WHERE id = ?", arguments: [id]) else {
+                throw NotesRepositoryError.notFound
+            }
+            return Self.note(row)
+        }
+    }
+
+    func setPinned(id: String, to pinned: Bool) throws -> Note {
+        try database().write { db in
+            try db.execute(sql: "UPDATE notes SET pinned = ? WHERE id = ?", arguments: [pinned, id])
             guard db.changesCount == 1, let row = try Row.fetchOne(db, sql: "SELECT \(Self.columns) FROM notes WHERE id = ?", arguments: [id]) else {
                 throw NotesRepositoryError.notFound
             }

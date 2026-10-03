@@ -48,11 +48,11 @@ struct SQLiteNotesRepositoryTests {
         try await repository.open()
         await repository.close()
 
-        #expect(try userVersion(folder.notesFile) == 1)
+        #expect(try userVersion(folder.notesFile) == 2)
         let queue = try DatabaseQueue(path: folder.notesFile.path)
         defer { try? queue.close() }
         let columns = try await queue.read { db in try db.columns(in: "notes").map(\.name) }
-        #expect(columns == ["id", "body", "created_at_ms", "updated_at_ms"])
+        #expect(columns == ["id", "body", "created_at_ms", "updated_at_ms", "pinned"])
         let indexes = try await queue.read { db in try db.indexes(on: "notes").map(\.columns) }
         #expect(indexes.contains(["updated_at_ms"]))
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.url.path) == [NotesSchema.fileName], "Only the database file: no journal or WAL file beside it")
@@ -109,12 +109,24 @@ struct SQLiteNotesRepositoryTests {
     /// were, for a later build to read.
     @Test(.timeLimit(.minutes(1))) func aFileWithAnotherUserVersionFailsToOpenAndIsNotRewritten() async throws {
         let folder = try TemporaryFolder()
-        try writeDatabase(folder.notesFile, userVersion: 2)
+        try writeDatabase(folder.notesFile, userVersion: 3)
         let before = try Data(contentsOf: folder.notesFile)
 
-        await #expect(throws: NotesRepositoryError.unsupportedSchema(found: 2)) { try await repository(folder).open() }
+        await #expect(throws: NotesRepositoryError.unsupportedSchema(found: 3)) { try await repository(folder).open() }
 
         #expect(try Data(contentsOf: folder.notesFile) == before)
+    }
+
+    /// ISA-73: the repository never migrates. A v1 file reaches it only through the shell's storage migration; one found
+    /// here (a folder the shell didn't migrate) is refused and left as it was.
+    @Test(.timeLimit(.minutes(1))) func aVersionOneFileIsRefusedNeverMigratedInPlace() async throws {
+        let folder = try NotesStorageMigrationTests.v1Folder()
+        let before = try Data(contentsOf: folder.notesFile)
+
+        await #expect(throws: NotesRepositoryError.unsupportedSchema(found: 1)) { try await repository(folder).open() }
+
+        #expect(try Data(contentsOf: folder.notesFile) == before)
+        #expect(try userVersion(folder.notesFile) == 1)
     }
 
     /// Version 0 with tables is someone else's file, not an empty one: refused, not written over.
@@ -128,13 +140,14 @@ struct SQLiteNotesRepositoryTests {
         #expect(try Data(contentsOf: folder.notesFile) == before)
     }
 
-    /// ISA-69 review: the right version is not enough; a v1 file with no `notes` table is refused, not written to.
-    @Test(.timeLimit(.minutes(1))) func aVersionOneFileWithoutTheNotesTableIsRefusedAndLeftAlone() async throws {
+    /// ISA-69 review: the right version is not enough; a current-version file with no `notes` table is refused, not
+    /// written to.
+    @Test(.timeLimit(.minutes(1))) func aCurrentVersionFileWithoutTheNotesTableIsRefusedAndLeftAlone() async throws {
         let folder = try TemporaryFolder()
         let queue = try DatabaseQueue(path: folder.notesFile.path)
         try await queue.write { db in
             try db.execute(sql: "CREATE TABLE something_else (x INTEGER)")
-            try db.execute(sql: "PRAGMA user_version = 1")
+            try db.execute(sql: "PRAGMA user_version = 2")
         }
         try queue.close()
         let before = try Data(contentsOf: folder.notesFile)
@@ -145,17 +158,17 @@ struct SQLiteNotesRepositoryTests {
         #expect(try Data(contentsOf: folder.notesFile) == before)
     }
 
-    /// A v1 `notes` table missing a column is refused too.
-    @Test(.timeLimit(.minutes(1))) func aVersionOneFileWithAColumnMissingIsRefused() async throws {
+    /// A current-version `notes` table missing a column is refused too: here `pinned`, as if the version were set
+    /// without the step's column.
+    @Test(.timeLimit(.minutes(1))) func aCurrentVersionFileWithAColumnMissingIsRefused() async throws {
         let folder = try TemporaryFolder()
-        let queue = try DatabaseQueue(path: folder.notesFile.path)
-        try await queue.write { db in
-            try db.execute(sql: "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL)")
-            try db.execute(sql: "PRAGMA user_version = 1")
-        }
-        try queue.close()
+        try writeDatabase(folder.notesFile, userVersion: 2)
+        let before = try Data(contentsOf: folder.notesFile)
 
         await #expect(throws: NotesRepositoryError.damagedSchema) { try await repository(folder).open() }
+        await #expect(throws: NotesRepositoryError.damagedSchema) { try await NotesModule.storageMigration.validate(folder.url) }
+
+        #expect(try Data(contentsOf: folder.notesFile) == before)
     }
 
     @Test(.timeLimit(.minutes(1))) func bytesThatArentSQLiteFailToOpenAndAreLeftAlone() async throws {
@@ -178,7 +191,7 @@ struct SQLiteNotesRepositoryTests {
         _ = try await repository.create(body: "works")
         await repository.close()
 
-        #expect(try userVersion(folder.notesFile) == 1)
+        #expect(try userVersion(folder.notesFile) == 2)
     }
 
     // MARK: Notes
@@ -351,13 +364,93 @@ struct SQLiteNotesRepositoryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.url.path) == [NotesSchema.fileName], "Validation adds no file beside the database")
 
         let other = try TemporaryFolder()
-        try writeDatabase(other.notesFile, userVersion: 2)
-        await #expect(throws: NotesRepositoryError.unsupportedSchema(found: 2)) { try await NotesModule.storageMigration.validate(other.url) }
+        try writeDatabase(other.notesFile, userVersion: 3)
+        await #expect(throws: NotesRepositoryError.unsupportedSchema(found: 3)) { try await NotesModule.storageMigration.validate(other.url) }
     }
 
-    /// Bumping `storageSchemaVersion` without writing the step must fail, never pass the data through unchanged.
-    @Test(.timeLimit(.minutes(1))) func thereIsNoMigrationStepYet() async throws {
+    // MARK: Pinning (ISA-73)
+
+    /// Pin and unpin are saved to the file. Pinning places a note in the list; it isn't an edit, so the last-change time
+    /// stays.
+    @Test(.timeLimit(.minutes(1))) func pinAndUnpinPersistAndKeepTheLastChangeTime() async throws {
         let folder = try TemporaryFolder()
-        await #expect(throws: NotesRepositoryError.noMigrationStep(from: 1)) { try await NotesModule.storageMigration.migrate(1, folder.url) }
+        let clock = Clock()
+        let repository = repository(folder, clock: clock)
+        try await repository.open()
+        let note = try await repository.create(body: "Pin me")
+        #expect(!note.pinned, "A new note starts unpinned")
+        clock.advance(by: 10)
+
+        let pinned = try await repository.setPinned(id: note.id, to: true)
+        #expect(pinned.pinned)
+        #expect(pinned.updatedAtMilliseconds == note.updatedAtMilliseconds)
+        #expect(pinned.body == note.body)
+        await repository.close()
+
+        let reopened = self.repository(folder, clock: clock)
+        try await reopened.open()
+        #expect(try await reopened.note(id: note.id)?.pinned == true, "Saved to the file")
+        let unpinned = try await reopened.setPinned(id: note.id, to: false)
+        #expect(!unpinned.pinned)
+        #expect(try await reopened.note(id: note.id) == note)
+        await reopened.close()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func pinningANoteThatIsGoneThrowsNotFound() async throws {
+        let folder = try TemporaryFolder()
+        let repository = repository(folder)
+        try await repository.open()
+        await #expect(throws: NotesRepositoryError.notFound) { try await repository.setPinned(id: "01ARZ3NDEKTSV4RRFFQ69G5FAV", to: true) }
+        await repository.close()
+        await #expect(throws: NotesRepositoryError.closed) { try await repository.setPinned(id: "01ARZ3NDEKTSV4RRFFQ69G5FAV", to: true) }
+    }
+
+    /// Pinned notes come first in either order, and in a search; within the pinned and the unpinned, the order is
+    /// unchanged.
+    @Test(.timeLimit(.minutes(1))) func pinnedNotesComeFirstUnderBothOrdersAndInASearch() async throws {
+        let folder = try TemporaryFolder()
+        let clock = Clock()
+        let repository = repository(folder, clock: clock)
+        try await repository.open()
+        let banana = try await repository.create(body: "Banana")
+        clock.advance()
+        let cherry = try await repository.create(body: "Cherry")
+        clock.advance()
+        let apple = try await repository.create(body: "Apple")
+        clock.advance()
+        let date = try await repository.create(body: "Date")
+        #expect(try await repository.list(sortedBy: .updated).map(\.id) == [date.id, apple.id, cherry.id, banana.id])
+
+        _ = try await repository.setPinned(id: cherry.id, to: true)
+        _ = try await repository.setPinned(id: banana.id, to: true)
+
+        #expect(try await repository.list(sortedBy: .updated).map(\.id) == [cherry.id, banana.id, date.id, apple.id])
+        #expect(try await repository.list(sortedBy: .title).map(\.id) == [banana.id, cherry.id, apple.id, date.id])
+        #expect(try await repository.search("a", sortedBy: .updated).map(\.id) == [banana.id, date.id, apple.id])
+        #expect(try await repository.search("a", sortedBy: .title).map(\.id) == [banana.id, apple.id, date.id])
+        await repository.close()
+    }
+
+    /// The fake sorts pinned notes like SQLite, so the screen-model tests can't pass on an order SQLite doesn't give.
+    @Test(.timeLimit(.minutes(1))) func theFakeAndSQLitePutPinnedNotesFirstTheSameWay() async throws {
+        let folder = try TemporaryFolder()
+        let clock = Clock()
+        let sqlite = repository(folder, clock: clock)
+        let fake = InMemoryNotesRepository()
+        try await sqlite.open()
+        try await fake.open()
+        for (index, body) in ["one", "Two", "three", "Four"].enumerated() {
+            let fromSQLite = try await sqlite.create(body: body)
+            let fromFake = try await fake.create(body: body)
+            if index.isMultiple(of: 2) {
+                _ = try await sqlite.setPinned(id: fromSQLite.id, to: true)
+                _ = try await fake.setPinned(id: fromFake.id, to: true)
+            }
+            clock.advance() // each note a later change time, as the fake's own clock gives it
+        }
+        for sort in NoteSort.allCases {
+            #expect(try await sqlite.list(sortedBy: sort).map(\.body) == fake.list(sortedBy: sort).map(\.body), "\(sort)")
+        }
+        await sqlite.close()
     }
 }

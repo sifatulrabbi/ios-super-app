@@ -13,16 +13,23 @@ public final class NotesModule: ShellModule {
         systemImage: "note.text",
         releaseVersion: "1.0.0",
         // Equal to the notes file's `PRAGMA user_version` (`NotesSchema.version`). Bump both together, with a step below.
-        storageSchemaVersion: 1,
+        // 2 since ISA-73: the `pinned` column.
+        storageSchemaVersion: 2,
         enabledByDefault: true
     )
 
-    /// At version 1 there is nothing older, so the host never calls `migrate` yet; it throws for every version, so a bump
-    /// without a real step fails the start with the old data untouched. A step opens the copy's `notes.sqlite`, changes
-    /// the schema, sets `user_version`, and closes it before returning. Validation really opens the copy and closes it.
+    /// The shell runs each step on its copy of the old folder. A step opens the copy's `notes.sqlite`, changes the schema
+    /// with frozen SQL from `NotesSchema`, sets `user_version`, and closes it before returning. A version with no step
+    /// throws, so a bump without a real step fails the start with the old data untouched. Validation really opens the
+    /// copy, as `start()` does, and closes it.
     public static let storageMigration = ModuleStorageMigration(
         oldestSupportedVersion: 1,
-        migrate: { version, _ in throw NotesRepositoryError.noMigrationStep(from: version) },
+        migrate: { version, directory in
+            switch version {
+            case 1: try NotesSchema.V1ToV2.run(in: directory)
+            default: throw NotesRepositoryError.noMigrationStep(from: version)
+            }
+        },
         validate: { directory in try NotesSchema.validate(directory: directory) }
     )
 
@@ -93,8 +100,7 @@ public final class NotesModule: ShellModule {
     }
 
     /// The text Notes keeps for a CreateNote: the body, then the source's stored address (credentials removed) on its own
-    /// line after a blank one, or the address alone when the body is blank. No column of its own, so the schema stays at
-    /// version 1.
+    /// line after a blank one, or the address alone when the body is blank. The source has no column of its own.
     static func noteText(for input: CreateNote.Input) -> String {
         guard let source = input.storedSourceAddress else { return input.body }
         return input.hasText ? "\(input.body)\n\n\(source)" : source
