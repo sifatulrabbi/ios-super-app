@@ -25,14 +25,64 @@ struct Note: Identifiable, Hashable, Sendable {
         }
         return untitled
     }
+
+    var preview: String { Self.preview(of: body) }
+
+    /// The longest preview the list gets; the row shows one line of it anyway.
+    static let maxPreviewLength = 200
+
+    /// The text after the title's line, every run of whitespace and line breaks turned into one space, trimmed, and cut to
+    /// `maxPreviewLength`. Empty when there is nothing after the title. Reads only about as far as it keeps, since every
+    /// row asks for it each time the list is built.
+    static func preview(of body: String) -> String {
+        // Skip to the end of the title's line: the first line with something other than whitespace, as `title(of:)`.
+        var start = body.startIndex
+        var afterTitle: String.Index?
+        while start < body.endIndex {
+            let end = body[start...].firstIndex(where: \.isNewline) ?? body.endIndex
+            if !body[start..<end].trimmingCharacters(in: .whitespaces).isEmpty {
+                afterTitle = end
+                break
+            }
+            start = end < body.endIndex ? body.index(after: end) : end
+        }
+        guard let afterTitle else { return "" }
+        var preview = ""
+        var length = 0
+        var pendingSpace = false
+        for character in body[afterTitle...] {
+            if character.isWhitespace {
+                pendingSpace = length > 0
+                continue
+            }
+            if length + (pendingSpace ? 2 : 1) > maxPreviewLength { break }
+            if pendingSpace {
+                preview.append(" ")
+                length += 1
+                pendingSpace = false
+            }
+            preview.append(character)
+            length += 1
+        }
+        return preview
+    }
 }
 
-/// How the list is ordered.
-enum NoteSort: String, CaseIterable, Sendable {
+/// How the list is ordered. Public and `Codable` because it is part of `NotesSettings`, saved by its raw name: renaming a
+/// case changes the saved settings' shape, which needs a settings version bump and a migration step.
+public enum NoteSort: String, CaseIterable, Sendable, Codable {
     /// Last changed first. The default.
     case updated
     /// By title, in the order Finder uses (numbers by value, case ignored); ties fall back to last changed first.
     case title
+
+    /// What the list's sort control and Settings > Notes call this order.
+    var label: String {
+        switch self {
+        case .updated: "Last changed"
+        case .title: "Title"
+        }
+    }
 
     /// Puts `notes` in this order. Both repositories use it, so the fake and SQLite agree.
     func apply(_ notes: [Note]) -> [Note] {

@@ -15,8 +15,11 @@ struct NotesView: View {
             }
         }
         .navigationTitle("Notes")
-        // Keyed to the model, the query and the sort: runs on every build (after every unlock) and on each change.
+        // Keyed to the model, the query and the sort: runs on every build (after every unlock) and on each change, the
+        // sort a save from Settings > Notes brings included.
         .task(id: RefreshKey(model: ObjectIdentifier(model), query: model.query, sort: model.sort)) { await model.refresh() }
+        // Keyed to the model alone: reads the settings on every build, then follows each save until the screen goes.
+        .task(id: ObjectIdentifier(model)) { await model.followSettings() }
     }
 
     private struct RefreshKey: Hashable {
@@ -39,9 +42,9 @@ struct NotesListView: View {
                         .accessibilityLabel("Search notes")
                         .accessibilityIdentifier("notesSearch")
                 }
-                Picker("Sort by", selection: $model.sort) {
-                    Text("Last changed").tag(NoteSort.updated)
-                    Text("Title").tag(NoteSort.title)
+                // Saves the setting: the same sort order Settings > Notes shows.
+                Picker("Sort by", selection: Binding(get: { model.sort }, set: { choice in Task { await model.chooseSort(choice) } })) {
+                    ForEach(NoteSort.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 .accessibilityIdentifier("notesSort")
             }
@@ -57,6 +60,12 @@ struct NotesListView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(note.title).font(.body).lineLimit(1)
+                            if let preview = model.previewText(for: note) {
+                                Text(preview)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                             Text(Date(timeIntervalSince1970: Double(note.updatedAtMilliseconds) / 1_000), format: .dateTime.day().month().year().hour().minute())
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)

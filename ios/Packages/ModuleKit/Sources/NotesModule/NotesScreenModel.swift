@@ -12,9 +12,14 @@ import ModuleKit
 /// The shell: while a note is open, the session's Recents title is "Editing: <its first line>"; at the list it is cleared.
 /// Full screen is the shell's, read through `shell.isFullScreen`, never copied here; leaving the editor turns it off.
 /// After `close()` the model never calls the shell again, since its session may have been replaced.
+///
+/// Settings (ISA-71): the sort order and the preview line come from `NotesSettings`. `followSettings()` reads them and
+/// then applies every later save, from Settings > Notes or from this list's own sort control (`chooseSort`), which saves
+/// the setting rather than keeping a copy of its own: there is one sort order.
 @MainActor @Observable final class NotesScreenModel {
     private let repository: any NotesRepository
     private let shell: ShellInteraction
+    private let settings: ModuleSettings
     private let debounce: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
 
@@ -22,7 +27,13 @@ import ModuleKit
     private(set) var notes: [Note] = []
     /// What the search field holds. `refresh()` applies it.
     var query = ""
-    var sort = NoteSort.updated
+    /// The saved sort order (`NotesSettings.sortOrder`); change it through `chooseSort(_:)`. `refresh()` applies it.
+    private(set) var sort = NotesSettings.defaultValue.sortOrder
+    /// Whether rows show a line of the note's text (`NotesSettings.showPreview`).
+    private(set) var showPreview = NotesSettings.defaultValue.showPreview
+    /// How many `followSettings()` calls are listening for saves now (a rebuilt screen may start one before the old one's
+    /// cancellation ends it). Only tests read it, to know when a save will be heard.
+    private(set) var settingsFollowers = 0
     /// The note open in the editor, or nil for the list. Kept here, not in a pushed screen, so a lock comes back to it.
     private(set) var editingID: String? {
         didSet {
@@ -52,16 +63,19 @@ import ModuleKit
     private var lastWrite: Task<Void, Never>?
     private var closed = false
 
-    /// Touches no files and doesn't call the shell. `shell` is the module's (`context.shell`); there is no default, so a
-    /// model can't be built that silently tells the shell nothing. `sleep` is for tests, which hold the debounce open.
+    /// Touches no files, reads no settings, and doesn't call the shell. `shell` and `settings` are the module's
+    /// (`context.shell`, `context.settings`); there are no defaults, so a model can't be built that silently tells the
+    /// shell nothing or ignores the saved settings. `sleep` is for tests, which hold the debounce open.
     init(
         repository: any NotesRepository,
         shell: ShellInteraction,
+        settings: ModuleSettings,
         debounce: Duration = .milliseconds(800),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.repository = repository
         self.shell = shell
+        self.settings = settings
         self.debounce = debounce
         self.sleep = sleep
     }
@@ -100,6 +114,65 @@ import ModuleKit
         guard !closed else { return }
         if leftEditor { shell.requestFullScreen(false) }
         shell.setActivityTitle(editingID == nil ? nil : Self.activityTitle(editing: draft))
+    }
+
+    // MARK: Settings
+
+    /// Applies the saved settings, then every later save, until the calling task is cancelled. The screen runs it in a
+    /// task tied to the model, so it starts again (and reads again) each time the screen is built, after every unlock
+    /// and on every return from Settings. Several may run for a moment while a rebuilt screen replaces the old one; each
+    /// applies the same saves, so that is harmless. Listens before it reads, so a save that lands during the read is
+    /// heard afterwards (`ModuleSettings` runs it after the read). Settings that can't be read leave the defaults
+    /// showing, with a problem, and it returns.
+    func followSettings() async {
+        guard !closed else { return }
+        let changes = settings.changes(NotesSettings.self)
+        settingsFollowers += 1
+        defer { settingsFollowers -= 1 }
+        do {
+            apply(try await settings.value(NotesSettings.self))
+        } catch {
+            // The start reads the settings too, so this is rare: a row changed since then.
+            if !closed { actionProblem = NotesSettings.unreadableMessage }
+            return
+        }
+        for await value in changes {
+            guard !closed else { return }
+            apply(value)
+        }
+    }
+
+    private func apply(_ value: NotesSettings.Value) {
+        guard !closed else { return }
+        sort = value.sortOrder
+        showPreview = value.showPreview
+    }
+
+    /// The line under a row's title: the note's preview when the setting is on and there is text after the title,
+    /// otherwise nil, so the row has no empty line.
+    func previewText(for note: Note) -> String? {
+        guard showPreview else { return nil }
+        let preview = note.preview
+        return preview.isEmpty ? nil : preview
+    }
+
+    /// What the list's sort control calls. Shows the new order at once and saves it as the setting. A save that fails
+    /// says so and goes back to the order that is saved, read again, so the list never shows an order the settings don't
+    /// hold; if that can't be read either, the order shown before stays. A newer choice made meanwhile (another pick, or
+    /// a save from Settings) is left alone: its own save decides.
+    func chooseSort(_ choice: NoteSort) async {
+        guard !closed, choice != sort else { return }
+        let previous = sort
+        sort = choice
+        do {
+            try await settings.update(NotesSettings.self) { $0.sortOrder = choice }
+            actionProblem = nil
+        } catch {
+            guard !closed else { return }
+            actionProblem = "Could not save the sort order."
+            let saved = try? await settings.value(NotesSettings.self).sortOrder
+            if !closed, sort == choice { sort = saved ?? previous }
+        }
     }
 
     // MARK: Discard

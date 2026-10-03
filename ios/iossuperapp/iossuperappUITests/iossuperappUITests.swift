@@ -984,6 +984,102 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(home.waitForExistence(timeout: 5), "Putting the keyboard away brings the bar back")
     }
 
+    /// ISA-71: Settings > Notes changes the list. The sort and the preview line are shell-owned settings; the open list
+    /// follows a save from Settings, and the list's own sort control writes the same setting, so Settings shows it.
+    @MainActor
+    func testNotesSettingsChangeTheSortAndPreviewOfTheList() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        openNotes(app)
+        addNote(app, "Apple\ncrisp and red")
+        addNote(app, "Banana\nlong and yellow")
+        let apple = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Apple")).firstMatch
+        let banana = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Banana")).firstMatch
+        XCTAssertTrue(apple.waitForExistence(timeout: 10))
+        XCTAssertTrue(banana.waitForExistence(timeout: 10))
+        XCTAssertLessThan(banana.frame.minY, apple.frame.minY, "Last changed first by default")
+        XCTAssertTrue(apple.label.contains("crisp and red"), "Previews are on by default: \(apple.label)")
+
+        openNotesSettings(app)
+        let sort = app.segmentedControls["notesSettingsSort"]
+        XCTAssertTrue(sort.waitForExistence(timeout: 5))
+        XCTAssertTrue(sort.buttons["Last changed"].isSelected)
+        sort.buttons["Title"].tap()
+        XCTAssertTrue(waitForSelected(sort.buttons["Title"]))
+        let preview = app.switches["notesSettingsPreview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue(preview, "1"))
+        preview.switches.firstMatch.tap()
+        XCTAssertTrue(waitForValue(preview, "0"))
+
+        app.buttons["shellHome"].tap()
+        openNotes(app)
+        XCTAssertTrue(apple.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitFor(apple) { apple.frame.minY < banana.frame.minY }, "Sorted by title now")
+        XCTAssertTrue(waitFor(apple) { !apple.label.contains("crisp and red") }, "No preview now: \(apple.label)")
+        XCTAssertTrue(app.buttons["notesSort"].label.contains("Title"), "The list's sort control shows the setting: \(app.buttons["notesSort"].label)")
+
+        // The list's control writes the same setting, so Settings > Notes follows it.
+        app.buttons["notesSort"].tap()
+        let lastChanged = app.buttons["Last changed"]
+        XCTAssertTrue(lastChanged.waitForExistence(timeout: 5))
+        lastChanged.tap()
+        XCTAssertTrue(waitFor(banana) { banana.frame.minY < apple.frame.minY }, "Last changed first again")
+        openNotesSettings(app)
+        XCTAssertTrue(sort.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForSelected(sort.buttons["Last changed"]), "Settings shows the list's choice")
+        XCTAssertTrue(waitForValue(preview, "0"), "and keeps the preview off")
+    }
+
+    /// Opens Settings from Home, then Settings > Notes, scrolling to it if the module rows are below the fold.
+    @MainActor
+    private func openNotesSettings(_ app: XCUIApplication) {
+        app.buttons["shellHome"].tap()
+        let settings = app.buttons["shellSettings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let link = app.buttons["moduleSettings.core.notes"]
+        var swipes = 0
+        while !(link.exists && link.isHittable), swipes < 5 {
+            app.swipeUp()
+            swipes += 1
+        }
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+    }
+
+    /// Makes a note with `text` from the Notes list and goes back to the list, which saves it.
+    @MainActor
+    private func addNote(_ app: XCUIApplication, _ text: String) {
+        let new = app.buttons["notesNew"]
+        XCTAssertTrue(new.waitForExistence(timeout: 10))
+        new.tap()
+        let editor = app.textViews["notesEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText(text)
+        app.buttons["notesDone"].tap()
+        XCTAssertTrue(app.buttons["notesNew"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func waitForSelected(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        let predicate = NSPredicate(format: "selected == true")
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
+    }
+
+    /// Polls `condition` (a frame or label check no predicate covers) until it holds or `timeout` passes.
+    @MainActor
+    private func waitFor(_ element: XCUIElement, timeout: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.exists, condition() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return element.exists && condition()
+    }
+
     @MainActor
     private func openNotes(_ app: XCUIApplication) {
         let open = app.buttons["moduleOpen.core.notes"]

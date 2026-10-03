@@ -91,7 +91,75 @@ import ModuleHost
         await host.stopAll()
     }
 
-    // Notes has no settings yet (ISA-71), so the checklist's "settings from a newer build" item has nothing to test.
+    /// The checklist's "settings from a newer build": the start fails with the shell's settings error and the saved row
+    /// is left exactly as it was, for the newer build to read again.
+    @Test(.timeLimit(.minutes(1))) func settingsFromANewerBuildFailTheStartAndStayUntouched() async throws {
+        let newer = newerBuildNotesSettings
+        let services = try TestServices(settings: MemorySettingsStorage(newer))
+        let module = NotesModule(context: services.context(), repository: InMemoryNotesRepository())
+
+        await #expect(throws: ModuleSettingsError.schemaMismatch(stored: newer.schemaVersion, expected: NotesSettings.schemaVersion)) {
+            try await module.start()
+        }
+        await module.stop()
+
+        #expect(services.settingsStorage.current == newer)
+    }
+
+    /// The same on a real host: the tile shows the settings failure, and the row stays as it was.
+    @Test(.timeLimit(.minutes(1))) func aRealHostReportsSettingsFromANewerBuild() async throws {
+        let folder = try TemporaryFolder()
+        let workspace = TestWorkspace(root: folder.url)
+        let newer = newerBuildNotesSettings
+        try await workspace.settings.save(newer)
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+
+        await host.start(in: workspace)
+
+        #expect(await eventually { if case .failed = host.health(id) { true } else { false } })
+        #expect(workspace.settings.current == newer)
+        await host.stopAll()
+    }
+
+    /// Saved settings that don't decode (a hand-edited row, say) fail the start and are left as they were.
+    @Test(.timeLimit(.minutes(1))) func unreadableSettingsFailTheStartAndStayUntouched() async throws {
+        let garbled = StoredModuleSettings(schemaVersion: NotesSettings.schemaVersion, payload: Data(#"{"sortOrder":"shuffle","showPreview":true}"#.utf8))
+        let services = try TestServices(settings: MemorySettingsStorage(garbled))
+        let module = NotesModule(context: services.context(), repository: InMemoryNotesRepository())
+
+        await #expect(throws: ModuleSettingsError.unreadable) { try await module.start() }
+        await module.stop()
+
+        #expect(services.settingsStorage.current == garbled)
+    }
+
+    /// The module's own model (no test `makeModel`) follows the module's settings, so a change saved from Settings > Notes
+    /// reaches the open list.
+    @Test(.timeLimit(.minutes(1))) func theScreenModelFollowsTheModulesSettings() async throws {
+        let services = try TestServices()
+        let module = NotesModule(context: services.context(), repository: InMemoryNotesRepository())
+        try await module.start()
+        let model = module.screen.model(for: ModuleSession(id: "s1"))
+        let following = Task { await model.followSettings() }
+        #expect(await eventually { model.settingsFollowers == 1 })
+
+        try await services.settings.set(NotesSettings.Value(sortOrder: .title, showPreview: false), for: NotesSettings.self)
+
+        #expect(await eventually { model.sort == .title && !model.showPreview })
+        following.cancel()
+        await following.value
+        await module.stop()
+    }
+
+    /// Settings > Notes is the module's settings screen, built from the module's own settings.
+    @Test(.timeLimit(.minutes(1))) func theModuleShowsItsSettingsInTheShellsSettings() async throws {
+        let services = try TestServices()
+        let module = NotesModule(context: services.context(), repository: InMemoryNotesRepository())
+        let settingsUI = try #require(module as Any as? ShellModuleSettingsUI)
+        _ = settingsUI.makeSettingsView()
+        // Building the screen reads nothing and writes nothing: its model loads when it appears.
+        #expect(services.settingsStorage.current == nil)
+    }
 
     @Test(.timeLimit(.minutes(1))) func stopIsSafeWithoutAStartAndWhenRepeated() async throws {
         let services = try TestServices()
@@ -175,7 +243,7 @@ import ModuleHost
     @Test(.timeLimit(.minutes(1))) func goingToTheBackgroundSavesTheDraftAtOnce() async throws {
         let services = try TestServices()
         let repository = InMemoryNotesRepository()
-        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: ManualSleep().sleep) }
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, settings: $2, sleep: ManualSleep().sleep) }
         try await module.start()
         let model = module.screen.model(for: ModuleSession(id: "s1"))
         await model.create()
@@ -193,7 +261,7 @@ import ModuleHost
         let services = try TestServices()
         let repository = InMemoryNotesRepository()
         let sleep = ManualSleep()
-        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: sleep.sleep) }
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, settings: $2, sleep: sleep.sleep) }
         try await module.start()
         let model = module.screen.model(for: ModuleSession(id: "s1"))
         await model.create()
@@ -216,7 +284,7 @@ import ModuleHost
     @Test(.timeLimit(.minutes(1))) func aWriteUnderWayWhenTheStopComesFinishesBeforeTheClose() async throws {
         let services = try TestServices()
         let repository = InMemoryNotesRepository()
-        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: ManualSleep().sleep) }
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, settings: $2, sleep: ManualSleep().sleep) }
         try await module.start()
         let model = module.screen.model(for: ModuleSession(id: "s1"))
         await model.create()
@@ -242,7 +310,7 @@ import ModuleHost
     @Test(.timeLimit(.minutes(1))) func stopWithAQueuedSaveOnRealFilesLeavesTheFileUnchangedAfterwards() async throws {
         let services = try TestServices()
         let sleep = ManualSleep()
-        let module = NotesModule(context: services.context(), repository: SQLiteNotesRepository(directory: services.root)) { NotesScreenModel(repository: $0, shell: $1, sleep: sleep.sleep) }
+        let module = NotesModule(context: services.context(), repository: SQLiteNotesRepository(directory: services.root)) { NotesScreenModel(repository: $0, shell: $1, settings: $2, sleep: sleep.sleep) }
         try await module.start()
         let model = module.screen.model(for: ModuleSession(id: "s1"))
         await model.create()
@@ -270,7 +338,7 @@ import ModuleHost
         let services = try TestServices()
         let repository = InMemoryNotesRepository()
         let sleep = ManualSleep()
-        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: sleep.sleep) }
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, settings: $2, sleep: sleep.sleep) }
         try await module.start()
         let old = module.screen.model(for: ModuleSession(id: "s1"))
         await old.create()
@@ -313,7 +381,7 @@ import ModuleHost
         let services = try TestServices()
         let shell = RecordingShell()
         let repository = InMemoryNotesRepository()
-        let module = NotesModule(context: services.context(shell: shell.interaction), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: ManualSleep().sleep) }
+        let module = NotesModule(context: services.context(shell: shell.interaction), repository: repository) { NotesScreenModel(repository: $0, shell: $1, settings: $2, sleep: ManualSleep().sleep) }
         try await module.start()
         let old = module.screen.model(for: ModuleSession(id: "s1"))
         await old.create()

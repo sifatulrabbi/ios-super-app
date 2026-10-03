@@ -38,26 +38,31 @@ public final class NotesModule: ShellModule {
         self.init(context: context, repository: SQLiteNotesRepository(directory: context.storage.rootURL, logger: context.logger))
     }
 
-    /// `repository` and `makeModel` are for tests. The model gets the shell to set the Recents title and full screen.
+    /// `repository` and `makeModel` are for tests. The model gets the shell to set the Recents title and full screen, and
+    /// the settings to follow the sort order and preview.
     init(
         context: ModuleContext,
         repository: any NotesRepository,
-        makeModel: (@MainActor @Sendable (any NotesRepository, ShellInteraction) -> NotesScreenModel)? = nil
+        makeModel: (@MainActor @Sendable (any NotesRepository, ShellInteraction, ModuleSettings) -> NotesScreenModel)? = nil
     ) {
         self.context = context
         self.repository = repository
-        let make = makeModel ?? { NotesScreenModel(repository: $0, shell: $1) }
+        let make = makeModel ?? { NotesScreenModel(repository: $0, shell: $1, settings: $2) }
         let shell = context.shell
-        screen = SessionScreenModel(make: { _ in make(repository, shell) }, willDrop: { model in
+        let settings = context.settings
+        screen = SessionScreenModel(make: { _ in make(repository, shell, settings) }, willDrop: { model in
             await model.flush()
             model.close()
         })
     }
 
-    /// Opens the notes file (creating it the first time) and checks its schema version, so a file this build can't read
-    /// fails here, on Home, with Retry and Clear Data, and is left as it was.
+    /// Opens the notes file (creating it the first time) and checks its schema version, then reads the settings, so a file
+    /// or settings this build can't read (a newer build's, say) fail here, on Home, with Retry and Clear Data, and are left
+    /// as they were.
     public func start() async throws {
         try await repository.open()
+        try Task.checkCancellation()
+        _ = try await context.settings.value(NotesSettings.self)
         try Task.checkCancellation()
         context.logger.info("Notes started")
     }
@@ -83,5 +88,13 @@ extension NotesModule: ShellModuleLifecycle {
 
     @MainActor private static func save(_ screen: SessionScreenModel<NotesScreenModel>) async {
         await screen.current?.flush()
+    }
+}
+
+/// Settings > Notes: the sort order and the preview line.
+extension NotesModule: ShellModuleSettingsUI {
+    /// A fresh model each time is fine here, unlike `makeRootView`: see `NotesSettingsModel`.
+    @MainActor public func makeSettingsView() -> AnyView {
+        AnyView(NotesSettingsView(model: NotesSettingsModel(settings: context.settings)))
     }
 }
