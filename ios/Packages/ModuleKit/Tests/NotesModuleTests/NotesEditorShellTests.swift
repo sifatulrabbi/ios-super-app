@@ -21,7 +21,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func openingANoteShowsEditingWithItsFirstNonEmptyLineTrimmed() async throws {
         let repository = try await opened([Self.note("01A", "\n   \n  Groceries \t\nmilk")])
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: repository, shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
 
         await model.open("01A")
 
@@ -30,7 +30,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func aNewEmptyNoteIsEditingANewNote() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
 
         await model.create()
 
@@ -40,7 +40,7 @@ import Testing
     /// The title follows the first line as it is typed, without waiting for the save.
     @Test(.timeLimit(.minutes(1))) func theTitleFollowsTheFirstLineAsItChanges() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
 
         model.edit("Plan")
@@ -56,7 +56,7 @@ import Testing
     /// The shell stores any length; Recents shows one row. A pasted paragraph is cut to the limit, ending in an ellipsis.
     @Test(.timeLimit(.minutes(1))) func aLongFirstLineIsCutToTheLimit() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
 
         model.edit(String(repeating: "word ", count: 100))
@@ -74,7 +74,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func backAtTheListTheTitleIsCleared() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Shopping")
 
@@ -86,7 +86,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func deletingTheOpenNoteClearsTheTitle() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Short lived")
 
@@ -99,7 +99,7 @@ import Testing
     /// clears a title left from an editor the last run had open.
     @Test(.timeLimit(.minutes(1))) func theListsRefreshClearsATitleLeftFromBefore() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory)
 
         await model.refresh()
 
@@ -109,7 +109,7 @@ import Testing
     /// A lock rebuilds the screen, which refreshes; with a note open the title stays the note's.
     @Test(.timeLimit(.minutes(1))) func aRefreshWithANoteOpenKeepsItsTitle() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Still here")
 
@@ -122,7 +122,7 @@ import Testing
     /// belongs to another session or to nobody.
     @Test(.timeLimit(.minutes(1))) func afterCloseTheTitleIsNeverSet() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         let calls = shell.titleCalls
 
@@ -140,7 +140,7 @@ import Testing
     /// The model has no full-screen flag of its own: it reads the shell's, so the shell's handle turning it off shows at once.
     @Test(.timeLimit(.minutes(1))) func fullScreenIsTheShellsValue() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         #expect(!model.isFullScreen)
 
@@ -160,7 +160,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func leavingTheEditorLeavesFullScreen() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.toggleFullScreen()
 
@@ -171,7 +171,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func deletingTheOpenNoteLeavesFullScreen() async throws {
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.toggleFullScreen()
 
@@ -184,7 +184,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func aCloseThatCouldNotSaveKeepsFullScreen() async throws {
         let repository = try await opened()
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: repository, shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Unsaved")
         model.toggleFullScreen()
@@ -200,7 +200,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func discardIsOfferedOnlyAfterASaveFailed() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Typed")
         #expect(!model.canDiscardChanges, "Unsaved but no save has failed")
@@ -224,7 +224,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func discardDoesNothingWhenNotOffered() async throws {
         let repository = try await opened([Self.note("01A", "Saved")])
         let sleep = ManualSleep()
-        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: sleep.sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory, sleep: sleep.sleep)
         await model.open("01A")
         model.edit("Saved and more")
 
@@ -240,7 +240,7 @@ import Testing
         let repository = try await opened([Self.note("01A", "Saved text\nline two")])
         let sleep = ManualSleep()
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: repository, shell: shell.interaction, sleep: sleep.sleep)
+        let model = NotesScreenModel(repository: repository, shell: shell.interaction, settings: .inMemory, sleep: sleep.sleep)
         await model.open("01A")
         model.edit("Changed text")
         await repository.setWritesFail(true)
@@ -269,7 +269,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func typingWhileTheDiscardWaitsIsDroppedAndNeverSaved() async throws {
         let repository = try await opened([Self.note("01A", "Saved")])
         let sleep = ManualSleep()
-        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: sleep.sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory, sleep: sleep.sleep)
         await model.open("01A")
         model.edit("A")
         await repository.setWritesFail(true)
@@ -302,7 +302,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func discardClosesANoteThatWasNeverSavedAndDeletesIt() async throws {
         let repository = try await opened()
         let shell = RecordingShell()
-        let model = NotesScreenModel(repository: repository, shell: shell.interaction, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         let id = try #require(model.editingID)
         model.toggleFullScreen()
@@ -327,7 +327,7 @@ import Testing
     /// the empty note is still listed.
     @Test(.timeLimit(.minutes(1))) func discardingANeverSavedNoteThatCantBeDeletedStillClosesAndSaysSo() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("First words")
         await repository.setWritesFail(true)
@@ -345,7 +345,7 @@ import Testing
     /// save this note." on screen, and the draft still can't be saved, so Discard is still offered.
     @Test(.timeLimit(.minutes(1))) func discardStaysOfferedWhenAnotherProblemReplacesTheSaveProblem() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Unsaved")
         await repository.setWritesFail(true)
@@ -363,7 +363,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func aRetryThatSucceedsWhileTheDiscardWaitsKeepsTheTextTypedSince() async throws {
         let repository = try await opened([Self.note("01A", "Saved")])
         let sleep = ManualSleep()
-        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: sleep.sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, settings: .inMemory, sleep: sleep.sleep)
         await model.open("01A")
         model.edit("Typed")
         await repository.setWritesFail(true)

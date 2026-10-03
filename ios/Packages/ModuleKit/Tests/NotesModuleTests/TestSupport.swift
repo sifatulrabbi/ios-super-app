@@ -11,6 +11,8 @@ import ModuleHost
 final class MemorySettingsStorage: ModuleSettingsStorage {
     private let stored: Mutex<StoredModuleSettings?>
     init(_ initial: StoredModuleSettings? = nil) { stored = Mutex(initial) }
+    /// What the row holds now, so a test can prove it was left untouched.
+    var current: StoredModuleSettings? { stored.withLock { $0 } }
     func load() async throws -> StoredModuleSettings? { stored.withLock { $0 } }
     func save(_ settings: StoredModuleSettings) async throws { stored.withLock { $0 = settings } }
     func save(_ settings: StoredModuleSettings, replacing expected: StoredModuleSettings) async throws -> Bool {
@@ -21,6 +23,82 @@ final class MemorySettingsStorage: ModuleSettingsStorage {
         }
     }
 }
+
+/// A settings row a test can hold mid-call or make fail: the next load or save waits inside until `release(_:)`, and
+/// `failNextSave()` makes the next save throw without changing the row.
+final class ControlledSettingsStorage: ModuleSettingsStorage {
+    enum Call: Hashable { case load, save }
+    struct SaveFailed: Error {}
+
+    private struct State {
+        var holds: [Call: @Sendable () -> Void] = [:]
+        var waiting: [Call: [CheckedContinuation<Void, Never>]] = [:]
+        var failNextSave = false
+    }
+
+    let base: MemorySettingsStorage
+    private let state = Mutex(State())
+
+    init(_ initial: StoredModuleSettings? = nil) { base = MemorySettingsStorage(initial) }
+
+    var current: StoredModuleSettings? { base.current }
+
+    /// The next call of this kind waits inside; `started` runs when it starts waiting.
+    func hold(_ call: Call, started: @escaping @Sendable () -> Void = {}) {
+        state.withLock { $0.holds[call] = started }
+    }
+
+    func release(_ call: Call) {
+        let continuations = state.withLock { state in
+            state.holds[call] = nil
+            defer { state.waiting[call] = nil }
+            return state.waiting[call] ?? []
+        }
+        for continuation in continuations { continuation.resume() }
+    }
+
+    func failNextSave() { state.withLock { $0.failNextSave = true } }
+
+    private func waitIfHeld(_ call: Call) async {
+        guard let started = state.withLock({ $0.holds.removeValue(forKey: call) }) else { return }
+        await withCheckedContinuation { continuation in
+            state.withLock { $0.waiting[call, default: []].append(continuation) }
+            started()
+        }
+    }
+
+    private func failIfAsked() throws {
+        let fail = state.withLock { state in
+            defer { state.failNextSave = false }
+            return state.failNextSave
+        }
+        if fail { throw SaveFailed() }
+    }
+
+    func load() async throws -> StoredModuleSettings? {
+        await waitIfHeld(.load)
+        return try await base.load()
+    }
+
+    func save(_ settings: StoredModuleSettings) async throws {
+        await waitIfHeld(.save)
+        try failIfAsked()
+        try await base.save(settings)
+    }
+
+    func save(_ settings: StoredModuleSettings, replacing expected: StoredModuleSettings) async throws -> Bool {
+        await waitIfHeld(.save)
+        try failIfAsked()
+        return try await base.save(settings, replacing: expected)
+    }
+}
+
+/// Notes' settings as a newer build saved them: a higher version and a field this build doesn't know. One copy for
+/// every test of the checklist's "settings from a newer build".
+let newerBuildNotesSettings = StoredModuleSettings(
+    schemaVersion: NotesSettings.schemaVersion + 1,
+    payload: Data(#"{"sortOrder":"title","showPreview":false,"pinnedFirst":true}"#.utf8)
+)
 
 final class NoCapabilities: CapabilityBus {
     func register<A: ModuleAction>(_ action: A.Type, handler: @escaping @Sendable (A.Input) async throws -> A.Output) async throws {}
@@ -64,9 +142,17 @@ final class TestServices {
     let folder: TemporaryFolder
     let notifications = RecordingNotifications()
     let permissions = RecordingPermissions()
+    /// The module's settings row. One `ModuleSettings` over it serves every context, as the shell's one per module does,
+    /// so a value saved through one context reaches the `changes` streams of another.
+    let settingsStorage: MemorySettingsStorage
+    let settings: ModuleSettings
     var root: URL { folder.url }
 
-    init() throws { folder = try TemporaryFolder() }
+    init(settings: MemorySettingsStorage = MemorySettingsStorage()) throws {
+        folder = try TemporaryFolder()
+        settingsStorage = settings
+        self.settings = ModuleSettings(storage: settings)
+    }
 
     func context(shell: ShellInteraction = ShellInteraction(setBadge: { _ in }, returnHome: {})) -> ModuleContext {
         let id = NotesModule.descriptor.id
@@ -75,7 +161,7 @@ final class TestServices {
             account: AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
             storage: ModuleStorage(rootURL: root),
             logger: ModuleLogger(subsystem: "tests", moduleID: id),
-            settings: ModuleSettings(storage: MemorySettingsStorage()),
+            settings: settings,
             capabilities: NoCapabilities(),
             shell: shell,
             notifications: notifications,
@@ -284,6 +370,14 @@ actor InMemoryNotesRepository: NotesRepository {
 extension ShellInteraction {
     /// For tests that don't look at the shell: every call goes nowhere. Passed explicitly, since the model requires one.
     static var ignored: ShellInteraction { ShellInteraction(setBadge: { _ in }, returnHome: {}) }
+}
+
+extension ModuleSettings {
+    /// A fresh, empty row in memory, so the model reads the defaults until something is saved.
+    static var inMemory: ModuleSettings { ModuleSettings(storage: MemorySettingsStorage()) }
+
+    /// Settings saved by a newer build, which this build refuses to read or replace.
+    static var fromANewerBuild: ModuleSettings { ModuleSettings(storage: MemorySettingsStorage(newerBuildNotesSettings)) }
 }
 
 /// A debounce that waits until the test lets it go, so a test decides when "the wait ended". A wait whose task is
