@@ -866,6 +866,48 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(app.buttons["shellExitFullScreen"].exists)
     }
 
+    /// ISA-69: a Notes draft survives a lock and is saved. Notes keeps the open note and its draft in the module instance,
+    /// so a lock (which builds the screen again) comes back to the editor with the text still there; a relaunch, which
+    /// makes a new instance, lists the note. This doesn't tell the background save from the debounced one (either may
+    /// write it here); the background save alone is proven by `goingToTheBackgroundSavesTheDraftAtOnce` in the package.
+    @MainActor
+    func testANotesDraftSurvivesALockAndIsSaved() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        openNotes(app)
+        let new = app.buttons["notesNew"]
+        XCTAssertTrue(new.waitForExistence(timeout: 10))
+        new.tap()
+        let editor = app.textViews["notesEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("Shopping list\nmilk")
+
+        lockAndReturn(app)
+        XCTAssertFalse(editor.exists, "The gate hides the note")
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForValue(editor, "Shopping list\nmilk", timeout: 10), "Draft after unlock: \(String(describing: editor.value))")
+
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline"]
+        app.launch()
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        openNotes(app)
+        let saved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Shopping list")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10), "The note was saved before the relaunch")
+        saved.tap()
+        XCTAssertTrue(waitForValue(app.textViews["notesEditor"], "Shopping list\nmilk", timeout: 10))
+    }
+
+    @MainActor
+    private func openNotes(_ app: XCUIApplication) {
+        let open = app.buttons["moduleOpen.core.notes"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {

@@ -1,11 +1,13 @@
 import Foundation
 import ModuleKit
 import ModuleHost
+import NotesModule
 #if FIXTURE_MODULE
 import FixtureModule
 #endif
 
-/// The modules compiled into this build. The fixture is present only when `FIXTURE_MODULE` is set (Debug), so a Release build ships none.
+/// The modules compiled into this build. Notes ships in every build. The fixture is present only when `FIXTURE_MODULE`
+/// is set (Debug), so a Release build ships Notes alone.
 enum AppModules {
     struct Options {
         #if FIXTURE_MODULE
@@ -16,8 +18,16 @@ enum AppModules {
         #endif
     }
 
+    /// The product modules every build ships, Release included. Keep this free of `#if`, so a test in any build proves
+    /// what Release gets.
+    nonisolated static func shippedEntries() -> [ModuleEntry] {
+        // Notes keeps everything under its storage root, so it has no external cleanup.
+        [ModuleEntry(descriptor: NotesModule.descriptor, storageMigration: NotesModule.storageMigration, cleanupExternalData: nil) { NotesModule(context: $0) }]
+    }
+
+    /// `shippedEntries()`, plus the fixture in Debug.
     nonisolated static func entries(_ options: Options = Options()) -> [ModuleEntry] {
-        var entries: [ModuleEntry] = []
+        var entries = shippedEntries()
         #if FIXTURE_MODULE
         let script = FixtureModule.StartScript(options.fixtureStart)
         entries.append(ModuleEntry(descriptor: FixtureModule.descriptor, storageMigration: FixtureModule.storageMigration, cleanupExternalData: options.fixtureCleanup) { FixtureModule(context: $0, script: script) })
