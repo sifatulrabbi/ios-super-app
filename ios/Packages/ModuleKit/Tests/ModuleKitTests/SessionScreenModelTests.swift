@@ -53,7 +53,7 @@ import ModuleKit
         #expect(screen.model(for: ModuleSession(id: "s1")) !== next)
     }
 
-    @Test func dropLetsTheModelGoAndTheNextScreenStartsOver() {
+    @Test(.timeLimit(.minutes(1))) func dropLetsTheModelGoAndTheNextScreenStartsOver() async {
         let screen = SessionScreenModel { Model(sessionID: $0) }
         weak var dropped: Model?
         do {
@@ -62,12 +62,40 @@ import ModuleKit
             dropped = first
         }
 
-        screen.drop()
-        screen.drop()
+        await screen.drop()
+        await screen.drop()
 
         #expect(screen.current == nil)
         #expect(dropped == nil)
         #expect(screen.model(for: ModuleSession(id: "s1")).draft == "")
+    }
+
+    /// ISA-69 review: a model let go on a session change gets `willDrop` too, so it can save what it holds (Notes' draft)
+    /// or release something heavy (the Browser's web view). `drop()` waits for it, and for any replaced model's.
+    @Test(.timeLimit(.minutes(1))) func willDropRunsForAReplacedModelAndOnDropAndDropWaitsForBoth() async {
+        var told: [String] = []
+        let screen = SessionScreenModel(make: { Model(sessionID: $0) }, willDrop: { model in
+            await Task.yield()
+            told.append("\(model.sessionID):\(model.draft)")
+        })
+        screen.model(for: ModuleSession(id: "s1")).draft = "first"
+        _ = screen.model(for: ModuleSession(id: "s1")) // same session: nothing let go
+        screen.model(for: ModuleSession(id: "s2")).draft = "second"
+
+        await screen.drop()
+
+        #expect(told.sorted() == ["s1:first", "s2:second"])
+        await screen.drop()
+        #expect(told.count == 2, "A repeated drop has nothing left to tell")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func willDropIsNotCalledForTheSessionStillOpen() async {
+        var told = 0
+        let screen = SessionScreenModel(make: { Model(sessionID: $0) }, willDrop: { _ in told += 1 })
+        _ = screen.model(for: ModuleSession(id: "s1"))
+        _ = screen.model(for: ModuleSession(id: "s1"))
+        await Task.yield()
+        #expect(told == 0)
     }
 
     /// A module makes its holder in its nonisolated `init` and drops it from its nonisolated `stop()`.
