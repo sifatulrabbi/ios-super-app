@@ -17,7 +17,7 @@ import ModuleHost
         #expect(registry.descriptors == [NotesModule.descriptor])
         #expect(id == ModuleID("core.notes") && id.isValid)
         #expect(NotesModule.descriptor.displayName == "Notes")
-        #expect(NotesModule.descriptor.storageSchemaVersion == 1)
+        #expect(NotesModule.descriptor.storageSchemaVersion == 2)
         #expect(NotesModule.descriptor.enabledByDefault)
     }
 
@@ -48,15 +48,15 @@ import ModuleHost
         let file = services.folder.notesFile
         let queue = try DatabaseQueue(path: file.path)
         try await queue.write { db in
-            try db.execute(sql: "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)")
-            try db.execute(sql: "INSERT INTO notes VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'from the future', 1, 1, 1)")
-            try db.execute(sql: "PRAGMA user_version = 2")
+            try db.execute(sql: "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, color TEXT)")
+            try db.execute(sql: "INSERT INTO notes VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'from the future', 1, 1, 1, 'red')")
+            try db.execute(sql: "PRAGMA user_version = 3")
         }
         try queue.close()
         let before = try Data(contentsOf: file)
         let module = NotesModule(context: services.context())
 
-        await #expect(throws: NotesRepositoryError.unsupportedSchema(found: 2)) { try await module.start() }
+        await #expect(throws: NotesRepositoryError.unsupportedSchema(found: 3)) { try await module.start() }
         await module.stop()
 
         #expect(try Data(contentsOf: file) == before)
