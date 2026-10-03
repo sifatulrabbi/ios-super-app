@@ -21,7 +21,7 @@ import Testing
             Self.note("01B", "apple list", updated: 3),
             Self.note("01C", "Mango\nzebra crossing", updated: 2),
         ])
-        let model = NotesScreenModel(repository: repository)
+        let model = NotesScreenModel(repository: repository, shell: .ignored)
 
         await model.refresh()
         #expect(model.notes.map(\.id) == ["01B", "01C", "01A"], "Last changed first by default")
@@ -44,7 +44,7 @@ import Testing
     /// Its result must not replace the newer query's.
     @Test(.timeLimit(.minutes(1))) func aResultForAnOlderQueryIsDropped() async throws {
         let repository = try await opened([Self.note("01A", "alpha", updated: 1), Self.note("01B", "beta", updated: 2)])
-        let model = NotesScreenModel(repository: repository)
+        let model = NotesScreenModel(repository: repository, shell: .ignored)
         let reading = Mutex(false)
         await repository.hold(.read) { reading.withLock { $0 = true } }
         model.query = "alpha"
@@ -63,7 +63,7 @@ import Testing
     /// The same for a read that fails after its query changed: the newer list shows, with no problem.
     @Test(.timeLimit(.minutes(1))) func aFailureForAnOlderQueryIsDropped() async throws {
         let repository = try await opened([Self.note("01B", "beta", updated: 2)])
-        let model = NotesScreenModel(repository: repository)
+        let model = NotesScreenModel(repository: repository, shell: .ignored)
         let reading = Mutex(false)
         await repository.hold(.read) { reading.withLock { $0 = true } }
         model.query = "alpha"
@@ -82,7 +82,7 @@ import Testing
     /// its draft is still unsaved; only the list's own problem is cleared by a good read.
     @Test(.timeLimit(.minutes(1))) func aListReadDoesNotHideAFailedSave() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
         await model.create()
         let id = try #require(model.editingID)
         model.edit("Unsaved")
@@ -98,7 +98,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func createOpensAnEmptyNoteThatListsAsNewNote() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository)
+        let model = NotesScreenModel(repository: repository, shell: .ignored)
 
         await model.create()
 
@@ -112,7 +112,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func editsAreSavedOnceAfterThePause() async throws {
         let repository = try await opened()
         let sleep = ManualSleep()
-        let model = NotesScreenModel(repository: repository, sleep: sleep.sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: sleep.sleep)
         await model.create()
 
         model.edit("H")
@@ -131,7 +131,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func flushWritesAtOnceAndIsSafeToRepeat() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Draft")
 
@@ -145,7 +145,7 @@ import Testing
     /// Two saves close together are written in order, so the older text never lands last.
     @Test(.timeLimit(.minutes(1))) func writesHappenInOrder() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
         await model.create()
         let started = Mutex(false)
         await repository.hold(.write) { started.withLock { $0 = true } }
@@ -165,7 +165,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func openingAnotherNoteSavesTheOpenOneFirst() async throws {
         let repository = try await opened([Self.note("01A", "Old", updated: 1)])
-        let model = NotesScreenModel(repository: repository, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
         await model.create()
         let created = try #require(model.editingID)
         model.edit("Unsaved words")
@@ -179,7 +179,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func closingTheEditorSavesAndReturnsToTheList() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Keep me")
 
@@ -192,7 +192,7 @@ import Testing
     /// A save that fails keeps the editor and the draft, so the words aren't lost, and says so without the text.
     @Test(.timeLimit(.minutes(1))) func aFailedSaveKeepsTheEditorOpenWithTheDraft() async throws {
         let repository = try await opened()
-        let model = NotesScreenModel(repository: repository, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
         await model.create()
         let id = try #require(model.editingID)
         model.edit("Precious words")
@@ -208,7 +208,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func deletingTheOpenNoteDropsItsDraftAndReturnsToTheList() async throws {
         let repository = try await opened([Self.note("01A", "Other", updated: 1)])
         let sleep = ManualSleep()
-        let model = NotesScreenModel(repository: repository, sleep: sleep.sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: sleep.sleep)
         await model.refresh()
         await model.create()
         let id = try #require(model.editingID)
@@ -235,7 +235,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func aFailedDeleteStillSavesTheDraft() async throws {
         let repository = try await opened()
         let sleep = ManualSleep()
-        let model = NotesScreenModel(repository: repository, sleep: sleep.sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: sleep.sleep)
         await model.create()
         let id = try #require(model.editingID)
         model.edit("keep these words")
@@ -253,7 +253,7 @@ import Testing
     /// `open` and `create` wait on the store; a draft typed meanwhile must not be replaced by the note they fetch.
     @Test(.timeLimit(.minutes(1))) func openingNeverReplacesADraftTypedWhileItWaited() async throws {
         let repository = try await opened([Self.note("01A", "Other", updated: 1)])
-        let model = NotesScreenModel(repository: repository, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: ManualSleep().sleep)
         await model.create()
         let id = try #require(model.editingID)
         let reading = Mutex(false)
@@ -270,7 +270,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func openingADeletedNoteSaysSoAndRefreshes() async throws {
         let repository = try await opened([Self.note("01A", "Gone soon", updated: 1)])
-        let model = NotesScreenModel(repository: repository)
+        let model = NotesScreenModel(repository: repository, shell: .ignored)
         await model.refresh()
         try await repository.delete(id: "01A")
 
@@ -285,7 +285,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func afterCloseNothingIsWritten() async throws {
         let repository = try await opened()
         let sleep = ManualSleep()
-        let model = NotesScreenModel(repository: repository, sleep: sleep.sleep)
+        let model = NotesScreenModel(repository: repository, shell: .ignored, sleep: sleep.sleep)
         await model.create()
         model.edit("queued")
 
@@ -303,7 +303,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func aListThatCantBeReadSaysSoWithoutDetails() async throws {
         let repository = InMemoryNotesRepository() // never opened
-        let model = NotesScreenModel(repository: repository)
+        let model = NotesScreenModel(repository: repository, shell: .ignored)
 
         await model.refresh()
 

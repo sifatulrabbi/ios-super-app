@@ -38,16 +38,17 @@ public final class NotesModule: ShellModule {
         self.init(context: context, repository: SQLiteNotesRepository(directory: context.storage.rootURL, logger: context.logger))
     }
 
-    /// `repository` and `makeModel` are for tests.
+    /// `repository` and `makeModel` are for tests. The model gets the shell to set the Recents title and full screen.
     init(
         context: ModuleContext,
         repository: any NotesRepository,
-        makeModel: (@MainActor @Sendable (any NotesRepository) -> NotesScreenModel)? = nil
+        makeModel: (@MainActor @Sendable (any NotesRepository, ShellInteraction) -> NotesScreenModel)? = nil
     ) {
         self.context = context
         self.repository = repository
-        let make = makeModel ?? { NotesScreenModel(repository: $0) }
-        screen = SessionScreenModel(make: { _ in make(repository) }, willDrop: { model in
+        let make = makeModel ?? { NotesScreenModel(repository: $0, shell: $1) }
+        let shell = context.shell
+        screen = SessionScreenModel(make: { _ in make(repository, shell) }, willDrop: { model in
             await model.flush()
             model.close()
         })

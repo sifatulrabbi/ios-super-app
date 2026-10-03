@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ModuleKit
 
 /// The Notes screen's state for one session: the list, the search and sort, which note is open, and its draft. The module
 /// holds it (see `NotesModule.screen`), so a PIN lock, which builds the screen again, finds the draft still there.
@@ -7,8 +8,13 @@ import Observation
 /// Saving: every edit restarts a short wait (`debounce`); when it ends, the draft is written. `flush()` writes at once; the
 /// module calls it when the app goes to the background and when it stops. Writes run one after another, oldest first, so
 /// an older draft never lands on top of a newer one. After `close()` nothing is written.
+///
+/// The shell: while a note is open, the session's Recents title is "Editing: <its first line>"; at the list it is cleared.
+/// Full screen is the shell's, read through `shell.isFullScreen`, never copied here; leaving the editor turns it off.
+/// After `close()` the model never calls the shell again, since its session may have been replaced.
 @MainActor @Observable final class NotesScreenModel {
     private let repository: any NotesRepository
+    private let shell: ShellInteraction
     private let debounce: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
 
@@ -18,9 +24,18 @@ import Observation
     var query = ""
     var sort = NoteSort.updated
     /// The note open in the editor, or nil for the list. Kept here, not in a pushed screen, so a lock comes back to it.
-    private(set) var editingID: String?
+    private(set) var editingID: String? {
+        didSet {
+            guard editingID != oldValue else { return }
+            // Another note, or none: the last save's failure belonged to the note that was open.
+            saveFailed = false
+            refreshShellPresence(leftEditor: editingID == nil)
+        }
+    }
     /// The open note's text as typed. Change it through `edit(_:)`, which schedules the save.
-    private(set) var draft = ""
+    private(set) var draft = "" {
+        didSet { if draft != oldValue { refreshShellPresence() } }
+    }
     /// Why the list couldn't be read; cleared by the next read that works.
     private(set) var listProblem: String?
     /// Why a save, create, open, or delete failed; cleared only by the next one that works, never by a list read, so a
@@ -31,17 +46,22 @@ import Observation
 
     /// The open note's body as last saved, to tell whether `draft` still needs writing.
     private var savedBody = ""
+    /// Whether the open note's last save attempt failed. Cleared by a save that works and by leaving or switching the note.
+    private var saveFailed = false
     private var pendingSave: Task<Void, Never>?
     private var lastWrite: Task<Void, Never>?
     private var closed = false
 
-    /// Touches no files. `sleep` is for tests, which hold the debounce open or skip it.
+    /// Touches no files and doesn't call the shell. `shell` is the module's (`context.shell`); there is no default, so a
+    /// model can't be built that silently tells the shell nothing. `sleep` is for tests, which hold the debounce open.
     init(
         repository: any NotesRepository,
+        shell: ShellInteraction,
         debounce: Duration = .milliseconds(800),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.repository = repository
+        self.shell = shell
         self.debounce = debounce
         self.sleep = sleep
     }
@@ -49,12 +69,89 @@ import Observation
     /// Whether the open note has edits not yet written.
     var hasUnsavedChanges: Bool { editingID != nil && draft != savedBody }
 
+    // MARK: Shell
+
+    /// The longest Recents title Notes sets, ellipsis included. The shell has no limit of its own and Recents shows the
+    /// title on one row, so a pasted paragraph as the first line is cut here.
+    static let maxActivityTitleLength = 60
+
+    /// "Editing: " and the note's title (its first line with text, trimmed), cut to `maxActivityTitleLength`.
+    static func activityTitle(editing body: String) -> String {
+        let full = "Editing: \(Note.title(of: body))"
+        guard full.count > maxActivityTitleLength else { return full }
+        let kept = full.prefix(maxActivityTitleLength - 1)
+        return String(kept.reversed().drop(while: \.isWhitespace).reversed()) + "…"
+    }
+
+    /// Whether the shell is in full screen for this screen now. Read from the shell every time: the shell leaves full
+    /// screen on its own (its handle, the screen closing), and this model outlives the screen.
+    var isFullScreen: Bool { shell.isFullScreen }
+
+    func toggleFullScreen() {
+        guard !closed else { return }
+        shell.requestFullScreen(!shell.isFullScreen)
+    }
+
+    /// The one place the model tells the shell about itself: the Recents title for the open note (nothing at the list),
+    /// and, on leaving the editor, the end of full screen. Runs whenever the open note or its text changes (their
+    /// `didSet`), and from `refresh()`. The shell ignores a title equal to the one it has, so it is cheap on every
+    /// keystroke. Never after `close()`: the session may belong to another model by then.
+    private func refreshShellPresence(leftEditor: Bool = false) {
+        guard !closed else { return }
+        if leftEditor { shell.requestFullScreen(false) }
+        shell.setActivityTitle(editingID == nil ? nil : Self.activityTitle(editing: draft))
+    }
+
+    // MARK: Discard
+
+    /// Whether "Discard changes" is offered: a save of the open note failed and its draft is still unsaved. Never before
+    /// a save has failed, so a draft is only dropped when the user can't keep it and chose to.
+    var canDiscardChanges: Bool { !closed && saveFailed && hasUnsavedChanges }
+
+    /// Whether discarding closes the editor rather than restoring text: the note has no saved text to go back to.
+    var discardClosesEditor: Bool { savedBody.isEmpty }
+
+    /// Drops the unsaved draft (the user has confirmed) and goes back to the last saved text. A note that never had text
+    /// saved has nothing to go back to: the editor closes and the empty note is deleted, so no "New note" row is left.
+    /// Waits for a write under way first: if that retry worked, nothing failed anymore, so nothing is discarded and text
+    /// typed since is kept and saved as usual. Does nothing unless `canDiscardChanges`.
+    func discardChanges() async {
+        guard canDiscardChanges, let id = editingID else { return }
+        pendingSave?.cancel()
+        pendingSave = nil
+        await lastWrite?.value
+        guard !closed, editingID == id else { return }
+        guard saveFailed else {
+            // The save cancelled above is still owed for anything typed after the retry's text.
+            if hasUnsavedChanges { scheduleSave() }
+            return
+        }
+        // Typing during the wait scheduled a save of the draft being dropped; call it off so it never wakes for it.
+        pendingSave?.cancel()
+        pendingSave = nil
+        saveFailed = false
+        actionProblem = nil
+        guard hasUnsavedChanges else { return }
+        if discardClosesEditor {
+            leaveEditor()
+            do {
+                try await repository.delete(id: id)
+                notes.removeAll { $0.id == id }
+            } catch {
+                actionProblem = "Could not delete that note."
+            }
+            await refresh()
+        } else {
+            draft = savedBody
+        }
+    }
+
     /// Whether the editor may switch to another note now: the model is open and no draft would be replaced unsaved.
     /// Checked before and after each wait, since the user can type while one runs.
     private var canReplaceEditor: Bool { !closed && !hasUnsavedChanges }
 
-    /// Back to the list, with nothing open.
-    private func resetEditor() {
+    /// Back to the list, with nothing open. `editingID`'s `didSet` ends full screen and clears the Recents title.
+    private func leaveEditor() {
         editingID = nil
         draft = ""
         savedBody = ""
@@ -65,6 +162,8 @@ import Observation
     /// changed again is dropped, so a slow search never replaces a newer one.
     func refresh() async {
         guard !closed else { return }
+        // A new model starts at the list while the shell may still show a title from the last run's open note.
+        refreshShellPresence()
         let query = query
         let sort = sort
         do {
@@ -117,7 +216,7 @@ import Observation
     func closeEditor() async {
         await flush()
         guard !hasUnsavedChanges else { return }
-        resetEditor()
+        leaveEditor()
         await refresh()
     }
 
@@ -138,7 +237,7 @@ import Observation
         guard !closed else { return }
         do {
             try await repository.delete(id: id)
-            if editingID == id { resetEditor() }
+            if editingID == id { leaveEditor() }
             notes.removeAll { $0.id == id }
             actionProblem = nil
         } catch {
@@ -169,10 +268,11 @@ import Observation
         pendingSave = nil
     }
 
+    /// The text first, then the ID, so the shell hears the new note's title once the ID's `didSet` runs.
     private func show(_ note: Note) {
-        editingID = note.id
         draft = note.body
         savedBody = note.body
+        editingID = note.id
         actionProblem = nil
     }
 
@@ -192,13 +292,17 @@ import Observation
         let text = draft
         do {
             let saved = try await repository.updateBody(id: id, to: text)
-            if editingID == id { savedBody = text }
+            if editingID == id {
+                savedBody = text
+                saveFailed = false
+            }
             if let index = notes.firstIndex(where: { $0.id == id }) {
                 notes[index] = saved
                 notes = sort.apply(notes)
             }
             actionProblem = nil
         } catch {
+            if editingID == id { saveFailed = true }
             actionProblem = "Could not save this note."
         }
     }

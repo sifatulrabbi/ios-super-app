@@ -13,11 +13,15 @@ struct Note: Identifiable, Hashable, Sendable {
 
     var title: String { Self.title(of: body) }
 
-    /// The first line with something other than whitespace, trimmed; `untitled` when there is none.
+    /// The first line with something other than whitespace, trimmed; `untitled` when there is none. Reads only as far as
+    /// that line, since the editor asks on every keystroke for the Recents title.
     static func title(of body: String) -> String {
-        for line in body.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+        var start = body.startIndex
+        while start < body.endIndex {
+            let end = body[start...].firstIndex(where: \.isNewline) ?? body.endIndex
+            let trimmed = body[start..<end].trimmingCharacters(in: .whitespaces)
             if !trimmed.isEmpty { return trimmed }
+            start = end < body.endIndex ? body.index(after: end) : end
         }
         return untitled
     }

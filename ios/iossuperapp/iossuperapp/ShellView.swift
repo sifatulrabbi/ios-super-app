@@ -18,6 +18,10 @@ struct ShellView: View {
     let routes: PendingNotificationRoute
     @Environment(\.scenePhase) private var scenePhase
     @Environment(RootCoordinator.self) private var coordinator
+    /// Where keyboard events come from; tests and previews may pass another source.
+    var keyboardEvents: any KeyboardEventSource = LiveKeyboardEvents()
+    /// Whether the bar shows. Transient: a lock dismisses the keyboard anyway.
+    @State private var bar = ShellBarState()
 
     private struct RouteTrigger: Equatable {
         var pending: PendingNotification?
@@ -25,20 +29,25 @@ struct ShellView: View {
     }
 
     var body: some View {
-        Group {
-            switch navigation.tab {
-            case .home: HomeView(host: host, destination: $navigation.destination) { id in Task { await route(id) } }
-            case .recents:
-                RecentsView(host: host) { id in
-                    Task {
-                        await host.open(id)
-                        if host.openModule == id { navigation.showOpenedModule(isHome: isHome) }
+        // The bar sits below the screen, not in a bottom safe-area inset over it: a text view (Notes' editor) laid out
+        // under the inset got no bottom inset for it, so a long note's last lines stayed hidden under the bar (ISA-70).
+        VStack(spacing: 0) {
+            Group {
+                switch navigation.tab {
+                case .home: HomeView(host: host, destination: $navigation.destination) { id in Task { await route(id) } }
+                case .recents:
+                    RecentsView(host: host) { id in
+                        Task {
+                            await host.open(id)
+                            if host.openModule == id { navigation.showOpenedModule(isHome: isHome) }
+                        }
                     }
                 }
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !host.isFullScreen {
+            .frame(maxHeight: .infinity)
+            // Hidden under a software keyboard, as a tab bar is: otherwise it would ride up on the keyboard and cover the
+            // line being typed (seen in Notes, ISA-70). Dismissing the keyboard brings it back.
+            if bar.barShows(fullScreen: host.isFullScreen) {
                 ShellBar(tab: navigation.tab) {
                     // Home leaves whatever is open, straight back to the grid.
                     host.closeScreen()
@@ -52,6 +61,7 @@ struct ShellView: View {
                 }
             }
         }
+        .task { await bar.follow(keyboardEvents) }
         .overlay(alignment: .topTrailing) {
             if host.isFullScreen {
                 // A module can hide the bar but never strand the user: this handle always brings it back.

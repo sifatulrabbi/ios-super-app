@@ -901,6 +901,89 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForValue(app.textViews["notesEditor"], "Shopping list\nmilk", timeout: 10))
     }
 
+    /// ISA-70: an open note names the session in Recents ("Editing: <first line>"), back at the list the title goes, and
+    /// the editor's full-screen button hides the shell bar and brings it back, its label following the shell.
+    @MainActor
+    func testANoteBeingEditedShowsInRecentsAndTheEditorTogglesFullScreen() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        openNotes(app)
+        let new = app.buttons["notesNew"]
+        XCTAssertTrue(new.waitForExistence(timeout: 10))
+        new.tap()
+        let editor = app.textViews["notesEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("  Trip plan\nday one")
+
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["recentTitle.core.notes"], "Editing: Trip plan"))
+        app.buttons["recentOpen.core.notes"].tap()
+        XCTAssertTrue(waitForValue(editor, "  Trip plan\nday one", timeout: 10), "Recents reopens the note")
+
+        let fullScreen = app.buttons["notesFullScreen"]
+        XCTAssertTrue(waitForLabel(fullScreen, "Full screen"))
+        fullScreen.tap()
+        XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["shellHome"].exists, "The bar is hidden")
+        XCTAssertTrue(waitForLabel(fullScreen, "Leave full screen"), "The editor's own way out, with the toolbar hidden")
+        fullScreen.tap()
+        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5), "The editor brings the bar back")
+        XCTAssertFalse(app.buttons["shellExitFullScreen"].exists)
+
+        // The shell's handle ends full screen too, and the editor's button follows it rather than a copy of its own.
+        fullScreen.tap()
+        XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
+        app.buttons["shellExitFullScreen"].tap()
+        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(fullScreen, "Full screen"))
+
+        app.buttons["notesDone"].tap()
+        XCTAssertTrue(app.buttons["notesNew"].waitForExistence(timeout: 10))
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(app.buttons["recentOpen.core.notes"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["recentTitle.core.notes"].exists, "Back at the list, the title is cleared")
+    }
+
+    /// ISA-70, seen on the simulator: the shell bar rode up on the keyboard and covered the line being typed, and with no
+    /// keyboard a long note's last lines stayed under the bar. Now the editor ends above the bar, the bar steps aside for
+    /// the keyboard, and a swipe down puts the keyboard away and the bar back.
+    @MainActor
+    func testTheShellBarNeverCoversTheNoteEditor() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        openNotes(app)
+        let new = app.buttons["notesNew"]
+        XCTAssertTrue(new.waitForExistence(timeout: 10))
+        new.tap()
+        let editor = app.textViews["notesEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let home = app.buttons["shellHome"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(editor.frame.maxY, home.frame.minY, "The editor ends above the bar, so nothing is under it")
+
+        editor.tap()
+        editor.typeText("Under the keyboard")
+        let keyboard = app.keyboards.firstMatch
+        // `xcodebuild test` runs on a cloned simulator with a hardware keyboard connected, which keeps the software
+        // keyboard below the screen (seen at y = 1000). Then the bar must stay: hiding it would take Home and Recents
+        // away for as long as the editor has focus. The hands-on check covered the on-screen keyboard.
+        guard keyboard.exists, keyboard.frame.minY < app.frame.maxY else {
+            XCTAssertTrue(home.exists, "A hardware keyboard keeps the bar")
+            XCTAssertLessThanOrEqual(editor.frame.maxY, home.frame.minY)
+            return
+        }
+        XCTAssertTrue(home.waitForNonExistence(timeout: 5), "The bar steps aside for the keyboard")
+        XCTAssertLessThanOrEqual(editor.frame.maxY, app.keyboards.firstMatch.frame.minY, "The editor ends above the keyboard")
+
+        // A drag from the text down into the keyboard, as a person would.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.3))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.8)))
+        XCTAssertTrue(home.waitForExistence(timeout: 5), "Putting the keyboard away brings the bar back")
+    }
+
     @MainActor
     private func openNotes(_ app: XCUIApplication) {
         let open = app.buttons["moduleOpen.core.notes"]
