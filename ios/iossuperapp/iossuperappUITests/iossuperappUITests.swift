@@ -933,6 +933,10 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertFalse(app.buttons["shellExitFullScreen"].exists)
 
         // The shell's handle ends full screen too, and the editor's button follows it rather than a copy of its own.
+        // The button moves from the editor back to the toolbar, which returns after the shell bar does: wait for the
+        // toolbar's own button before tapping it (ISA-83: tapping as soon as the bar showed sometimes found no button).
+        XCTAssertTrue(waitForLabel(fullScreen, "Full screen"))
+        XCTAssertTrue(waitForHittable(fullScreen), "The toolbar's full-screen button is back")
         fullScreen.tap()
         XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
         app.buttons["shellExitFullScreen"].tap()
@@ -1278,6 +1282,13 @@ final class IOSSuperAppUITests: XCTestCase {
         let open = app.buttons["moduleOpen.dev.fixture"]
         XCTAssertTrue(open.waitForExistence(timeout: 10))
         open.tap()
+    }
+
+    /// Waits until `element` is on screen and can take a tap, for a control that moves or comes back with an animation.
+    @MainActor
+    private func waitForHittable(_ element: XCUIElement, timeout: TimeInterval = 10) -> Bool {
+        let predicate = NSPredicate(format: "hittable == true")
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
     }
 
     @MainActor
