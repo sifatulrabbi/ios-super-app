@@ -75,23 +75,126 @@ import ModuleHost
         #expect(log.made("dev.off") == 0)
     }
 
-    @Test func theExternalCleanupHookGetsTheAccountAndItsFailureDoesNotUndoTheClear() async throws {
+    private func entry(_ id: String, cleanup: @escaping @Sendable (AccountContext) async throws -> Void) -> ModuleEntry {
+        let scripted = ModuleEntry.scripted(id: id, name: id, log: log)
+        return ModuleEntry(descriptor: scripted.descriptor, cleanupExternalData: cleanup, make: scripted.make)
+    }
+
+    /// What `onExternalCleanupProblem` heard, as "module:problem:workspace".
+    private final class Reports: Sendable {
+        private let heard = Mutex<[String]>([])
+        func withLock<T>(_ body: ([String]) -> T) -> T { heard.withLock { body($0) } }
+        func append(_ line: String) { heard.withLock { $0.append(line) } }
+    }
+
+    private func reports(of host: ModuleHost) -> Reports {
+        let reports = Reports()
+        host.onExternalCleanupProblem = { id, problem, account in reports.append("\(id.rawValue):\(problem):\(account.workspaceID)") }
+        return reports
+    }
+
+    /// ISA-68: the failure used to be swallowed with `try?`. Now the module's own data is still cleared and it restarts,
+    /// but the caller and the shell both hear that the external part wasn't removed, and clearing again retries it.
+    @Test(.timeLimit(.minutes(1))) func aCleanupThatThrowsOnceIsReportedAndClearingAgainRetriesItAndReportsNothing() async throws {
         let workspace = FakeWorkspace(enabled: ["dev.one"])
         let calls = Mutex<[AccountContext]>([])
         struct HookFailed: Error {}
-        let scripted = ModuleEntry.scripted(id: "dev.one", name: "One", log: log)
-        let entry = ModuleEntry(descriptor: scripted.descriptor, cleanupExternalData: { account in
-            calls.withLock { $0.append(account) }
-            throw HookFailed()
-        }, make: scripted.make)
-        let host = try host([entry])
+        let host = try host([entry("dev.one") { account in
+            if calls.withLock({ $0.append(account); return $0.count }) == 1 { throw HookFailed() }
+        }])
+        let heard = reports(of: host)
         await host.start(in: workspace)
         await eventually { host.health(ModuleID("dev.one")) == .ready }
 
+        await #expect(throws: ModuleHost.ClearDataError.externalCleanupIncomplete(.failed)) { try await host.clearData(for: ModuleID("dev.one")) }
+
+        #expect(calls.withLock { $0 } == [workspace.account], "The hook gets the cleared account")
+        #expect(workspace.clearedIDs == ["dev.one"], "The module's own data is cleared anyway")
+        #expect(heard.withLock { $0 } == ["dev.one:failed:\(workspace.account.workspaceID)"])
+        await eventually { log.made("dev.one") == 2 && host.health(ModuleID("dev.one")) == .ready }
+
         try await host.clearData(for: ModuleID("dev.one"))
 
-        #expect(calls.withLock { $0 } == [workspace.account])
-        #expect(workspace.clearedIDs == ["dev.one"])
+        #expect(calls.withLock { $0.count } == 2, "Clearing again runs the cleanup again")
+        #expect(workspace.clearedIDs == ["dev.one", "dev.one"])
+        #expect(heard.withLock { $0.count } == 1, "A cleanup that succeeds reports nothing")
+        await eventually { log.made("dev.one") == 3 && host.health(ModuleID("dev.one")) == .ready }
+        #expect(log.violations.isEmpty)
+    }
+
+    /// The same limit as the erase path. The cleanup is cancelled and reported at the limit, and the caller is told the
+    /// external data may remain (ISA-68 review: a second clock on the whole clear used to answer "still clearing" first,
+    /// so the user never heard data was left behind). The module restarts only once the cleanup has returned, so it
+    /// never runs beside a cleanup of its own external data.
+    @Test(.timeLimit(.minutes(1))) func aCleanupThatHangsIsCancelledAndReportedAtTheLimitAndTheModuleRestartsOnlyAfterItReturns() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.slow"])
+        let hang = Gate()
+        let cancelled = Mutex(false)
+        let host = try host([entry("dev.slow") { _ in
+            await withTaskCancellationHandler { await hang.waitIgnoringCancellation() } onCancel: { cancelled.withLock { $0 = true } }
+        }])
+        let heard = reports(of: host)
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.slow")) == .ready }
+        let requestsBefore = timer.limitRequests
+
+        let clearing = Task { try await host.clearData(for: ModuleID("dev.slow")) }
+        // One limit for the stop, one for the module's own data, and one for the cleanup.
+        await eventually { timer.limitRequests == requestsBefore + 3 }
+        timer.fire()
+
+        await #expect(throws: ModuleHost.ClearDataError.externalCleanupIncomplete(.timedOut)) { try await clearing.value }
+        await eventually { heard.withLock { $0 } == ["dev.slow:timedOut:\(workspace.account.workspaceID)"] }
+        #expect(cancelled.withLock { $0 }, "The cleanup was told to stop")
+        #expect(workspace.clearedIDs == ["dev.slow"])
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(log.made("dev.slow") == 1, "No restart while the cleanup is still running")
+
+        hang.open()
+        await eventually { log.made("dev.slow") == 2 && host.health(ModuleID("dev.slow")) == .ready }
+        #expect(heard.withLock { $0.count } == 1, "Reported once")
+        #expect(log.violations.isEmpty)
+    }
+
+    /// "Still clearing" means the module's own data isn't cleared yet; the cleanup's limit only starts after that.
+    @Test(.timeLimit(.minutes(1))) func aSlowClearOfTheModulesOwnDataIsStillClearingAndItsCleanupRunsAfterwards() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        let ran = Mutex(false)
+        let host = try host([entry("dev.one") { _ in ran.withLock { $0 = true } }])
+        let heard = reports(of: host)
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        let clearHeld = Gate()
+        let inClear = Mutex(false)
+        workspace.onClear { inClear.withLock { $0 = true } }
+        workspace.holdClears(until: clearHeld)
+        let requestsBefore = timer.limitRequests
+
+        let clearing = Task { try await host.clearData(for: ModuleID("dev.one")) }
+        await eventually { inClear.withLock { $0 } && timer.limitRequests == requestsBefore + 2 }
+        timer.fire()
+
+        await #expect(throws: ModuleHost.ClearDataError.stillClearing) { try await clearing.value }
+        #expect(!ran.withLock { $0 }, "The cleanup waits for the module's own data")
+        clearHeld.open()
+        await eventually { ran.withLock { $0 } && log.made("dev.one") == 2 && host.health(ModuleID("dev.one")) == .ready }
+        #expect(heard.withLock { $0 }.isEmpty)
+    }
+
+    /// A clear that fails before the cleanup leaves the external data alone too, and isn't reported as a cleanup problem.
+    @Test(.timeLimit(.minutes(1))) func aClearThatFailsNeverRunsTheCleanup() async throws {
+        let workspace = FakeWorkspace(enabled: ["dev.one"])
+        let ran = Mutex(false)
+        let host = try host([entry("dev.one") { _ in ran.withLock { $0 = true } }])
+        let heard = reports(of: host)
+        await host.start(in: workspace)
+        await eventually { host.health(ModuleID("dev.one")) == .ready }
+        workspace.setClearFails(true)
+
+        await #expect(throws: ScriptError.self) { try await host.clearData(for: ModuleID("dev.one")) }
+
+        #expect(!ran.withLock { $0 })
+        #expect(heard.withLock { $0 }.isEmpty)
     }
 
     /// Found by the Clear Data UI test: Settings read `health` straight from the lane, which isn't observable, so after a

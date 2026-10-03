@@ -128,6 +128,11 @@ public enum AppLifecycleEvent: Sendable, Hashable {
     /// log; its message may hold paths) and the account the start ran in, which may no longer be the open one. The app's
     /// diagnostic log listens here rather than diffing tiles, which can miss a quick repeat.
     public var onModuleFailure: (@MainActor (ModuleID, ModuleFailure, AccountContext) -> Void)?
+    /// Called once each time Clear Data's run of a module's `cleanupExternalData` throws or passes its limit, with the
+    /// account it ran for, so the app can log it like the account erase's problems (ISA-68). Called as soon as it is
+    /// known: a timed-out one is reported at the limit, even if the Clear Data caller has stopped waiting by then. The
+    /// account erase never calls it; it returns its problems from `cleanUpExternalData(for:)` instead.
+    public var onExternalCleanupProblem: (@MainActor (ModuleID, ExternalCleanupProblem, AccountContext) -> Void)?
     /// iOS notification permission and delivery, for the Permissions screen and the modules' services.
     public let systemNotifications: any SystemNotifications
 
@@ -440,14 +445,21 @@ public enum AppLifecycleEvent: Sendable, Hashable {
         case unknownModule
         /// The module didn't stop within the startup limit, so its data was left alone and it was restarted.
         case moduleWouldNotStop
-        /// The clear has begun but the wait for it ran out or was interrupted. It carries on, and the module restarts when done.
+        /// The clear has begun but the module's own data wasn't cleared within the startup limit, or the wait was
+        /// interrupted (a lock). It carries on, and the module restarts when done.
         case stillClearing
         /// Locking or switching accounts interrupted the request before anything was removed.
         case interrupted
+        /// The module's own data, settings, and sessions were cleared, but its `cleanupExternalData` threw or passed the
+        /// startup limit, so data it keeps outside its folder may remain. After a throw the module has restarted (if
+        /// enabled); after a timeout the cleanup was cancelled and the module restarts once it returns. Clearing again
+        /// runs both steps again, which is safe because both are idempotent. Also reported to `onExternalCleanupProblem`.
+        case externalCleanupIncomplete(ExternalCleanupProblem)
     }
 
     /// Stops the module, removes its private data, settings, and sessions for this account only, runs its external-cleanup
     /// hook, and restarts it if it is enabled. Its data is never touched while an instance could still have it open.
+    /// A failed external cleanup doesn't undo the rest: see `ClearDataError.externalCleanupIncomplete`.
     public func clearData(for id: ModuleID) async throws {
         guard let entry = registry.entries.first(where: { $0.descriptor.id == id }) else {
             guard workspace != nil else { throw ClearDataError.noWorkspace }
@@ -475,10 +487,12 @@ public enum AppLifecycleEvent: Sendable, Hashable {
         // module itself when it ends. `claim` settles a stop that ends just as the limit runs out: the clear runs, or never.
         let claim = Mutex(ClearClaim.waiting)
         let outcome = Mutex<Result<Void, any Error>?>(nil)
-        let clearing = lane.enqueue { [weak self] _ in
+        let progress = ClearProgress()
+        lane.enqueue { [weak self] _ in
+            defer { progress.finish() }
             guard claim.withLock({ if $0 == .waiting { $0 = .clearing; return true }; return false }), let self else { return }
             do {
-                try await self.clear(entry, in: workspace)
+                try await self.clear(entry, in: workspace, progress: progress)
                 outcome.withLock { $0 = .success(()) }
             } catch {
                 outcome.withLock { $0 = .failure(error) }
@@ -490,24 +504,78 @@ public enum AppLifecycleEvent: Sendable, Hashable {
             restartIfEnabled(id, lane: lane, in: workspace)
             throw Task.isCancelled ? ClearDataError.interrupted : ClearDataError.moduleWouldNotStop
         }
-        guard await waitAtMost(startupLimit, for: { await clearing.value }) else { throw ClearDataError.stillClearing }
-        try outcome.withLock { $0 }?.get()
+        // "Still clearing" is only for the module's own data not being done in time.
+        guard await waitAtMost(startupLimit, for: { for await _ in progress.ownDataCleared { break } }) else { throw ClearDataError.stillClearing }
+        // What's left is the external cleanup, which has its own limit, so this follows its verdict rather than a second
+        // clock: one that ran out told the user "still clearing" and never that data was left behind (ISA-68 review).
+        for await problem in progress.cleanupGaveUp { throw ClearDataError.externalCleanupIncomplete(problem) }
+        // No outcome yet means this wait was cancelled (a lock): the clear carries on in the lane.
+        guard let result = outcome.withLock({ $0 }) else { throw ClearDataError.stillClearing }
+        try result.get()
     }
 
     private enum ClearClaim { case waiting, clearing, abandoned }
 
+    /// What a clear running in the lane tells the caller waiting for it: that the module's own data is cleared, and that
+    /// its external cleanup ran out of time, which is known before the cleanup returns. Both end when the clear ends.
+    private final class ClearProgress: Sendable {
+        let ownDataCleared: AsyncStream<Void>
+        let cleanupGaveUp: AsyncStream<ExternalCleanupProblem>
+        private let ownData: AsyncStream<Void>.Continuation
+        private let gaveUp: AsyncStream<ExternalCleanupProblem>.Continuation
+
+        init() {
+            (ownDataCleared, ownData) = AsyncStream.makeStream(of: Void.self)
+            (cleanupGaveUp, gaveUp) = AsyncStream.makeStream(of: ExternalCleanupProblem.self)
+        }
+
+        func dataCleared() { ownData.finish() }
+        func cleanupTimedOut() { gaveUp.yield(.timedOut) }
+        func finish() {
+            ownData.finish()
+            gaveUp.finish()
+        }
+    }
+
     /// Runs inside the module's lane, with no instance running, and has no time limit: giving up early would let the
     /// restarted module write data that the late clear then deletes.
-    private func clear(_ entry: ModuleEntry, in workspace: any ModuleWorkspace) async throws {
+    private func clear(_ entry: ModuleEntry, in workspace: any ModuleWorkspace, progress: ClearProgress) async throws {
         if self.workspace?.account == workspace.account {
             sessionsByModule[entry.descriptor.id] = nil
             publishRecents()
         }
         try await workspace.clearData(for: entry.descriptor)
-        if let cleanup = entry.cleanupExternalData {
-            // Best effort: the module's own data is already gone; a leftover external item doesn't bring it back.
-            try? await cleanup(workspace.account)
+        progress.dataCleared()
+        guard let cleanup = entry.cleanupExternalData else { return }
+        // The module's own data is already gone and stays gone whatever happens here; a problem is reported, not undone.
+        if let problem = await runExternalCleanup(cleanup, for: workspace.account, of: entry.descriptor.id, progress: progress) {
+            throw ClearDataError.externalCleanupIncomplete(problem)
         }
+    }
+
+    /// Clear Data's run of a cleanup, with the erase path's limit: past `startupLimit` it is cancelled and reported as
+    /// timed out at once, to the app and to the waiting caller. It still returns before this does, so the lane (and the
+    /// module's restart) waits for it, as it does for a timed-out erase cleanup: a module never runs beside a cleanup of
+    /// its own external data.
+    private func runExternalCleanup(_ cleanup: @escaping @Sendable (AccountContext) async throws -> Void, for account: AccountContext, of id: ModuleID, progress: ClearProgress) async -> ExternalCleanupProblem? {
+        let run = Task { try await cleanup(account) }
+        let problem: ExternalCleanupProblem?
+        if await waitAtMost(startupLimit, for: { _ = await run.result }) {
+            problem = (try? await run.value) == nil ? .failed : nil
+        } else if Task.isCancelled {
+            // `waitAtMost` also returns early when this task is cancelled; that isn't the limit running out, so the cleanup
+            // is judged by how it ends. Nothing cancels a lane operation today; this keeps a future one from being
+            // logged as a timeout.
+            run.cancel()
+            problem = (try? await run.value) == nil ? .failed : nil
+        } else {
+            run.cancel()
+            problem = .timedOut
+        }
+        if let problem { onExternalCleanupProblem?(id, problem, account) }
+        if problem == .timedOut { progress.cleanupTimedOut() }
+        _ = await run.result
+        return problem
     }
 
     /// Settings may have turned the module on or off while it was being cleared, so this reads the current choice.

@@ -41,6 +41,19 @@ import ModuleHost
         #expect(log.made("dev.a") == 0, "No module instance is built to clean up")
     }
 
+    /// ISA-68: the erase reports through its result only. The app logs that result itself, without the erased account's
+    /// workspace ID; the Clear Data callback would log it a second time, tied to the account being purged.
+    @Test(.timeLimit(.minutes(1))) func theEraseNeverCallsTheClearDataReport() async throws {
+        let host = try host([entry("dev.b") { _ in throw CleanupFailed() }])
+        let heard = Mutex(0)
+        host.onExternalCleanupProblem = { _, _, _ in heard.withLock { $0 += 1 } }
+
+        let problems = await host.cleanUpExternalData(for: erased)
+
+        #expect(problems == [ModuleID("dev.b"): .failed])
+        #expect(heard.withLock { $0 } == 0)
+    }
+
     /// The erased account is never open, and a module it had turned off may still have left data outside its folder.
     @Test func runsWithNoWorkspaceOpenAndForModulesAnotherAccountHasDisabled() async throws {
         let ran = Mutex<[String]>([])
