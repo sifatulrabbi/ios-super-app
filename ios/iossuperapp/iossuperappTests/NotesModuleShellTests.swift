@@ -1,6 +1,8 @@
 import Foundation
 import GRDB
+import SwiftUI
 import Testing
+import UIKit
 import ModuleKit
 import ModuleHost
 import NotesModule
@@ -32,12 +34,18 @@ import NotesModule
         modules(root, workspaceID).appendingPathComponent("core.notes/data-v1/notes.sqlite")
     }
 
-    private func insertNote(_ file: URL, body: String) async throws {
+    private func insertNote(_ file: URL, id: String? = nil, body: String) async throws {
+        let noteID = try id ?? ULID.new()
         let queue = try DatabaseQueue(path: file.path)
         try await queue.write { db in
-            try db.execute(sql: "INSERT INTO notes (id, body, created_at_ms, updated_at_ms) VALUES (?, ?, 1, 1)", arguments: [try ULID.new(), body])
+            try db.execute(sql: "INSERT INTO notes (id, body, created_at_ms, updated_at_ms) VALUES (?, ?, 1, 1)", arguments: [noteID, body])
         }
         try queue.close()
+    }
+
+    /// Every `UITextView` under `view`: SwiftUI's `TextEditor` is one, so this reads what the Notes editor shows.
+    private func textViews(in view: UIView) -> [UITextView] {
+        ((view as? UITextView).map { [$0] } ?? []) + view.subviews.flatMap { textViews(in: $0) }
     }
 
     private func bodies(_ file: URL) async throws -> [String] {
@@ -94,6 +102,44 @@ import NotesModule
         #expect(try await bodies(file).isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: modules(root, Self.workspaceA).path) == ["core.notes"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path) == ["notes.sqlite"])
+        await host.stopAll()
+    }
+
+    /// ISA-72: a `note:<ulid>` destination goes the whole way from the shell to the screen. A Notification Center entry in
+    /// the real workspace inbox, `ModuleHost.openNotification` (which asks Notes' `accepts`), the session it opens,
+    /// `makeRootView`, and the view's task keyed on the destination, end at the editor showing that note. The ID is
+    /// lowercase, as an outside link might carry it. The app has no UI-test hook for an arbitrary destination, so this
+    /// hosts the real Notes view in a window instead.
+    @Test(.timeLimit(.minutes(1))) func aNotificationsNoteDestinationOpensThatNoteOnTheScreenBuiltFromItsSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa72-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = try await workspace(root, accountID: "user_a", workspaceID: Self.workspaceA)
+        let host = try host()
+        await host.start(in: account)
+        #expect(await waitForReady(host))
+        let noteID = try ULID.new()
+        try await insertNote(notesFile(root, Self.workspaceA), body: "Another note")
+        try await insertNote(notesFile(root, Self.workspaceA), id: noteID, body: "Routed note")
+        let inbox = try #require(account.notificationInbox)
+        let destination = "note:\(noteID.lowercased())"
+        let entry = try await inbox.add(ModuleNotification(title: "A note", body: "", destination: destination), from: id)
+
+        #expect(await host.openNotification(entry.id) == .opened(id, destination: destination))
+        let session = try #require(host.session(for: id))
+        #expect(session.destination == destination)
+        let module = try #require(host.module(id))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: module.makeRootView(session: session))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        var shown = false
+        for _ in 0..<3_000 where !shown {
+            shown = textViews(in: window).contains { $0.text == "Routed note" }
+            if !shown { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(shown, "The editor shows the routed note")
         await host.stopAll()
     }
 }

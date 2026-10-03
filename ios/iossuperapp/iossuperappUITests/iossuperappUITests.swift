@@ -1032,6 +1032,40 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForValue(preview, "0"), "and keeps the preview off")
     }
 
+    /// ISA-72: the Fixture's "Save to Notes" calls Notes' CreateNote capability through the shell (the Fixture is the
+    /// caller, as the Browser's "save page to note" will be; Notes provides it), and the note is in Notes' list with the
+    /// source line after the text. The app has no hook to open a module at an arbitrary destination, so `note:<ulid>`
+    /// routing is proven in unit tests and in NotesModuleShellTests, which hosts the real Notes view.
+    @MainActor
+    func testTheFixturesSaveToNotesMakesANoteThatNotesShows() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        let field = app.textFields["fixtureNote"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        // Return ends editing, so a software keyboard goes away and the shell bar is back for Home.
+        field.typeText("Saved from Fixture\n")
+        app.buttons["fixtureSaveToNotes"].tap()
+
+        let saved = app.staticTexts["fixtureSavedNote"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10), "Problem: \(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Notes'")).allElementsBoundByIndex.map(\.label))")
+        let prefix = "Saved to Notes: "
+        XCTAssertTrue(saved.label.hasPrefix(prefix), saved.label)
+        let noteID = String(saved.label.dropFirst(prefix.count))
+        XCTAssertEqual(noteID.count, 26, "A ULID: \(noteID)")
+
+        app.buttons["shellHome"].tap()
+        openNotes(app)
+        let row = app.buttons["notesRow.\(noteID)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "The new note is in the list")
+        XCTAssertTrue(row.label.contains("Saved from Fixture"), row.label)
+        row.tap()
+        XCTAssertTrue(waitForValue(app.textViews["notesEditor"], "Saved from Fixture\n\nhttps://example.com/fixture", timeout: 10))
+    }
+
     /// Opens Settings from Home, then Settings > Notes, scrolling to it if the module rows are below the fold.
     @MainActor
     private func openNotesSettings(_ app: XCUIApplication) {
