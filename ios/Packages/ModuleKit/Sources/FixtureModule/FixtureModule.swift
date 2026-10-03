@@ -3,6 +3,7 @@ import Observation
 import Synchronization
 import SwiftUI
 import ModuleKit
+import NotesContracts
 
 /// Development-only module that proves the hosting contract. It is not a product module and is left out of Release builds.
 public final class FixtureModule: ShellModule {
@@ -154,7 +155,8 @@ public enum FixtureSettings: ModuleSettingsDefinition {
     public static let schemaVersion = 1
 }
 
-/// The fixture's capability contract. A real module would publish its contracts in a separate `<Name>Contracts` target.
+/// The fixture's capability contract, kept here because only the fixture calls it. A contract other modules call goes in a
+/// separate `<Name>Contracts` target, as Notes' CreateNote does (NotesContracts).
 public enum FixtureEcho: ModuleAction {
     public typealias Input = String
     public typealias Output = String
@@ -294,6 +296,38 @@ actor FixtureCounter {
         }
     }
 
+    /// The source every "Save to Notes" sends, standing in for the page the Browser will send.
+    static let saveToNotesSource = URL(string: "https://example.com/fixture")!
+
+    /// The ID of the note the last "Save to Notes" made; nil before one, and after one that failed.
+    private(set) var savedNoteID: String?
+
+    /// Whether a "Save to Notes" is under way. The button is disabled meanwhile, and a call that comes anyway returns at
+    /// once, so a double tap can't make two notes.
+    private(set) var isSavingToNotes = false
+
+    /// "Save to Notes": calls Notes' CreateNote through the shell with the typed note, the caller-side proof of the
+    /// contract (Notes is the provider). The screen shows the new note's ID, or a short problem: Notes not running
+    /// (`unavailable`), Notes refusing the input, or anything else, a storage failure in Notes included.
+    func saveToNotes() async {
+        guard !isSavingToNotes else { return }
+        isSavingToNotes = true
+        defer { isSavingToNotes = false }
+        do {
+            let output = try await context.capabilities.perform(CreateNote.self, input: CreateNote.Input(body: note, sourceURL: Self.saveToNotesSource))
+            savedNoteID = output.noteID
+            problem = nil
+        } catch {
+            savedNoteID = nil
+            problem = switch error {
+            case CapabilityError.unavailable: "Notes isn't running."
+            case CreateNote.Failure.storageFailed: "Could not save to Notes."
+            case is CreateNote.Failure: "Notes refused the note."
+            default: "Could not save to Notes."
+            }
+        }
+    }
+
     func showBadge() { context.shell.setBadge(shownCount) }
     func returnHome() { context.shell.returnHome() }
 
@@ -338,9 +372,18 @@ struct FixtureView: View {
             Text(model.count.map { "Count: \($0)" } ?? "Count: …")
                 .font(.title2.monospacedDigit())
                 .accessibilityIdentifier("fixtureCount")
-            TextField("Note", text: $model.note)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("fixtureNote")
+            // Beside the field, not on a row of its own: the screen doesn't scroll and is nearly full.
+            HStack {
+                TextField("Note", text: $model.note)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("fixtureNote")
+                Button("Save to Notes") { Task { await model.saveToNotes() } }
+                    .disabled(model.isSavingToNotes)
+                    .accessibilityIdentifier("fixtureSaveToNotes")
+            }
+            if let saved = model.savedNoteID {
+                Text("Saved to Notes: \(saved)").font(.footnote.monospaced()).accessibilityIdentifier("fixtureSavedNote")
+            }
             Button("Add \(model.step)") { Task { await model.increment() } }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("fixtureIncrement")
