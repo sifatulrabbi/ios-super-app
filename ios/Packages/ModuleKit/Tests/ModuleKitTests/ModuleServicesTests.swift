@@ -56,6 +56,33 @@ final class AlwaysLosingSettingsStorage: ModuleSettingsStorage {
     }
 }
 
+/// Gives up the thread inside every call, so two read-change-save sequences, or two saves and their notifications,
+/// would interleave if nothing put them in order.
+final class YieldingSettingsStorage: ModuleSettingsStorage {
+    let base = MemorySettingsStorage()
+    private func pause() async { for _ in 0..<3 { await Task.yield() } }
+    func load() async throws -> StoredModuleSettings? {
+        await pause()
+        return try await base.load()
+    }
+    func save(_ settings: StoredModuleSettings) async throws {
+        await pause()
+        try await base.save(settings)
+        await pause()
+    }
+    func save(_ settings: StoredModuleSettings, replacing expected: StoredModuleSettings) async throws -> Bool {
+        await pause()
+        return try await base.save(settings, replacing: expected)
+    }
+}
+
+/// Many independent fields in one value, so each concurrent update changes a different one.
+enum FlagsSettings: ModuleSettingsDefinition {
+    struct Value: Codable, Sendable, Equatable { var flags: [String: Int] }
+    static let defaultValue = Value(flags: [:])
+    static let schemaVersion = 1
+}
+
 enum StepSettings: ModuleSettingsDefinition {
     struct Value: Codable, Sendable, Equatable { var step: Int }
     static let defaultValue = Value(step: 1)
@@ -133,6 +160,70 @@ struct ModuleSettingsTests {
 
         #expect(await changes.next() == .init(step: 10))
         #expect(await changes.next() == .init(step: 5))
+    }
+
+    /// ISA-71 review: two screens each ran read-change-save on their own, so a quick second change could read before the
+    /// first saved and drop it. `update` runs them one at a time per `ModuleSettings`, and tells subscribers in save order.
+    @Test(.timeLimit(.minutes(1))) func concurrentUpdatesToDifferentFieldsAreAllKeptAndNotifiedInSaveOrder() async throws {
+        let storage = YieldingSettingsStorage()
+        let settings = ModuleSettings(storage: storage)
+        var changes = settings.changes(FlagsSettings.self).makeAsyncIterator()
+        let count = 40
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<count {
+                group.addTask { _ = try await settings.update(FlagsSettings.self) { $0.flags["f\(index)"] = index } }
+            }
+            try await group.waitForAll()
+        }
+
+        let saved = try await settings.value(FlagsSettings.self)
+        #expect(saved.flags == Dictionary(uniqueKeysWithValues: (0..<count).map { ("f\($0)", $0) }), "No update was lost")
+        var seen: [FlagsSettings.Value] = []
+        for _ in 0..<count { if let value = await changes.next() { seen.append(value) } }
+        #expect(seen.map(\.flags.count) == Array(1...count), "Each save is heard once, in the order it was saved")
+        #expect(seen.last == saved, "Subscribers end on the saved value")
+    }
+
+    /// Plain `set`s go through the same line, so the last value heard is the one saved.
+    @Test(.timeLimit(.minutes(1))) func concurrentSetsAreHeardInSaveOrder() async throws {
+        let storage = YieldingSettingsStorage()
+        let settings = ModuleSettings(storage: storage)
+        var changes = settings.changes(StepSettings.self).makeAsyncIterator()
+        let count = 40
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for step in 0..<count { group.addTask { try await settings.set(.init(step: step), for: StepSettings.self) } }
+            try await group.waitForAll()
+        }
+
+        var last: StepSettings.Value?
+        for _ in 0..<count { last = await changes.next() }
+        #expect(last == (try await settings.value(StepSettings.self)))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func updateReturnsWhatItSavedAndStartsFromTheDefault() async throws {
+        let storage = MemorySettingsStorage()
+        let settings = ModuleSettings(storage: storage)
+
+        let saved = try await settings.update(StepSettings.self) { $0.step += 4 }
+
+        #expect(saved == .init(step: 5))
+        #expect(storage.current == StoredModuleSettings(schemaVersion: 1, payload: Data(#"{"step":5}"#.utf8)))
+    }
+
+    /// Like `set`, `update` never replaces settings it can't read, and its change never runs on them.
+    @Test(.timeLimit(.minutes(1))) func updateRefusesSettingsItCannotRead() async throws {
+        let newer = StoredModuleSettings(schemaVersion: 2, payload: Data(#"{"stride":3}"#.utf8))
+        let storage = MemorySettingsStorage(newer)
+        let ran = Mutex(false)
+
+        await #expect(throws: ModuleSettingsError.schemaMismatch(stored: 2, expected: 1)) {
+            try await ModuleSettings(storage: storage).update(StepSettings.self) { _ in ran.withLock { $0 = true } }
+        }
+
+        #expect(storage.current == newer)
+        #expect(!ran.withLock { $0 })
     }
 
     @Test func settingsSavedInAnotherFormatAreNeitherReadNorOverwritten() async throws {

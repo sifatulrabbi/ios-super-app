@@ -83,9 +83,53 @@ public final class ModuleSettings: Sendable {
         self.storage = storage
     }
 
+    /// The last call `serially` started; the next one waits for it. Every read, `set`, and `update` goes through it, so
+    /// they run one at a time per `ModuleSettings` object and each save's `changes` notice goes out before the next save.
+    private let line = Mutex<Task<Void, Never>?>(nil)
+
     /// The saved value, or the default when nothing was saved yet. Older saved settings are migrated and saved in the
     /// current version first (see `ModuleSettingsDefinition`), and `changes` subscribers see the migrated value.
     public func value<D: ModuleSettingsDefinition>(_ definition: D.Type) async throws -> D.Value {
+        try await serially { try await self.read(definition) }
+    }
+
+    /// Saves a new value and tells every `changes` subscriber. Refuses to replace saved settings it cannot read or migrate,
+    /// whether they come from a newer build, fail to decode, or fail to migrate, so nothing a later fix could recover is lost.
+    /// Older settings are migrated in memory only to prove they could be; the new value then replaces them.
+    public func set<D: ModuleSettingsDefinition>(_ value: D.Value, for definition: D.Type) async throws {
+        try await serially { try await self.write(value, for: definition) }
+    }
+
+    /// Reads the saved value (or the default), applies `change`, saves the result, and returns it, as one step: no other
+    /// read, `set`, or `update` on this object runs in between, so two screens each changing one field never lose the
+    /// other's change. Use it whenever a save starts from what is saved. Like `set`, it refuses settings it can't read or
+    /// migrate, and then `change` never runs.
+    @discardableResult
+    public func update<D: ModuleSettingsDefinition>(_ definition: D.Type, _ change: @escaping @Sendable (inout D.Value) -> Void) async throws -> D.Value {
+        try await serially {
+            var value = try await self.read(definition)
+            change(&value)
+            try await self.write(value, for: definition)
+            return value
+        }
+    }
+
+    /// Runs `work` after every call started before it, then lets the next one go. A caller cancelled while it waits still
+    /// has its call run to the end, so a save is never left half done.
+    private func serially<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let task = line.withLock { last -> Task<T, any Error> in
+            let previous = last
+            let task = Task<T, any Error> {
+                await previous?.value
+                return try await work()
+            }
+            last = Task { _ = try? await task.value }
+            return task
+        }
+        return try await task.value
+    }
+
+    private func read<D: ModuleSettingsDefinition>(_ definition: D.Type) async throws -> D.Value {
         try Self.checkDefinition(definition)
         for _ in 0..<Self.migrationAttempts {
             guard let stored = try await storage.load() else { return D.defaultValue }
@@ -105,10 +149,7 @@ public final class ModuleSettings: Sendable {
         return resolved.value
     }
 
-    /// Saves a new value and tells every `changes` subscriber. Refuses to replace saved settings it cannot read or migrate,
-    /// whether they come from a newer build, fail to decode, or fail to migrate, so nothing a later fix could recover is lost.
-    /// Older settings are migrated in memory only to prove they could be; the new value then replaces them.
-    public func set<D: ModuleSettingsDefinition>(_ value: D.Value, for definition: D.Type) async throws {
+    private func write<D: ModuleSettingsDefinition>(_ value: D.Value, for definition: D.Type) async throws {
         try Self.checkDefinition(definition)
         if let existing = try await storage.load() {
             _ = try Self.resolve(definition, from: existing)
