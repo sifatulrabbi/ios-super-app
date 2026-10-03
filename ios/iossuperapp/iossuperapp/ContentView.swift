@@ -26,7 +26,7 @@ struct ContentView: View {
             _coordinator = State(initialValue: composition.coordinator)
             _host = State(initialValue: composition.host)
             _lifecycle = State(initialValue: AppLifecycle(coordinator: composition.coordinator, modules: composition.host, backgroundTasks: UIKitBackgroundTasks()))
-            Self.logFailures(of: composition.host, to: composition.diagnostics.log)
+            ModuleHostDiagnostics.connect(composition.host, to: composition.diagnostics.log)
             _diagnostics = State(initialValue: composition.diagnostics)
             _announcements = State(initialValue: composition.announcements)
             return
@@ -36,7 +36,7 @@ struct ContentView: View {
         let host = ModuleHost(registry: AppModules.registry(), loggerSubsystem: Bundle.main.bundleIdentifier ?? "iossuperapp", systemNotifications: UserNotificationsAdapter())
         _host = State(initialValue: host)
         let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
-        Self.logFailures(of: host, to: diagnostics.log)
+        ModuleHostDiagnostics.connect(host, to: diagnostics.log)
         _diagnostics = State(initialValue: diagnostics)
         let installations = KeychainInstallationStore()
         let authSession = AuthSession(
@@ -110,13 +110,6 @@ struct ContentView: View {
     private var showsHome: Bool {
         if case .home = coordinator.state { return true }
         return false
-    }
-
-    /// What Diagnostics shows as recent errors: the host reports each failed start once, and it is logged as a code.
-    private static func logFailures(of host: ModuleHost, to log: DiagnosticLog) {
-        host.onModuleFailure = { id, failure, account in
-            Task { await log.record(.error, .module, DiagnosticLog.Code(failure.code), moduleID: id, workspaceID: account.workspaceID) }
-        }
     }
 
     /// Everything before Home: sign-in, PIN creation, the PIN gate, and setup errors.

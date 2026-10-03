@@ -6,12 +6,15 @@ public struct ModuleEntry: Sendable {
     public let descriptor: ModuleDescriptor
     /// How to bring older private data up to `descriptor.storageSchemaVersion`. Without it, older data is reported, not migrated.
     public let storageMigration: ModuleStorageMigration?
-    /// Removes anything the module keeps outside its storage root for this account (for example Keychain items).
-    /// Called by Clear Data, best effort, after the module's own folder and settings are gone. Also called when the account
-    /// is erased (`ModuleHost.cleanUpExternalData(for:)`), for every module whether enabled or not, before the account's
-    /// folder goes: if the app dies partway, the account is still there and erasing it again runs every cleanup again.
-    /// So it must be idempotent, and must succeed when there is nothing left to remove. It gets only the account, so it
-    /// must find its items from the account's IDs, not from the module's storage.
+    /// Removes anything the module keeps outside its storage root for this account (for example Keychain items or a
+    /// per-account web data store). Called by Clear Data after the module's own folder and settings are gone; if it throws
+    /// or passes the startup limit (where it is cancelled), the rest of the clear stands, and the shell logs it and tells
+    /// the user that data stored elsewhere may remain and to clear again. Also called when the account is erased (`ModuleHost.cleanUpExternalData(for:)`), for every module whether
+    /// enabled or not, before the account's folder goes: if the app dies partway, the account is still there and erasing
+    /// it again runs every cleanup again. So it may run any number of times for the same account, after a failure or a
+    /// cancellation of its own included: it must be idempotent, and must treat "already gone" as success. It gets only
+    /// the account, so it must find its items from the account's IDs, not from the module's storage. It never runs while
+    /// an instance of the module is running.
     public let cleanupExternalData: (@Sendable (AccountContext) async throws -> Void)?
     public let make: @Sendable (ModuleContext) -> any ShellModule
 

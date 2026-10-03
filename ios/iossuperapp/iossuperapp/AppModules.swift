@@ -10,6 +10,9 @@ enum AppModules {
     struct Options {
         #if FIXTURE_MODULE
         var fixtureStart: FixtureModule.StartScript.Behavior = .succeed
+        /// The fixture keeps nothing outside its folder, so it has no cleanup; UI tests can give it one to drive the
+        /// shell's handling of a failing cleanup (`-ui-test-fixture-cleanup`).
+        var fixtureCleanup: (@Sendable (AccountContext) async throws -> Void)?
         #endif
     }
 
@@ -17,7 +20,7 @@ enum AppModules {
         var entries: [ModuleEntry] = []
         #if FIXTURE_MODULE
         let script = FixtureModule.StartScript(options.fixtureStart)
-        entries.append(ModuleEntry(descriptor: FixtureModule.descriptor, storageMigration: FixtureModule.storageMigration) { FixtureModule(context: $0, script: script) })
+        entries.append(ModuleEntry(descriptor: FixtureModule.descriptor, storageMigration: FixtureModule.storageMigration, cleanupExternalData: options.fixtureCleanup) { FixtureModule(context: $0, script: script) })
         #endif
         return entries
     }
@@ -59,7 +62,24 @@ enum AppModules {
     func cleanUpExternalData(accountID: String, workspaceID: String) async {
         let problems = await host.cleanUpExternalData(for: AccountContext(workosUserID: accountID, workspaceID: workspaceID))
         for (moduleID, problem) in problems.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            await log.record(.warning, .module, DiagnosticLog.Code(problem), moduleID: moduleID)
+            await log.recordExternalCleanupProblem(problem, moduleID: moduleID, workspaceID: nil)
+        }
+    }
+}
+
+/// What the host reports as it happens, written to the app's diagnostic log as codes, so Diagnostics lists it under
+/// Recent errors.
+@MainActor enum ModuleHostDiagnostics {
+    static func connect(_ host: ModuleHost, to log: DiagnosticLog) {
+        // A failed start: its code only; its message may hold paths.
+        // Posted, not written from a loose task, so an account erase's purge right after can't miss it.
+        host.onModuleFailure = { id, failure, account in
+            log.post { await $0.record(.error, .module, DiagnosticLog.Code(failure.code), moduleID: id, workspaceID: account.workspaceID) }
+        }
+        // Clear Data's external cleanup didn't finish (ISA-68): logged like the erase's, but kept with its account,
+        // which still exists. Clearing again retries it.
+        host.onExternalCleanupProblem = { id, problem, account in
+            log.post { await $0.recordExternalCleanupProblem(problem, moduleID: id, workspaceID: account.workspaceID) }
         }
     }
 }

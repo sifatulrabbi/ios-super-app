@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import Observation
+import Synchronization
 import ModuleKit
 import ModuleHost
 #if FIXTURE_MODULE
@@ -20,6 +21,8 @@ import FixtureModule
 /// Home's first session check (ISA-42).
 /// `-ui-test-fixture-old-data` leaves the fixture's storage as a storage-version-1 build did, right before its first
 /// start in the workspace, so the real migrator brings it to the current version on that start (ISA-46).
+/// `-ui-test-fixture-cleanup failOnce` gives the fixture an external cleanup that throws the first time it runs in the
+/// launch (ISA-68).
 /// Forgot PIN always uses `FixturePINRecovery`: the code 123456 verifies, any other is incorrect.
 @MainActor enum UITestComposition {
     /// `routes` is the app's one notification route, so a tap held here is the one the shell's Home takes.
@@ -32,6 +35,9 @@ import FixtureModule
         #if FIXTURE_MODULE
         if let raw = value(after: "-ui-test-fixture-start", in: arguments), let behavior = FixtureModule.StartScript.Behavior(rawValue: raw) {
             options.fixtureStart = behavior
+        }
+        if value(after: "-ui-test-fixture-cleanup", in: arguments) == "failOnce" {
+            options.fixtureCleanup = failOnceCleanup()
         }
         #endif
         let limit = value(after: "-ui-test-startup-limit", in: arguments).flatMap(Int.init).map { Duration.seconds($0) } ?? .seconds(30)
@@ -102,6 +108,15 @@ import FixtureModule
         }
     }
 
+    /// `-ui-test-fixture-cleanup failOnce`: the fixture's external cleanup throws the first time it runs in this launch
+    /// and succeeds after that, so a second Clear Data shows the retry working.
+    static func failOnceCleanup() -> @Sendable (AccountContext) async throws -> Void {
+        let runs = Mutex(0)
+        return { _ in
+            if runs.withLock({ $0 += 1; return $0 }) == 1 { throw FixtureCleanupFailed() }
+        }
+    }
+
     private static func value(after flag: String, in arguments: [String]) -> String? {
         guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]
@@ -128,6 +143,9 @@ import FixtureModule
 
 /// Stands in for a broken release migration: `-ui-test-shell-migration-fails` registers one that always throws.
 private struct FailingMigration: Error {}
+
+/// What `-ui-test-fixture-cleanup failOnce` throws the first time.
+struct FixtureCleanupFailed: Error {}
 
 /// The real workspace, except that reading which modules are enabled always fails.
 private nonisolated struct UnreadableStateWorkspace: ModuleWorkspace {
