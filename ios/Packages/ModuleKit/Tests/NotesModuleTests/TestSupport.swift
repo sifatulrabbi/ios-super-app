@@ -68,7 +68,7 @@ final class TestServices {
 
     init() throws { folder = try TemporaryFolder() }
 
-    func context() -> ModuleContext {
+    func context(shell: ShellInteraction = ShellInteraction(setBadge: { _ in }, returnHome: {})) -> ModuleContext {
         let id = NotesModule.descriptor.id
         return ModuleContext(
             moduleID: id,
@@ -77,7 +77,7 @@ final class TestServices {
             logger: ModuleLogger(subsystem: "tests", moduleID: id),
             settings: ModuleSettings(storage: MemorySettingsStorage()),
             capabilities: NoCapabilities(),
-            shell: ShellInteraction(setBadge: { _ in }, returnHome: {}),
+            shell: shell,
             notifications: notifications,
             permissions: permissions
         )
@@ -148,6 +148,8 @@ actor InMemoryNotesRepository: NotesRepository {
     private var held: [Operation: [CheckedContinuation<Void, Never>]] = [:]
     /// When set, `delete` throws after its hold.
     var deletesFail = false
+    /// When set, `updateBody` throws after its hold, leaving the note as it was: a save that keeps failing.
+    var writesFail = false
 
     init(notes: [Note] = []) {
         for note in notes { stored[note.id] = note }
@@ -232,6 +234,7 @@ actor InMemoryNotesRepository: NotesRepository {
         await waitIfHeld(.write)
         // Checked again after the hold: a write that resumes after `close()` must fail, as the SQLite actor's would.
         try ready()
+        if writesFail { throw WriteFailed() }
         guard var note = stored[id] else { throw NotesRepositoryError.notFound }
         note.body = body
         note.updatedAtMilliseconds = tick()
@@ -241,6 +244,9 @@ actor InMemoryNotesRepository: NotesRepository {
     }
 
     struct DeleteFailed: Error {}
+    struct WriteFailed: Error {}
+
+    func setWritesFail(_ fail: Bool) { writesFail = fail }
 
     func delete(id: String) async throws {
         try ready()
@@ -250,23 +256,88 @@ actor InMemoryNotesRepository: NotesRepository {
     }
 }
 
-/// A debounce that waits until the test lets it go, so a test decides when "the wait ended".
-final class ManualSleep: Sendable {
-    private let waiting = Mutex<[CheckedContinuation<Void, any Error>]>([])
-    private let calls = Mutex(0)
+/// The shell's side of `ShellInteraction`, in memory: it keeps the activity title and full screen the way the host does,
+/// records every title call, and can leave full screen on its own (its handle) like the real shell.
+@MainActor final class RecordingShell {
+    /// Every `setActivityTitle` call, in order.
+    private(set) var titleCalls: [String?] = []
+    private(set) var fullScreenRequests: [Bool] = []
+    /// The shell's state, which the module reads through `isFullScreen`.
+    var isFullScreen = false
 
-    var sleepCount: Int { calls.withLock { $0 } }
+    var title: String? { titleCalls.last ?? nil }
+
+    var interaction: ShellInteraction {
+        ShellInteraction(
+            setBadge: { _ in },
+            returnHome: {},
+            setActivityTitle: { [weak self] in self?.titleCalls.append($0) },
+            requestFullScreen: { [weak self] on in
+                self?.fullScreenRequests.append(on)
+                self?.isFullScreen = on
+            },
+            isFullScreen: { [weak self] in self?.isFullScreen ?? false }
+        )
+    }
+}
+
+extension ShellInteraction {
+    /// For tests that don't look at the shell: every call goes nowhere. Passed explicitly, since the model requires one.
+    static var ignored: ShellInteraction { ShellInteraction(setBadge: { _ in }, returnHome: {}) }
+}
+
+/// A debounce that waits until the test lets it go, so a test decides when "the wait ended". A wait whose task is
+/// cancelled ends at once with `CancellationError`, as `Task.sleep` does, and is counted: `cancelledCount` is the event a
+/// test waits for to know a pending save was called off, instead of sleeping and hoping.
+final class ManualSleep: Sendable {
+    private struct State {
+        var calls = 0
+        var cancelled = 0
+        var waiting: [Int: CheckedContinuation<Void, any Error>] = [:]
+        /// Cancelled before its continuation was stored.
+        var cancelledEarly: Set<Int> = []
+        /// Already ended by `fire()`; a later cancel of its task isn't a called-off wait.
+        var fired: Set<Int> = []
+    }
+
+    private let state = Mutex(State())
+
+    var sleepCount: Int { state.withLock { $0.calls } }
+    var cancelledCount: Int { state.withLock { $0.cancelled } }
 
     var sleep: @Sendable (Duration) async throws -> Void {
         { [self] _ in
-            calls.withLock { $0 += 1 }
-            try await withCheckedThrowingContinuation { continuation in waiting.withLock { $0.append(continuation) } }
+            let id = state.withLock { $0.calls += 1; return $0.calls }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    let early = state.withLock { state -> Bool in
+                        if state.cancelledEarly.remove(id) != nil { return true }
+                        state.waiting[id] = continuation
+                        return false
+                    }
+                    if early { continuation.resume(throwing: CancellationError()) }
+                }
+            } onCancel: {
+                let continuation = state.withLock { state -> CheckedContinuation<Void, any Error>? in
+                    if state.fired.contains(id) { return nil }
+                    state.cancelled += 1
+                    if let continuation = state.waiting.removeValue(forKey: id) { return continuation }
+                    state.cancelledEarly.insert(id)
+                    return nil
+                }
+                continuation?.resume(throwing: CancellationError())
+            }
         }
     }
 
     /// Ends every wait so far, as if the debounce ran out.
     func fire() {
-        for continuation in waiting.withLock({ list in defer { list = [] }; return list }) { continuation.resume() }
+        let continuations = state.withLock { state in
+            defer { state.waiting = [:] }
+            state.fired.formUnion(state.waiting.keys)
+            return Array(state.waiting.values)
+        }
+        for continuation in continuations { continuation.resume() }
     }
 }
 

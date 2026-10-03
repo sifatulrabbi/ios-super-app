@@ -93,16 +93,42 @@ struct NotesEditorView: View {
     let noteID: String
     /// Whether the delete confirmation shows. Transient: a lock closes dialogs anyway.
     @State private var confirmingDelete = false
+    /// Whether the discard confirmation shows. Transient, like the delete one.
+    @State private var confirmingDiscard = false
 
     var body: some View {
         VStack(spacing: 0) {
+            // Full screen hides the shell's navigation bar, and this toolbar with it, so the way out sits above the text,
+            // never over it. Leading, clear of the shell's own handle at the top trailing corner.
+            if model.isFullScreen {
+                HStack {
+                    fullScreenButton.labelStyle(.iconOnly).font(.title2)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
             TextEditor(text: Binding(get: { model.draft }, set: { model.edit($0) }))
                 .font(.body)
                 .padding(.horizontal, 12)
+                // The shell hides its bar while the keyboard is up; a swipe down puts the keyboard away and the bar back.
+                .scrollDismissesKeyboard(.interactively)
                 .accessibilityLabel("Note text")
                 .accessibilityIdentifier("notesEditor")
-            if let problem = model.problem {
-                Text(problem).foregroundStyle(.red).padding(8).accessibilityIdentifier("notesProblem")
+            // The offer follows the unsaved draft (`canDiscardChanges`), not the message: another problem can replace
+            // "Could not save this note." while the draft still can't be saved.
+            if model.problem != nil || model.canDiscardChanges {
+                HStack {
+                    if let problem = model.problem {
+                        Text(problem).foregroundStyle(.red).accessibilityIdentifier("notesProblem")
+                    }
+                    Spacer()
+                    if model.canDiscardChanges {
+                        Button("Discard changes", role: .destructive) { confirmingDiscard = true }
+                            .accessibilityIdentifier("notesDiscard")
+                    }
+                }
+                .padding(8)
             }
         }
         .toolbar {
@@ -114,7 +140,8 @@ struct NotesEditorView: View {
                 }
                 .accessibilityIdentifier("notesDone")
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !model.isFullScreen { fullScreenButton }
                 Button(role: .destructive) {
                     confirmingDelete = true
                 } label: {
@@ -130,6 +157,26 @@ struct NotesEditorView: View {
         } message: {
             Text("This can't be undone.")
         }
+        .confirmationDialog("Discard your changes?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive) { Task { await model.discardChanges() } }
+                .accessibilityIdentifier("notesConfirmDiscard")
+            Button("Keep editing", role: .cancel) {}
+        } message: {
+            Text(model.discardClosesEditor
+                ? "This note couldn't be saved. Discarding closes it, and what you typed is lost."
+                : "This note couldn't be saved. Discarding puts back the last saved text, and what you typed since is lost.")
+        }
+    }
+
+    /// One control, in the toolbar or on the editor, labelled from the shell's full screen, never a copy of it.
+    private var fullScreenButton: some View {
+        Button { model.toggleFullScreen() } label: {
+            Label(
+                model.isFullScreen ? "Leave full screen" : "Full screen",
+                systemImage: model.isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+            )
+        }
+        .accessibilityIdentifier("notesFullScreen")
     }
 }
 

@@ -175,7 +175,7 @@ import ModuleHost
     @Test(.timeLimit(.minutes(1))) func goingToTheBackgroundSavesTheDraftAtOnce() async throws {
         let services = try TestServices()
         let repository = InMemoryNotesRepository()
-        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, sleep: ManualSleep().sleep) }
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: ManualSleep().sleep) }
         try await module.start()
         let model = module.screen.model(for: ModuleSession(id: "s1"))
         await model.create()
@@ -193,7 +193,7 @@ import ModuleHost
         let services = try TestServices()
         let repository = InMemoryNotesRepository()
         let sleep = ManualSleep()
-        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, sleep: sleep.sleep) }
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: sleep.sleep) }
         try await module.start()
         let model = module.screen.model(for: ModuleSession(id: "s1"))
         await model.create()
@@ -216,7 +216,7 @@ import ModuleHost
     @Test(.timeLimit(.minutes(1))) func aWriteUnderWayWhenTheStopComesFinishesBeforeTheClose() async throws {
         let services = try TestServices()
         let repository = InMemoryNotesRepository()
-        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, sleep: ManualSleep().sleep) }
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: ManualSleep().sleep) }
         try await module.start()
         let model = module.screen.model(for: ModuleSession(id: "s1"))
         await model.create()
@@ -242,7 +242,7 @@ import ModuleHost
     @Test(.timeLimit(.minutes(1))) func stopWithAQueuedSaveOnRealFilesLeavesTheFileUnchangedAfterwards() async throws {
         let services = try TestServices()
         let sleep = ManualSleep()
-        let module = NotesModule(context: services.context(), repository: SQLiteNotesRepository(directory: services.root)) { NotesScreenModel(repository: $0, sleep: sleep.sleep) }
+        let module = NotesModule(context: services.context(), repository: SQLiteNotesRepository(directory: services.root)) { NotesScreenModel(repository: $0, shell: $1, sleep: sleep.sleep) }
         try await module.start()
         let model = module.screen.model(for: ModuleSession(id: "s1"))
         await model.create()
@@ -270,7 +270,7 @@ import ModuleHost
         let services = try TestServices()
         let repository = InMemoryNotesRepository()
         let sleep = ManualSleep()
-        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, sleep: sleep.sleep) }
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: sleep.sleep) }
         try await module.start()
         let old = module.screen.model(for: ModuleSession(id: "s1"))
         await old.create()
@@ -287,6 +287,50 @@ import ModuleHost
 
         #expect(await repository.writes == ["Typed just before closing"], "Exactly one write")
         await module.stop()
+    }
+
+    /// ISA-70: the module's own model (no test `makeModel`) reaches the context's shell, so the Recents title and full
+    /// screen work in the app.
+    @Test(.timeLimit(.minutes(1))) func theScreenModelUsesTheModulesShell() async throws {
+        let services = try TestServices()
+        let shell = RecordingShell()
+        let module = NotesModule(context: services.context(shell: shell.interaction), repository: InMemoryNotesRepository())
+        try await module.start()
+        let model = module.screen.model(for: ModuleSession(id: "s1"))
+
+        await model.create()
+        model.toggleFullScreen()
+
+        #expect(shell.title == "Editing: \(Note.untitled)")
+        #expect(shell.isFullScreen)
+        #expect(model.isFullScreen)
+        await module.stop()
+    }
+
+    /// ISA-70: a model let go because a new session replaced it must never set the title, which now belongs to the new
+    /// session; its last save (in `willDrop`) doesn't touch the shell either.
+    @Test(.timeLimit(.minutes(1))) func aReplacedSessionsModelNeverSetsTheNewSessionsTitle() async throws {
+        let services = try TestServices()
+        let shell = RecordingShell()
+        let repository = InMemoryNotesRepository()
+        let module = NotesModule(context: services.context(shell: shell.interaction), repository: repository) { NotesScreenModel(repository: $0, shell: $1, sleep: ManualSleep().sleep) }
+        try await module.start()
+        let old = module.screen.model(for: ModuleSession(id: "s1"))
+        await old.create()
+        old.edit("Old session words")
+        #expect(shell.title == "Editing: Old session words")
+
+        let fresh = module.screen.model(for: ModuleSession(id: "s2"))
+        await fresh.refresh()
+        // The stop waits for the old model's `willDrop` (its save, then its close), which was started by the replace.
+        await module.stop()
+        #expect(await repository.writes == ["Old session words"], "The old model saved as it went")
+        old.edit("After it was let go")
+        old.toggleFullScreen()
+        await old.closeEditor()
+
+        #expect(shell.titleCalls.last == .some(nil), "The new session, at the list, has no title")
+        #expect(!shell.isFullScreen)
     }
 
     // MARK: Accounts and Clear Data
