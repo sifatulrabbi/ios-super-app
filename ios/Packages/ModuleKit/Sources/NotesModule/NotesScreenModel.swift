@@ -285,6 +285,30 @@ import ModuleKit
         }
     }
 
+    // MARK: Destinations
+
+    /// The note ID of the last destination followed, normalized, so `note:<lowercase>` and `note:<UPPERCASE>` are the
+    /// same one. The shell keeps a screen's destination for as long as that screen is open, so a lock's rebuild hands the
+    /// same one again; remembering it means the user who left the note isn't dragged back.
+    private var followedNoteID: String?
+
+    /// What the screen calls with its session's destination each time it is built. A `note:<ulid>` not yet followed opens
+    /// that note through `open(_:)`: the open note's draft is written first, and if that fails the editor stays on the
+    /// unsaved draft and the destination is dropped. A note that is gone shows "That note was deleted." where the screen
+    /// is. A note already open is left as it is. nil (an opening from Home) forgets the last one, so a later route to the
+    /// same note opens it again. A malformed destination does nothing; the shell doesn't pass one anyway.
+    func follow(destination: String?) async {
+        guard !closed else { return }
+        guard let destination else {
+            followedNoteID = nil
+            return
+        }
+        guard let id = NoteDestination.noteID(from: destination), id != followedNoteID else { return }
+        followedNoteID = id
+        guard id != editingID else { return }
+        await open(id)
+    }
+
     /// Back to the list, after saving. A draft that couldn't be saved keeps the editor open, so it isn't lost.
     func closeEditor() async {
         await flush()

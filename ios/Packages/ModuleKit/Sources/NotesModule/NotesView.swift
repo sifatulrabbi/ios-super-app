@@ -5,6 +5,8 @@ import SwiftUI
 struct NotesView: View {
     /// Owned by the module instance, so a plain property, never `@State`.
     var model: NotesScreenModel
+    /// Where this opening of the screen should start (`note:<ulid>`), from the session; nil when opened from Home.
+    var destination: String?
 
     var body: some View {
         Group {
@@ -20,6 +22,13 @@ struct NotesView: View {
         .task(id: RefreshKey(model: ObjectIdentifier(model), query: model.query, sort: model.sort)) { await model.refresh() }
         // Keyed to the model alone: reads the settings on every build, then follows each save until the screen goes.
         .task(id: ObjectIdentifier(model)) { await model.followSettings() }
+        // Keyed to the model and the destination: the model follows each destination once (see `follow(destination:)`).
+        .task(id: DestinationKey(model: ObjectIdentifier(model), destination: destination)) { await model.follow(destination: destination) }
+    }
+
+    private struct DestinationKey: Hashable {
+        let model: ObjectIdentifier
+        let destination: String?
     }
 
     private struct RefreshKey: Hashable {

@@ -154,7 +154,7 @@ final class TestServices {
         self.settings = ModuleSettings(storage: settings)
     }
 
-    func context(shell: ShellInteraction = ShellInteraction(setBadge: { _ in }, returnHome: {})) -> ModuleContext {
+    func context(shell: ShellInteraction = ShellInteraction(setBadge: { _ in }, returnHome: {}), capabilities: any CapabilityBus = NoCapabilities()) -> ModuleContext {
         let id = NotesModule.descriptor.id
         return ModuleContext(
             moduleID: id,
@@ -162,7 +162,7 @@ final class TestServices {
             storage: ModuleStorage(rootURL: root),
             logger: ModuleLogger(subsystem: "tests", moduleID: id),
             settings: settings,
-            capabilities: NoCapabilities(),
+            capabilities: capabilities,
             shell: shell,
             notifications: notifications,
             permissions: permissions
@@ -306,6 +306,7 @@ actor InMemoryNotesRepository: NotesRepository {
 
     func create(body: String) throws -> Note {
         try ready()
+        if createsFail { throw CreateFailed() }
         counter += 1
         let stamp = tick()
         // Canonical-looking and increasing, like ULIDs.
@@ -331,8 +332,16 @@ actor InMemoryNotesRepository: NotesRepository {
 
     struct DeleteFailed: Error {}
     struct WriteFailed: Error {}
+    struct CreateFailed: Error {}
 
     func setWritesFail(_ fail: Bool) { writesFail = fail }
+
+    /// When set, `create` throws a storage error (not `closed`), leaving nothing behind.
+    private(set) var createsFail = false
+    func setCreatesFail(_ fail: Bool) { createsFail = fail }
+
+    /// Every stored note, last changed first, for tests that check what reached "storage".
+    var all: [Note] { NoteSort.updated.apply(Array(stored.values)) }
 
     func delete(id: String) async throws {
         try ready()
