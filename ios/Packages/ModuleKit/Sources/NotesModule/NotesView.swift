@@ -68,7 +68,15 @@ struct NotesListView: View {
                         Task { await model.open(note.id) }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(note.title).font(.body).lineLimit(1)
+                            HStack(spacing: 6) {
+                                if note.pinned {
+                                    Image(systemName: "pin.fill")
+                                        .font(.footnote)
+                                        .foregroundStyle(.orange)
+                                        .accessibilityLabel("Pinned")
+                                }
+                                Text(note.title).font(.body).lineLimit(1)
+                            }
                             if let preview = model.previewText(for: note) {
                                 Text(preview)
                                     .font(.subheadline)
@@ -86,6 +94,16 @@ struct NotesListView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityHint("Opens the note")
                     .accessibilityIdentifier("notesRow.\(note.id)")
+                    // A leading swipe, where iOS Notes keeps Pin.
+                    .swipeActions(edge: .leading) {
+                        Button {
+                            Task { await model.setPinned(id: note.id, to: !note.pinned) }
+                        } label: {
+                            Label(note.pinned ? "Unpin" : "Pin", systemImage: note.pinned ? "pin.slash" : "pin")
+                        }
+                        .tint(.orange)
+                        .accessibilityIdentifier("notesPin.\(note.id)")
+                    }
                 }
             }
             if let problem = model.problem {

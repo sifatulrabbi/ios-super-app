@@ -344,6 +344,24 @@ import ModuleKit
         }
     }
 
+    /// What the list's pin and unpin actions call. The note moves at once to where the saved order puts it (pinned notes
+    /// first). A pin that can't be saved says so and leaves the list as it is saved.
+    func setPinned(id: String, to pinned: Bool) async {
+        guard !closed else { return }
+        do {
+            let saved = try await repository.setPinned(id: id, to: pinned)
+            guard !closed else { return }
+            if let index = notes.firstIndex(where: { $0.id == id }) {
+                notes[index] = saved
+                notes = sort.apply(notes)
+            }
+            actionProblem = nil
+        } catch {
+            guard !closed else { return }
+            actionProblem = pinned ? "Could not pin that note." : "Could not unpin that note."
+        }
+    }
+
     /// Writes the draft now if it changed, after any write already under way. Safe to repeat; does nothing once closed.
     func flush() async {
         pendingSave?.cancel()
