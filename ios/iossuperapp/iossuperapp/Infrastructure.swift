@@ -1,5 +1,6 @@
 import AuthenticationServices
 import Foundation
+import ModuleKit
 import Security
 import UIKit
 import WorkOS
@@ -207,29 +208,6 @@ private struct KeychainError: Error { let status: OSStatus }
         let value = try ULID.new()
         try SecureItem.save(Data(value.utf8), account: account)
         return value
-    }
-}
-
-nonisolated enum ULID {
-    private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
-    static func new() throws -> String {
-        let now = UInt64(Date().timeIntervalSince1970 * 1000)
-        var bytes = [UInt8](repeating: 0, count: 16)
-        for index in 0..<6 { bytes[index] = UInt8((now >> (40 - index * 8)) & 0xff) }
-        guard SecRandomCopyBytes(kSecRandomDefault, 10, &bytes[6]) == errSecSuccess else { throw KeychainError(status: errSecInternalError) }
-        var output = ""
-        for character in 0..<26 {
-            var digit = 0
-            for bit in 0..<5 {
-                let source = character * 5 + bit - 2
-                digit <<= 1
-                if source >= 0 && source < 128 {
-                    digit |= Int((bytes[source / 8] >> (7 - source % 8)) & 1)
-                }
-            }
-            output.append(alphabet[digit])
-        }
-        return output
     }
 }
 

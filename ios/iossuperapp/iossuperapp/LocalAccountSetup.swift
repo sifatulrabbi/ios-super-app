@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import ModuleKit
 import Security
 
 nonisolated enum LocalSetupStatus: Equatable, Sendable {
@@ -628,15 +629,6 @@ private nonisolated enum UnlockGate {
 nonisolated enum AccountSetupState: String {
     case pendingPIN = "pending_pin"
     case ready
-}
-
-extension ULID {
-    nonisolated static func isCanonical(_ value: String) -> Bool {
-        let characters = Array(value.utf8)
-        guard characters.count == 26, let first = characters.first, first >= 48, first <= 55 else { return false }
-        let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
-        return characters.allSatisfy { alphabet.contains($0) }
-    }
 }
 
 /// Paths inside a local workspace, shared by the setup service and the module host.

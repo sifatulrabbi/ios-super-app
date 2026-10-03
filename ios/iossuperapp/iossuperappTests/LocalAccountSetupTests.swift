@@ -1,4 +1,5 @@
 import Foundation
+import ModuleKit
 import SQLite3
 import Testing
 @testable import iossuperapp

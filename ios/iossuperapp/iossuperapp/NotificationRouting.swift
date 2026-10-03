@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ModuleHost
+import ModuleKit
 
 /// A notification the user tapped in iOS, held until the shell is unlocked on its account.
 nonisolated struct PendingNotification: Equatable, Sendable {

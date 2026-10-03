@@ -1,4 +1,5 @@
 import Foundation
+import ModuleKit
 import Security
 import Testing
 @testable import iossuperapp
