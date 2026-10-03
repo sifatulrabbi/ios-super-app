@@ -71,6 +71,8 @@ final class ModuleLog: Sendable {
 
     func made(_ id: String) -> Int { state.withLock { $0.made[id, default: 0] } }
     func stopped(_ id: String) -> Int { state.withLock { $0.stopped[id, default: 0] } }
+    /// `stop()` calls that began and have not returned yet.
+    func stopsRunning(_ id: String) -> Int { state.withLock { $0.stopsRunning[id, default: 0] } }
     func live(_ id: String) -> Int { state.withLock { $0.live[id, default: 0] } }
     func context(_ id: String) -> ModuleContext? { state.withLock { $0.contexts[id] } }
     var violations: [String] { state.withLock { $0.violations } }
@@ -568,6 +570,19 @@ let eventuallyLimit: Duration = .seconds(30)
     }
     if condition() { return }
     Issue.record("Condition never became true", sourceLocation: sourceLocation)
+}
+
+/// A test workspace that counts `storageStarted` reports.
+protocol CountsStorageStarted: ModuleWorkspace {
+    var startedCount: Int { get }
+}
+
+/// Waits until module `id` is ready and `storageStarted` has been reported at least `count` times in all, which means
+/// the start has finished. `.ready` alone is not enough: the lane shows ready before it awaits `storageStarted`, which
+/// runs off the main actor, so a test that reads the count (or queues the next operation) as soon as the module is ready
+/// can come before the start has finished (ISA-80).
+@MainActor func settle(_ host: ModuleHost, in workspace: some CountsStorageStarted, _ id: ModuleID, startedCount count: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+    await eventually({ host.health(id) == .ready && workspace.startedCount >= count }, sourceLocation: sourceLocation)
 }
 
 /// Waits until `condition`, which must read only the host's observable state (`tiles`, `health(_:)`, `openModule`, ...),

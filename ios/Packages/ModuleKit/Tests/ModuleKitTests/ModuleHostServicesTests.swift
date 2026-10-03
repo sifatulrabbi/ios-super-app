@@ -85,7 +85,7 @@ import ModuleKit
     }
 
     /// The run closes before stop() is called, so its capabilities are already gone while a slow stop() runs.
-    @Test func capabilitiesAreGoneBeforeStopIsCalled() async throws {
+    @Test(.timeLimit(.minutes(1))) func capabilitiesAreGoneBeforeStopIsCalled() async throws {
         let stopHeld = Gate()
         let host = try host([.scripted(id: "dev.provider", name: "Provider", log: log, stopGate: stopHeld) { .registerEcho }])
         await host.start(in: FakeWorkspace(enabled: ["dev.provider"]))
@@ -93,7 +93,9 @@ import ModuleKit
         let context = log.context("dev.provider")
 
         let stopping = Task { await host.stopAll() }
-        try await Task.sleep(for: .milliseconds(20))
+        // Wait for stop() to begin, not for a fixed time: a busy main actor could leave the stop unstarted and Echo
+        // still registered. The lane closes the run before it calls stop(), so from here Echo must be gone.
+        await eventually { log.stopsRunning("dev.provider") == 1 }
         #expect(log.stopped("dev.provider") == 0, "stop() is still held")
         await #expect(throws: CapabilityError.unavailable(Echo.id)) { try await echo(through: context) }
 

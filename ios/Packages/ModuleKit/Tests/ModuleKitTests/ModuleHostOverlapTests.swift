@@ -22,6 +22,9 @@ import ModuleHost
             self.failFirst = failFirst
         }
 
+        /// Enabled-list reads that have begun.
+        var readCount: Int { reads.withLock { $0 } }
+
         func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> {
             let read = reads.withLock { $0 += 1; return $0 }
             if failFirst, read == 1 { throw ScriptError() }
@@ -133,16 +136,18 @@ import ModuleHost
         #expect(log.violations.isEmpty)
     }
 
-    @Test func stopAllDuringTheEnabledListReadStartsNothingFromThatRead() async throws {
+    @Test(.timeLimit(.minutes(1))) func stopAllDuringTheEnabledListReadStartsNothingFromThatRead() async throws {
         let gate = Gate()
         let host = ModuleHost(registry: try ModuleRegistry([.scripted(id: "dev.one", name: "One", log: log)]), sleep: timer.sleep)
         let workspace = ScriptedListWorkspace(gate: gate)
 
+        // Wait for each read to begin rather than for a fixed time, so stopAll really lands during the first read and the
+        // second start is really reading when the gate opens.
         let first = Task { await host.start(in: workspace) }
-        try await Task.sleep(for: .milliseconds(20))
+        await eventually { workspace.readCount == 1 }
         await host.stopAll()
         let second = Task { await host.start(in: workspace) }
-        try await Task.sleep(for: .milliseconds(20))
+        await eventually { workspace.readCount == 2 }
         gate.open()
         await first.value
         await second.value

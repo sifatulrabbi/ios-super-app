@@ -12,7 +12,7 @@ import ModuleKit
     let timer = ManualTimer()
 
     /// Counts storage preparations and confirmed starts. The first preparation can be held, ignoring cancellation.
-    final class CountingWorkspace: ModuleWorkspace {
+    final class CountingWorkspace: CountsStorageStarted {
         let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
         private let firstPreparation: Gate?
         private let state = Mutex<(prepared: Int, started: Int)>((0, 0))
@@ -35,10 +35,11 @@ import ModuleKit
         func storageStarted(for descriptor: ModuleDescriptor) async { state.withLock { $0.started += 1 } }
     }
 
-    /// Starts the module again and waits until it is ready. The lane runs in order, so everything queued before has finished.
-    private func restartAndSettle(_ host: ModuleHost, in workspace: CountingWorkspace, _ id: ModuleID) async {
+    /// Starts the module again and waits until that start has finished. The lane runs in order, so everything queued before
+    /// has finished too.
+    private func restartAndSettle(_ host: ModuleHost, in workspace: CountingWorkspace, _ id: ModuleID, startedCount count: Int) async {
         await host.start(in: workspace)
-        await eventually { host.health(id) == .ready }
+        await settle(host, in: workspace, id, startedCount: count)
     }
 
     /// A start queued behind a slow stop, then stopped again before it ran, is skipped: it never even prepares storage.
@@ -48,7 +49,7 @@ import ModuleKit
         let id = ModuleID("dev.one")
         let workspace = CountingWorkspace()
         await host.start(in: workspace)
-        await eventually { host.health(id) == .ready }
+        await settle(host, in: workspace, id, startedCount: 1)
 
         // Timer 1 is the module's startup limit; timer 2 is stopAll's bounded wait for the held stop.
         let firstStop = Task { await host.stopAll() }
@@ -63,8 +64,9 @@ import ModuleKit
         await secondStop.value
         stopHeld.open()
 
-        await restartAndSettle(host, in: workspace, id)
+        await restartAndSettle(host, in: workspace, id, startedCount: 2)
         #expect(workspace.preparedCount == 2, "Only the first start and the restart prepared storage")
+        #expect(workspace.startedCount == 2)
         #expect(log.made("dev.one") == 2)
         #expect(log.violations.isEmpty)
     }
@@ -85,8 +87,9 @@ import ModuleKit
         await stopping.value
         preparing.open()
 
-        await restartAndSettle(host, in: workspace, id)
+        await restartAndSettle(host, in: workspace, id, startedCount: 1)
         #expect(log.made("dev.one") == 1, "The stale start built no instance; only the restart did")
+        #expect(workspace.startedCount == 1)
         #expect(log.violations.isEmpty)
     }
 
@@ -129,12 +132,18 @@ import ModuleKit
         let id = ModuleID("dev.one")
         let workspace = CountingWorkspace()
         await host.start(in: workspace)
+        // The instance is built and its start is running (both happen in one main-actor step), so the stop cancels it
+        // rather than skipping it.
         await eventually { log.made("dev.one") == 1 }
 
+        // Nothing here fires the timer, so stopAll returns only once the queued stop has run, which is after the
+        // cancelled start's whole lane operation: anything it would ever count or report has happened by now.
         await host.stopAll()
-
-        await restartAndSettle(host, in: workspace, id)
         #expect(failures.withLock { $0 } == [], "A stop is not a failed start")
+        #expect(workspace.startedCount == 0, "A cancelled start never counts as started")
+
+        await restartAndSettle(host, in: workspace, id, startedCount: 1)
+        #expect(failures.withLock { $0 } == [], "The restart started cleanly and nothing was reported late")
         #expect(workspace.startedCount == 1, "Only the restart counts as started")
         #expect(log.violations.isEmpty)
         gate.open()
