@@ -2,12 +2,12 @@
 
 A module is first-party Swift code compiled into the app. The shell builds it after PIN unlock, gives it a narrow set of services, and owns everything else: accounts, navigation, settings storage, migrations, notifications, and diagnostics. This guide covers what a module must do and must not do. [docs/V1_SPEC.md](../../../docs/V1_SPEC.md) is the authority; this guide describes the code as it stands.
 
-The quickest start is to copy [TemplateModule](Sources/TemplateModule/TemplateModule.swift#L10) and its [tests](Tests/TemplateModuleTests/TemplateModuleTests.swift#L8). It is the smallest correct module: a descriptor, a settings definition, a storage migration placeholder, a store, and a screen. [FixtureModule](Sources/FixtureModule/FixtureModule.swift#L8) shows the rest of the services in use (capabilities, badges, notifications, permissions, full screen).
+The quickest start is to copy [TemplateModule](Sources/TemplateModule/TemplateModule.swift#L10) and its [tests](Tests/TemplateModuleTests/TemplateModuleTests.swift#L8). It is the smallest correct module: a descriptor, a settings definition, a storage migration placeholder, a store, and a screen. [FixtureModule](Sources/FixtureModule/FixtureModule.swift#L8) shows the rest of the services in use (capabilities, badges, notifications, permissions, full screen). [NotesModule](Sources/NotesModule/NotesModule.swift#L7) is the first product module: SQLite storage behind a repository protocol, a screen model that keeps a draft across a lock, and a save from `appDidEnterBackground()`.
 
 ## Adding a module
 
 1. Copy `Sources/TemplateModule` and `Tests/TemplateModuleTests`, then rename the folders, the types, and the tests.
-2. In [Package.swift](Package.swift#L14), add a library product, a target that depends only on `ModuleKit`, and a test target. A module may import only `ModuleKit`, so it can't import the app, shell tables, auth tokens, or another module ([Package.swift:4](Package.swift#L4)). This is a compile-time rule, not a sandbox: every module runs in the same app process ([V1_SPEC.md:146](../../../docs/V1_SPEC.md#L146)), so keeping to your own storage and services is your job.
+2. In [Package.swift](Package.swift#L11), add a library product, a target, and a test target. A module target depends on ModuleKit and may add a third-party library this manifest declares (GRDB today). It never depends on ModuleHost, the app, or another module, so it can't import the app, shell tables, auth tokens, or another module ([Package.swift:4](Package.swift#L4)). This is a compile-time rule, not a sandbox: every module runs in the same app process ([V1_SPEC.md:146](../../../docs/V1_SPEC.md#L146)), so keeping to your own storage and services is your job.
 3. Link the new product into the `iossuperapp` app target in Xcode, the way `FixtureModule` is linked ([project.pbxproj:14](../../iossuperapp/iossuperapp.xcodeproj/project.pbxproj#L14)).
 4. Add one `ModuleEntry` to [`AppModules.entries`](../../iossuperapp/iossuperapp/AppModules.swift#L19). Put it outside the `#if FIXTURE_MODULE` block, which exists only in Debug.
 5. Update the expected module list in [AppModulesTests.swift:13](../../iossuperapp/iossuperappTests/AppModulesTests.swift#L13); the list is in display-name order, the order the registry sorts into. The app stops at launch on an invalid registry ([AppModules.swift:29](../../iossuperapp/iossuperapp/AppModules.swift#L29)), so that test is what catches a bad entry before it ships.
@@ -97,6 +97,7 @@ struct NotesView: View {
 }
 ```
 
+- **Save or release on the way out with `willDrop`.** `SessionScreenModel(make:willDrop:)` calls `willDrop` for every model it lets go: one a new session replaced (in a task of its own, since `model(for:)` can't wait) and the open one on `drop()`, which waits for all of them. Notes writes its draft there and closes the model, so the words typed in the last pause before a session change aren't lost and nothing is written after ([NotesModule.swift](Sources/NotesModule/NotesModule.swift), [NotesModuleTests.swift](Tests/NotesModuleTests/NotesModuleTests.swift)). A module with something heavy in its model, the Browser's web view say, releases it there.
 - **Take the model as a plain property, or `@Bindable` when you need bindings.** Never `@State` or `@StateObject` for a model your instance owns: they keep the first model they were given for as long as the view lives, even after you hand out another.
 - **`@State` is for what may start over on unlock:** a pressed or highlighted look, an animation's phase, whether a sheet, alert, or dialog shows (the lock closes those anyway). Anything the user typed, chose, opened, or is waiting on (a reply, a loaded page) goes in the model.
 - **Read what the shell owns; don't copy it.** The shell leaves full screen on its own (its handle, or your screen closing), so read `context.shell.isFullScreen` ([ModuleServices.swift:77](Sources/ModuleKit/ModuleServices.swift#L77)) rather than keeping your own flag. A copy goes stale; the Fixture's did until ISA-67.
@@ -164,12 +165,26 @@ public static let storageMigration = ModuleStorageMigration(
     migrate: { version, directory in
         switch version {
         case 1: try NotesV1ToV2.run(in: directory)
-        default: throw NotesError.noMigrationStep(from: version)
+        default: throw NotesRepositoryError.noMigrationStep(from: version)
         }
     },
-    validate: { directory in _ = try NotesStore(directory: directory).load() }
+    validate: { directory in try NotesSchema.validate(directory: directory) }
 )
 ```
+
+### SQLite under the storage root
+
+A module may keep its data in SQLite through GRDB. [NotesModule](Sources/NotesModule/NotesModule.swift#L7) is the worked example: its schema and version check are in [SQLiteNotesRepository.swift](Sources/NotesModule/SQLiteNotesRepository.swift#L8).
+
+- **One `.sqlite` file per module**, directly under the storage root (Notes: `notes.sqlite`). Use a `DatabaseQueue`; it keeps the default rollback journal, so a closed database leaves one file and nothing beside it.
+- **Open in `start()`, never in `init`** ([NotesModule.swift:58](Sources/NotesModule/NotesModule.swift#L58)). The host builds an instance for every start attempt and may never start it.
+- **Close in `stop()`** ([NotesModule.swift:66](Sources/NotesModule/NotesModule.swift#L66)): first save what the screen holds and cancel your own tasks (Notes does both in its `SessionScreenModel`'s `willDrop`), then call GRDB's `close()`; a close that fails can't be thrown from `stop()`, so log it. Keep the database behind an actor that runs one call at a time, so a write in progress finishes before the close; every later call throws a `closed` error, so a task that outlived the stop can't write ([SQLiteNotesRepository.swift:116](Sources/NotesModule/SQLiteNotesRepository.swift#L116), [NotesModuleTests.swift:192](Tests/NotesModuleTests/NotesModuleTests.swift#L192)). Clear Data and the account switch both depend on this: the host stops the module before the shell moves its folder.
+- **`PRAGMA user_version` equals `storageSchemaVersion`, and the tables read.** Check both in `start()` and in `validate`, with one shared check. A brand-new file (no tables, version 0) gets the schema and the version in one transaction. Any other version, a version-0 file with tables, the right version with a table or column missing, or bytes that aren't SQLite throws and leaves the file exactly as it was ([SQLiteNotesRepository.swift:33](Sources/NotesModule/SQLiteNotesRepository.swift#L33), [SQLiteNotesRepositoryTests.swift:87](Tests/NotesModuleTests/SQLiteNotesRepositoryTests.swift#L87)).
+- **Every schema change bumps `storageSchemaVersion` and is a storage migration step.** The step opens the copy's file, runs its `ALTER TABLE` or `CREATE`, sets `user_version` to the next version, and closes the file before returning. Write the SQL from frozen copies of each version's schema (Notes keeps `NotesSchema.V1`), never from today's code.
+- **`validate` opens the copy, checks the version, and closes it** before returning, so the shell can rename the folder ([SQLiteNotesRepository.swift:66](Sources/NotesModule/SQLiteNotesRepository.swift#L66)). A folder with no file yet is valid: nothing was saved.
+- **Never use GRDB's `DatabaseMigrator`.** It would change the schema in place, on the live folder, outside the shell's copy, validate, and switch, so a failed change couldn't fall back to the old data.
+
+The trade-off: the shell migrates by copying the whole folder, so even adding one column copies the whole database first. That is fine for V1's data sizes; a module with a large database will need a cheaper path from the shell.
 
 ## Settings
 
@@ -271,7 +286,7 @@ Rules:
 
 ## What not to do
 
-- Don't import `ModuleHost`, the app, or another module. Share contracts through a `<Name>Contracts` target.
+- Don't import `ModuleHost`, the app, or another module; the dependency rule is in step 2 of [Adding a module](#adding-a-module). Share contracts through a `<Name>Contracts` target.
 - Don't change or reuse a module ID, and don't bump `storageSchemaVersion` for a code-only release.
 - Don't do slow work in `init` or on the main actor, and don't ignore cancellation in `start()`.
 - Don't do slow work in a lifecycle hook or ignore its cancellation. A longer refresh after a foreground belongs in your own task, which `stop()` cancels.

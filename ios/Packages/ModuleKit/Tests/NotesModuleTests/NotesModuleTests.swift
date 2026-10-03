@@ -1,0 +1,371 @@
+import Foundation
+import GRDB
+import Synchronization
+import Testing
+import ModuleKit
+import ModuleHost
+@testable import NotesModule
+
+/// The AUTHORING.md checklist for Notes, on a real `ModuleHost` and real files where it matters.
+@MainActor struct NotesModuleTests {
+    /// The same entry the app adds to `AppModules.entries`.
+    private let entry = ModuleEntry(descriptor: NotesModule.descriptor, storageMigration: NotesModule.storageMigration, cleanupExternalData: nil) { NotesModule(context: $0) }
+    private let id = NotesModule.descriptor.id
+
+    @Test func descriptorPassesRegistryChecks() throws {
+        let registry = try ModuleRegistry([entry])
+        #expect(registry.descriptors == [NotesModule.descriptor])
+        #expect(id == ModuleID("core.notes") && id.isValid)
+        #expect(NotesModule.descriptor.displayName == "Notes")
+        #expect(NotesModule.descriptor.storageSchemaVersion == 1)
+        #expect(NotesModule.descriptor.enabledByDefault)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRealHostStartsItToReadyOnAnEmptyRoot() async throws {
+        let folder = try TemporaryFolder()
+        let workspace = TestWorkspace(root: folder.url)
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        await host.start(in: workspace)
+
+        #expect(await eventually { host.health(id) == .ready })
+        #expect(FileManager.default.fileExists(atPath: workspace.folder(for: NotesModule.descriptor).appendingPathComponent(NotesSchema.fileName).path))
+        await host.stopAll()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func startsWithoutPromptingOrPosting() async throws {
+        let services = try TestServices()
+        let module = NotesModule(context: services.context())
+        try await module.start()
+        await module.stop()
+
+        #expect(services.permissions.promptCount == 0)
+        #expect(services.notifications.postCount == 0)
+    }
+
+    /// Unreadable data, or a file whose `user_version` isn't this build's, fails the start and is left byte for byte.
+    @Test(.timeLimit(.minutes(1))) func aFileFromAnotherSchemaVersionFailsTheStartWithoutBeingRewritten() async throws {
+        let services = try TestServices()
+        let file = services.folder.notesFile
+        let queue = try DatabaseQueue(path: file.path)
+        try await queue.write { db in
+            try db.execute(sql: "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)")
+            try db.execute(sql: "INSERT INTO notes VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'from the future', 1, 1, 1)")
+            try db.execute(sql: "PRAGMA user_version = 2")
+        }
+        try queue.close()
+        let before = try Data(contentsOf: file)
+        let module = NotesModule(context: services.context())
+
+        await #expect(throws: NotesRepositoryError.unsupportedSchema(found: 2)) { try await module.start() }
+        await module.stop()
+
+        #expect(try Data(contentsOf: file) == before)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func unreadableDataFailsTheStartWithoutBeingRewritten() async throws {
+        let services = try TestServices()
+        let garbage = Data(String(repeating: "not sqlite ", count: 200).utf8)
+        try garbage.write(to: services.folder.notesFile)
+
+        await #expect(throws: (any Error).self) { try await NotesModule(context: services.context()).start() }
+
+        #expect(try Data(contentsOf: services.folder.notesFile) == garbage)
+    }
+
+    /// A failed start shows on Home with Retry, and the file stays as it was.
+    @Test(.timeLimit(.minutes(1))) func aRealHostReportsAFailedStartForAnotherSchemaVersion() async throws {
+        let folder = try TemporaryFolder()
+        let workspace = TestWorkspace(root: folder.url)
+        let root = try await workspace.storageRoot(for: NotesModule.descriptor)
+        let queue = try DatabaseQueue(path: root.appendingPathComponent(NotesSchema.fileName).path)
+        try await queue.write { db in
+            try db.execute(sql: "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL)")
+            try db.execute(sql: "PRAGMA user_version = 7")
+        }
+        try queue.close()
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+
+        await host.start(in: workspace)
+
+        #expect(await eventually { if case .failed = host.health(id) { true } else { false } })
+        await host.stopAll()
+    }
+
+    // Notes has no settings yet (ISA-71), so the checklist's "settings from a newer build" item has nothing to test.
+
+    @Test(.timeLimit(.minutes(1))) func stopIsSafeWithoutAStartAndWhenRepeated() async throws {
+        let services = try TestServices()
+        let module = NotesModule(context: services.context())
+        await module.stop()
+        await module.stop()
+        #expect(!FileManager.default.fileExists(atPath: services.folder.notesFile.path), "Nothing was opened or created")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopIsSafeAfterAFailedStart() async throws {
+        let services = try TestServices()
+        try Data("garbage".utf8).write(to: services.folder.notesFile)
+        let module = NotesModule(context: services.context())
+
+        await #expect(throws: (any Error).self) { try await module.start() }
+        await module.stop()
+    }
+
+    /// Hooks may come in any order, back to back, before a start: none may throw, trap, or create data.
+    @Test(.timeLimit(.minutes(1))) func lifecycleHooksAreSafeInAnyOrderAndWhenRepeated() async throws {
+        let services = try TestServices()
+        let module = NotesModule(context: services.context())
+        await module.appDidEnterBackground()
+        await module.appWillEnterForeground()
+        await module.didReceiveMemoryWarning()
+        #expect(!FileManager.default.fileExists(atPath: services.folder.notesFile.path))
+
+        try await module.start()
+        await module.appDidEnterBackground()
+        await module.appDidEnterBackground()
+        await module.appWillEnterForeground()
+        await module.didReceiveMemoryWarning()
+        await module.stop()
+        await module.appDidEnterBackground()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRealHostDeliversLifecycleEventsAndTheModuleStaysReady() async throws {
+        let folder = try TemporaryFolder()
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        await host.start(in: TestWorkspace(root: folder.url))
+        #expect(await eventually { host.health(id) == .ready })
+
+        await host.deliver(.didEnterBackground)
+        await host.deliver(.willEnterForeground)
+        await host.deliver(.didReceiveMemoryWarning)
+
+        #expect(host.health(id) == .ready)
+        await host.stopAll()
+    }
+
+    /// The screen model lives in the instance: building the screen again (every PIN lock does) hands the view the same
+    /// model with its draft, its loading is safe to repeat, and a stop lets it go.
+    @Test(.timeLimit(.minutes(1))) func rebuildingTheScreenKeepsTheModelAndItsDraftAndStopLetsItGo() async throws {
+        let folder = try TemporaryFolder()
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        await host.start(in: TestWorkspace(root: folder.url))
+        #expect(await eventually { host.health(id) == .ready })
+        let module = try #require(host.module(id) as? NotesModule)
+        await host.open(id)
+        let session = try #require(host.session(for: id))
+
+        _ = module.makeRootView(session: session)
+        let model = try #require(module.screen.current)
+        await model.refresh()
+        await model.create()
+        model.edit("Typed before the lock")
+        // What a lock does: the shell asks for the screen again, and its task refreshes again.
+        _ = module.makeRootView(session: session)
+        await module.screen.model(for: session).refresh()
+        await module.screen.model(for: session).refresh()
+
+        #expect(module.screen.current === model)
+        #expect(model.draft == "Typed before the lock")
+        #expect(model.editingID != nil)
+
+        await host.stopAll()
+        #expect(module.screen.current == nil)
+    }
+
+    /// The background hook writes the draft now: iOS may end the app without another call.
+    @Test(.timeLimit(.minutes(1))) func goingToTheBackgroundSavesTheDraftAtOnce() async throws {
+        let services = try TestServices()
+        let repository = InMemoryNotesRepository()
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, sleep: ManualSleep().sleep) }
+        try await module.start()
+        let model = module.screen.model(for: ModuleSession(id: "s1"))
+        await model.create()
+        model.edit("Before the background")
+
+        await module.appDidEnterBackground()
+
+        #expect(await repository.writes == ["Before the background"])
+        await module.stop()
+    }
+
+    /// A stop while a save waits for its pause: the draft is written during the stop, before the file closes, and nothing
+    /// is written after it (the waiting save finds the model closed, and the store refuses writes once closed).
+    @Test(.timeLimit(.minutes(1))) func stopWhileASaveIsQueuedSavesOnceAndWritesNothingAfter() async throws {
+        let services = try TestServices()
+        let repository = InMemoryNotesRepository()
+        let sleep = ManualSleep()
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, sleep: sleep.sleep) }
+        try await module.start()
+        let model = module.screen.model(for: ModuleSession(id: "s1"))
+        await model.create()
+        model.edit("Queued words")
+        #expect(await eventually { sleep.sleepCount == 1 })
+
+        await module.stop()
+        #expect(await repository.writes == ["Queued words"])
+        #expect(await repository.isClosed)
+
+        sleep.fire()
+        model.edit("After the stop")
+        await model.flush()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(await repository.writes == ["Queued words"], "No write after the stop")
+        #expect(module.screen.current == nil)
+    }
+
+    /// A write already under way when the stop comes finishes before the store closes: the stop waits for it.
+    @Test(.timeLimit(.minutes(1))) func aWriteUnderWayWhenTheStopComesFinishesBeforeTheClose() async throws {
+        let services = try TestServices()
+        let repository = InMemoryNotesRepository()
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, sleep: ManualSleep().sleep) }
+        try await module.start()
+        let model = module.screen.model(for: ModuleSession(id: "s1"))
+        await model.create()
+        model.edit("Mid-flight")
+        let writing = Mutex(false)
+        await repository.hold(.write) { writing.withLock { $0 = true } }
+        let flushing = Task { await model.flush() }
+        #expect(await eventually { writing.withLock { $0 } })
+
+        let stopping = Task { await module.stop() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await !repository.isClosed, "The stop waits for the write in progress")
+        await repository.release(.write)
+        await flushing.value
+        await stopping.value
+
+        #expect(await repository.writes == ["Mid-flight"])
+        #expect(await repository.isClosed)
+    }
+
+    /// The same on the real SQLite store: the draft queued behind its debounce is written by the stop, and the file is
+    /// unchanged by anything after the stop; the store itself refuses writes once stopped.
+    @Test(.timeLimit(.minutes(1))) func stopWithAQueuedSaveOnRealFilesLeavesTheFileUnchangedAfterwards() async throws {
+        let services = try TestServices()
+        let sleep = ManualSleep()
+        let module = NotesModule(context: services.context(), repository: SQLiteNotesRepository(directory: services.root)) { NotesScreenModel(repository: $0, sleep: sleep.sleep) }
+        try await module.start()
+        let model = module.screen.model(for: ModuleSession(id: "s1"))
+        await model.create()
+        let noteID = try #require(model.editingID)
+        model.edit("Saved by the stop")
+
+        await module.stop()
+        let afterStop = try Data(contentsOf: services.folder.notesFile)
+        sleep.fire()
+        model.edit("Too late")
+        await model.flush()
+        try await Task.sleep(for: .milliseconds(20))
+
+        await #expect(throws: NotesRepositoryError.closed) { try await module.repository.create(body: "Direct write") }
+        #expect(try Data(contentsOf: services.folder.notesFile) == afterStop)
+        let reopened = SQLiteNotesRepository(directory: services.root)
+        try await reopened.open()
+        #expect(try await reopened.note(id: noteID)?.body == "Saved by the stop")
+        await reopened.close()
+    }
+
+    /// ISA-69 review: a new session (the old one closed in Recents) replaces the model. The old model writes its draft
+    /// and closes as it goes, so the words typed in the last pause aren't lost, and its own debounce never writes again.
+    @Test(.timeLimit(.minutes(1))) func aNewSessionSavesTheOldSessionsDraftExactlyOnce() async throws {
+        let services = try TestServices()
+        let repository = InMemoryNotesRepository()
+        let sleep = ManualSleep()
+        let module = NotesModule(context: services.context(), repository: repository) { NotesScreenModel(repository: $0, sleep: sleep.sleep) }
+        try await module.start()
+        let old = module.screen.model(for: ModuleSession(id: "s1"))
+        await old.create()
+        old.edit("Typed just before closing")
+        #expect(await eventually { sleep.sleepCount == 1 })
+
+        let fresh = module.screen.model(for: ModuleSession(id: "s2"))
+        #expect(fresh !== old)
+        #expect(await eventuallyAsync { await repository.writes == ["Typed just before closing"] })
+        sleep.fire()
+        old.edit("After it was let go")
+        await old.flush()
+        try await Task.sleep(for: .milliseconds(20))
+
+        #expect(await repository.writes == ["Typed just before closing"], "Exactly one write")
+        await module.stop()
+    }
+
+    // MARK: Accounts and Clear Data
+
+    /// Two accounts, two workspaces, two storage roots: a note made in one never shows in the other, and is still there
+    /// when the first comes back.
+    @Test(.timeLimit(.minutes(1))) func aNoteInOneAccountNeverShowsInAnother() async throws {
+        let folderA = try TemporaryFolder("notes-account-a")
+        let folderB = try TemporaryFolder("notes-account-b")
+        let accountA = TestWorkspace(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", root: folderA.url)
+        let accountB = TestWorkspace(workspaceID: "01BX5ZZKBKACTAV9WEVGEMMVRZ", root: folderB.url)
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+
+        await host.start(in: accountA)
+        #expect(await eventually { host.health(id) == .ready })
+        let modelA = try await openScreen(host)
+        await modelA.create()
+        modelA.edit("Account A's secret")
+        await modelA.closeEditor()
+        #expect(modelA.notes.map(\.title) == ["Account A's secret"])
+        await host.stopAll()
+
+        await host.start(in: accountB)
+        #expect(await eventually { host.health(id) == .ready })
+        let modelB = try await openScreen(host)
+        await modelB.refresh()
+        #expect(modelB.notes.isEmpty)
+        modelB.query = "secret"
+        await modelB.refresh()
+        #expect(modelB.notes.isEmpty)
+        await host.stopAll()
+
+        await host.start(in: accountA)
+        #expect(await eventually { host.health(id) == .ready })
+        let againA = try await openScreen(host)
+        await againA.refresh()
+        #expect(againA.notes.map(\.title) == ["Account A's secret"])
+        await host.stopAll()
+    }
+
+    /// Clear Data: the host stops Notes (which closes its file), the workspace removes the folder, and the fresh instance
+    /// opens an empty store. Nothing is left under the old root, and the old instance writes nothing afterwards.
+    @Test(.timeLimit(.minutes(1))) func clearDataStartsAFreshEmptyStoreAndLeavesNothingBehind() async throws {
+        let folder = try TemporaryFolder()
+        let workspace = TestWorkspace(root: folder.url)
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        await host.start(in: workspace)
+        #expect(await eventually { host.health(id) == .ready })
+        let old = try #require(host.module(id) as? NotesModule)
+        let oldModel = try await openScreen(host)
+        await oldModel.create()
+        oldModel.edit("Clear me")
+        await oldModel.flush()
+
+        try await host.clearData(for: id)
+
+        #expect(await eventually { host.health(id) == .ready })
+        let fresh = try #require(host.module(id) as? NotesModule)
+        #expect(fresh !== old)
+        let freshModel = try await openScreen(host)
+        await freshModel.refresh()
+        #expect(freshModel.notes.isEmpty)
+        // The old instance can't write into the new store: its store refuses, and its model writes nothing.
+        await #expect(throws: NotesRepositoryError.closed) { try await old.repository.create(body: "Ghost note") }
+        oldModel.edit("Ghost write")
+        await oldModel.flush()
+        await freshModel.refresh()
+        #expect(freshModel.notes.isEmpty)
+        // Only the fresh store, in the current data folder; no clearing folder or journal left.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: workspace.modules.path) == [id.rawValue])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: workspace.folder(for: NotesModule.descriptor).path) == [NotesSchema.fileName])
+        await host.stopAll()
+    }
+
+    private func openScreen(_ host: ModuleHost) async throws -> NotesScreenModel {
+        await host.open(id)
+        let module = try #require(host.module(id) as? NotesModule)
+        let session = try #require(host.session(for: id))
+        _ = module.makeRootView(session: session)
+        return try #require(module.screen.current)
+    }
+}

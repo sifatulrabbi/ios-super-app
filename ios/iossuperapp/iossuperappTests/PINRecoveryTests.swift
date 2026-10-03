@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import ModuleKit
 import Synchronization
 import Testing
 @testable import iossuperapp

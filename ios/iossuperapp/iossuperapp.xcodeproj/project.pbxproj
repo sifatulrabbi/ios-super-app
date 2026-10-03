@@ -12,6 +12,7 @@
 		A17000000000000000000011 /* ModuleKit in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000021 /* ModuleKit */; };
 		A17000000000000000000012 /* ModuleHost in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000022 /* ModuleHost */; };
 		A17000000000000000000013 /* FixtureModule in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000023 /* FixtureModule */; };
+		A17000000000000000000014 /* NotesModule in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000024 /* NotesModule */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -65,6 +66,7 @@
 				A17000000000000000000011 /* ModuleKit in Frameworks */,
 				A17000000000000000000012 /* ModuleHost in Frameworks */,
 				A17000000000000000000013 /* FixtureModule in Frameworks */,
+				A17000000000000000000014 /* NotesModule in Frameworks */,
 			);
 		};
 		DC7C40A03067A33E00FBD935 /* Frameworks */ = {
@@ -124,6 +126,7 @@
 				A17000000000000000000021 /* ModuleKit */,
 				A17000000000000000000022 /* ModuleHost */,
 				A17000000000000000000023 /* FixtureModule */,
+				A17000000000000000000024 /* NotesModule */,
 			);
 			productName = iossuperapp;
 			productReference = DC7C40963067A33D00FBD935 /* iossuperapp.app */;
@@ -627,6 +630,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */;
 			productName = FixtureModule;
+		};
+		A17000000000000000000024 /* NotesModule */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */;
+			productName = NotesModule;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

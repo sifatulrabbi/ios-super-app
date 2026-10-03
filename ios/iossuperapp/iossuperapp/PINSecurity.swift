@@ -1,5 +1,6 @@
 import CommonCrypto
 import Foundation
+import ModuleKit
 import Security
 
 nonisolated protocol PINHashing: Sendable {
