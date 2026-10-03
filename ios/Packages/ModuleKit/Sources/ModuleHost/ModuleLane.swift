@@ -282,6 +282,8 @@ import ModuleKit
         }
         switch await work.result {
         case .success:
+            // Ready is published before `storageStarted` on purpose, so a slow removal of a migration's old copy never
+            // holds Home back. `readyShowsBeforeStorageStartedReturns` pins this order.
             set(.ready(module))
             // Only now may a migration's old copy go: the module has really started on the migrated data.
             await workspace.storageStarted(for: descriptor)
