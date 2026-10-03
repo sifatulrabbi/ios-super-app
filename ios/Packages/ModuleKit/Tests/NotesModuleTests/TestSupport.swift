@@ -1,0 +1,292 @@
+import Foundation
+import Synchronization
+import ModuleKit
+import ModuleHost
+@testable import NotesModule
+
+// In-memory stand-ins for the shell, built only from public API (as the template's are), plus the in-memory
+// `NotesRepository` the screen-model tests use.
+
+/// The shell's `module_settings` row for one module, in memory.
+final class MemorySettingsStorage: ModuleSettingsStorage {
+    private let stored: Mutex<StoredModuleSettings?>
+    init(_ initial: StoredModuleSettings? = nil) { stored = Mutex(initial) }
+    func load() async throws -> StoredModuleSettings? { stored.withLock { $0 } }
+    func save(_ settings: StoredModuleSettings) async throws { stored.withLock { $0 = settings } }
+    func save(_ settings: StoredModuleSettings, replacing expected: StoredModuleSettings) async throws -> Bool {
+        stored.withLock {
+            guard $0 == expected else { return false }
+            $0 = settings
+            return true
+        }
+    }
+}
+
+final class NoCapabilities: CapabilityBus {
+    func register<A: ModuleAction>(_ action: A.Type, handler: @escaping @Sendable (A.Input) async throws -> A.Output) async throws {}
+    func perform<A: ModuleAction>(_ action: A.Type, input: A.Input) async throws -> A.Output { throw CapabilityError.unavailable(A.id) }
+}
+
+/// Records posts, so a test can prove Notes posts nothing.
+final class RecordingNotifications: ModuleNotificationService {
+    private let posts = Mutex(0)
+    var postCount: Int { posts.withLock { $0 } }
+    func post(_ notification: ModuleNotification) async throws -> String {
+        posts.withLock { $0 += 1; return "N\($0)" }
+    }
+}
+
+/// Counts prompts, so a test can prove Notes never asks.
+final class RecordingPermissions: ModulePermissionService {
+    private let prompts = Mutex(0)
+    var promptCount: Int { prompts.withLock { $0 } }
+    func status(of permission: SystemPermission) async -> PermissionStatus { .notDetermined }
+    func request(_ permission: SystemPermission) async throws -> PermissionStatus {
+        prompts.withLock { $0 += 1 }
+        return .granted
+    }
+}
+
+/// A fresh temporary folder, removed when the test lets go of it.
+final class TemporaryFolder: Sendable {
+    let url: URL
+    init(_ label: String = "notes-tests") throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("\(label)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    var notesFile: URL { url.appendingPathComponent(NotesSchema.fileName) }
+}
+
+/// One module's services over a temporary storage root.
+final class TestServices {
+    let folder: TemporaryFolder
+    let notifications = RecordingNotifications()
+    let permissions = RecordingPermissions()
+    var root: URL { folder.url }
+
+    init() throws { folder = try TemporaryFolder() }
+
+    func context() -> ModuleContext {
+        let id = NotesModule.descriptor.id
+        return ModuleContext(
+            moduleID: id,
+            account: AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            storage: ModuleStorage(rootURL: root),
+            logger: ModuleLogger(subsystem: "tests", moduleID: id),
+            settings: ModuleSettings(storage: MemorySettingsStorage()),
+            capabilities: NoCapabilities(),
+            shell: ShellInteraction(setBadge: { _ in }, returnHome: {}),
+            notifications: notifications,
+            permissions: permissions
+        )
+    }
+}
+
+/// A workspace for a real `ModuleHost`: every module enabled, storage at `<root>/modules/<id>/data-v<N>`, and a Clear
+/// Data that does what the shell's does to the files: renames the module's folder out of use, then deletes it.
+final class TestWorkspace: ModuleWorkspace {
+    let account: AccountContext
+    let root: URL
+    let settings = MemorySettingsStorage()
+    var sessions: any ModuleSessionStore { OneSession() }
+
+    init(workspaceID: String = "01ARZ3NDEKTSV4RRFFQ69G5FAV", root: URL) {
+        account = AccountContext(workosUserID: "user_\(workspaceID.suffix(4))", workspaceID: workspaceID)
+        self.root = root
+    }
+
+    var modules: URL { root.appendingPathComponent("modules", isDirectory: true) }
+
+    func folder(for descriptor: ModuleDescriptor) -> URL {
+        modules.appendingPathComponent(descriptor.id.rawValue, isDirectory: true).appendingPathComponent("data-v\(descriptor.storageSchemaVersion)", isDirectory: true)
+    }
+
+    func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> { Set(descriptors.map(\.id)) }
+
+    func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL {
+        let folder = folder(for: descriptor)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { settings }
+    func setEnabled(_ enabled: Bool, for id: ModuleID) async throws {}
+
+    func clearData(for descriptor: ModuleDescriptor) async throws {
+        let folder = modules.appendingPathComponent(descriptor.id.rawValue, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        let clearing = modules.appendingPathComponent(".clearing-\(UUID().uuidString)-\(descriptor.id.rawValue)", isDirectory: true)
+        try FileManager.default.moveItem(at: folder, to: clearing)
+        try FileManager.default.removeItem(at: clearing)
+    }
+}
+
+struct OneSession: ModuleSessionStore {
+    func openSessions() async throws -> [ModuleSessionRecord] { [] }
+    func openOrReuse(for moduleID: ModuleID) async throws -> ModuleSessionRecord {
+        ModuleSessionRecord(id: "session-1", moduleID: moduleID, activityTitle: nil, lastActiveAtMilliseconds: 0)
+    }
+    func close(_ sessionID: String) async throws {}
+    func setActivityTitle(_ title: String?, for sessionID: String) async throws {}
+}
+
+/// The in-memory `NotesRepository`. Records each write, so a test can see what reached "storage" and when, and can hold a
+/// read, write or delete open (`hold(_:)`) to test what happens while one is under way.
+actor InMemoryNotesRepository: NotesRepository {
+    private enum State { case idle, open, closed }
+    private var state = State.idle
+    private var stored: [String: Note] = [:]
+    private var clock: Int64 = 1_000
+    private var counter = 0
+    /// Every body written by `updateBody`, in order.
+    private(set) var writes: [String] = []
+    /// Kinds of call that wait inside (after their first checks) until `release(_:)`.
+    enum Operation: Hashable { case read, write, delete }
+    private var holds: [Operation: @Sendable () -> Void] = [:]
+    private var held: [Operation: [CheckedContinuation<Void, Never>]] = [:]
+    /// When set, `delete` throws after its hold.
+    var deletesFail = false
+
+    init(notes: [Note] = []) {
+        for note in notes { stored[note.id] = note }
+    }
+
+    func open() throws {
+        if state == .closed { throw NotesRepositoryError.closed }
+        state = .open
+    }
+
+    func close() { state = .closed }
+
+    var isClosed: Bool { state == .closed }
+
+    private func ready() throws {
+        switch state {
+        case .idle: throw NotesRepositoryError.notOpen
+        case .closed: throw NotesRepositoryError.closed
+        case .open: return
+        }
+    }
+
+    private func tick() -> Int64 { clock += 1; return clock }
+
+    /// The next call of this kind waits inside until `release(_:)`; `started` runs when it starts waiting. Later calls
+    /// of that kind go straight through.
+    func hold(_ operation: Operation, started: @escaping @Sendable () -> Void = {}) {
+        holds[operation] = started
+    }
+
+    /// Lets the waiting call of this kind go on.
+    func release(_ operation: Operation) {
+        holds[operation] = nil
+        for continuation in held[operation] ?? [] { continuation.resume() }
+        held[operation] = nil
+    }
+
+    func setDeletesFail(_ fail: Bool) { deletesFail = fail }
+
+    private func waitIfHeld(_ operation: Operation) async {
+        guard let started = holds.removeValue(forKey: operation) else { return }
+        started()
+        await withCheckedContinuation { held[operation, default: []].append($0) }
+    }
+
+    /// Returns whatever matches when the read is answered, like a real store; a held read sees later changes.
+    func list(sortedBy sort: NoteSort) async throws -> [Note] {
+        try ready()
+        await waitIfHeld(.read)
+        try ready()
+        return sort.apply(Array(stored.values))
+    }
+
+    func search(_ text: String, sortedBy sort: NoteSort) async throws -> [Note] {
+        try ready()
+        await waitIfHeld(.read)
+        try ready()
+        guard !NotesSearch.isBlankQuery(text) else { return sort.apply(Array(stored.values)) }
+        return sort.apply(stored.values.filter { NotesSearch.matches($0.body, text) })
+    }
+
+    func note(id: String) async throws -> Note? {
+        try ready()
+        await waitIfHeld(.read)
+        try ready()
+        return stored[id]
+    }
+
+    func create(body: String) throws -> Note {
+        try ready()
+        counter += 1
+        let stamp = tick()
+        // Canonical-looking and increasing, like ULIDs.
+        let id = "01J" + String(repeating: "0", count: 23 - String(counter).count) + String(counter)
+        let note = Note(id: id, body: body, createdAtMilliseconds: stamp, updatedAtMilliseconds: stamp)
+        stored[id] = note
+        return note
+    }
+
+    func updateBody(id: String, to body: String) async throws -> Note {
+        try ready()
+        await waitIfHeld(.write)
+        // Checked again after the hold: a write that resumes after `close()` must fail, as the SQLite actor's would.
+        try ready()
+        guard var note = stored[id] else { throw NotesRepositoryError.notFound }
+        note.body = body
+        note.updatedAtMilliseconds = tick()
+        stored[id] = note
+        writes.append(body)
+        return note
+    }
+
+    struct DeleteFailed: Error {}
+
+    func delete(id: String) async throws {
+        try ready()
+        await waitIfHeld(.delete)
+        if deletesFail { throw DeleteFailed() }
+        stored[id] = nil
+    }
+}
+
+/// A debounce that waits until the test lets it go, so a test decides when "the wait ended".
+final class ManualSleep: Sendable {
+    private let waiting = Mutex<[CheckedContinuation<Void, any Error>]>([])
+    private let calls = Mutex(0)
+
+    var sleepCount: Int { calls.withLock { $0 } }
+
+    var sleep: @Sendable (Duration) async throws -> Void {
+        { [self] _ in
+            calls.withLock { $0 += 1 }
+            try await withCheckedThrowingContinuation { continuation in waiting.withLock { $0.append(continuation) } }
+        }
+    }
+
+    /// Ends every wait so far, as if the debounce ran out.
+    func fire() {
+        for continuation in waiting.withLock({ list in defer { list = [] }; return list }) { continuation.resume() }
+    }
+}
+
+/// Waits for a condition reached asynchronously, giving up after 30 seconds of wall-clock time or when the test is
+/// cancelled (ISA-47: generous because a full parallel run shares the main actor).
+@MainActor func eventually(_ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+    while ContinuousClock.now < deadline, !Task.isCancelled {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return condition()
+}
+
+/// The async form, for conditions read from an actor.
+@MainActor func eventuallyAsync(_ condition: () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+    while ContinuousClock.now < deadline, !Task.isCancelled {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return await condition()
+}
