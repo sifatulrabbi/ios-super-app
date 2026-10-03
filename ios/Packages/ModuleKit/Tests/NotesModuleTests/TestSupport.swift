@@ -403,7 +403,11 @@ extension ModuleSettings {
 /// test waits for to know a pending save was called off, instead of sleeping and hoping.
 final class ManualSleep: Sendable {
     private struct State {
-        var calls = 0
+        var lastID = 0
+        /// Waits that `fire()` can end (or that were already called off). Counted in the same lock that stores the
+        /// continuation, so a test that sees `sleepCount == n` and then fires really ends wait n (ISA-83: counting on entry
+        /// let `fire()` run before the wait was stored, and the save never woke).
+        var readyWaits = 0
         var cancelled = 0
         var waiting: [Int: CheckedContinuation<Void, any Error>] = [:]
         /// Cancelled before its continuation was stored.
@@ -413,16 +417,27 @@ final class ManualSleep: Sendable {
     }
 
     private let state = Mutex(State())
+    private let beforeWaiting: @Sendable () async -> Void
 
-    var sleepCount: Int { state.withLock { $0.calls } }
+    /// `beforeWaiting` runs after a wait has begun and before it is stored, for `ManualSleepTests` to hold a wait in that
+    /// gap. Other tests leave it empty.
+    init(beforeWaiting: @escaping @Sendable () async -> Void = {}) {
+        self.beforeWaiting = beforeWaiting
+    }
+
+    /// Waits that `fire()` can now end, plus waits that were called off before they were stored. A wait is counted only
+    /// once it is stored (or has ended with `CancellationError`), so after `sleepCount` reaches n, `fire()` ends wait n.
+    var sleepCount: Int { state.withLock { $0.readyWaits } }
     var cancelledCount: Int { state.withLock { $0.cancelled } }
 
     var sleep: @Sendable (Duration) async throws -> Void {
         { [self] _ in
-            let id = state.withLock { $0.calls += 1; return $0.calls }
+            let id = state.withLock { $0.lastID += 1; return $0.lastID }
+            await beforeWaiting()
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                     let early = state.withLock { state -> Bool in
+                        state.readyWaits += 1
                         if state.cancelledEarly.remove(id) != nil { return true }
                         state.waiting[id] = continuation
                         return false
