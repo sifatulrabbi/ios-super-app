@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import ModuleKit
 import ModuleHost
 
@@ -32,10 +33,10 @@ actor DiagnosticLog {
         static let sessionProblem = Code(constant: "session_problem")
         static let restoreSucceeded = Code(constant: "shell_restore_succeeded")
         static let restoreFailed = Code(constant: "shell_restore_failed")
-        /// A module's external cleanup threw while its account was being erased.
+        /// A module's external cleanup threw, during an account erase or a Clear Data.
         static let externalCleanupFailed = Code(constant: "external_cleanup_failed")
-        /// The erase stopped waiting for a module's external cleanup and cancelled it. It may still finish later, so this
-        /// doesn't mean the cleanup never ran or that the data is still there.
+        /// The erase or Clear Data stopped waiting for a module's external cleanup and cancelled it. It may still finish
+        /// later, so this doesn't mean the cleanup never ran or that the data is still there.
         static let externalCleanupTimedOut = Code(constant: "external_cleanup_timed_out")
         /// Forgot PIN verified the code but the new PIN was not saved (or this session's account didn't match).
         static let pinRecoverySaveFailed = Code(constant: "pin_recovery_save_failed")
@@ -124,9 +125,35 @@ actor DiagnosticLog {
         try? handle.write(contentsOf: line)
     }
 
+    /// How both callers of a module's external cleanup, the account erase and Clear Data, log one that didn't finish: a
+    /// warning in the module category with the module ID and the outcome's code, nothing the module or its error said.
+    /// `workspaceID` is nil for an erase (the account's entries are purged right after) and the account's for Clear Data,
+    /// so it shows in that account's Diagnostics.
+    func recordExternalCleanupProblem(_ problem: ModuleHost.ExternalCleanupProblem, moduleID: ModuleID, workspaceID: String?) {
+        record(.warning, .module, Code(problem), moduleID: moduleID, workspaceID: workspaceID)
+    }
+
+    /// The last write queued by `post`. Each one waits for the one before, and a purge waits for all of them.
+    private let posted = Mutex<Task<Void, Never>?>(nil)
+
+    /// Queues a write for a caller that can't wait, such as the host's synchronous reports. Writes run in the order
+    /// posted, and `purge` waits for every one posted before it, so an erased account's entry can never land after its
+    /// purge (ISA-68 review).
+    nonisolated func post(_ write: @escaping @Sendable (isolated DiagnosticLog) async -> Void) {
+        posted.withLock { tail in
+            let previous = tail
+            tail = Task {
+                await previous?.value
+                await write(self)
+            }
+        }
+    }
+
     /// Removes one account's entries, for erasing it: each file is rewritten without them. Lines that can't be read
     /// can't be attributed to anyone, so they are dropped too rather than kept on the chance they were this account's.
-    func purge(workspaceID: String) {
+    /// Writes posted before it land first.
+    func purge(workspaceID: String) async {
+        await posted.withLock { $0 }?.value
         let decoder = JSONDecoder()
         for file in [previous, current] {
             guard let data = try? Data(contentsOf: file) else { continue }

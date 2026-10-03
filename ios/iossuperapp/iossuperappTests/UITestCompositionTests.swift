@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import Testing
+import ModuleKit
 @testable import iossuperapp
 
 /// The UI-test seams that write to disk, checked without launching the app.
@@ -32,6 +33,16 @@ import Testing
         UITestComposition.seedOldFixtureData(rootURL: root, workspaceID: Self.workspaceID)
 
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixtureFolder(root).path) == ["data-v2"])
+    }
+
+    /// `-ui-test-fixture-cleanup failOnce`: the first run throws, every later one succeeds.
+    @Test(.timeLimit(.minutes(1))) func theFailOnceCleanupThrowsOnlyTheFirstTime() async throws {
+        let cleanup = UITestComposition.failOnceCleanup()
+        let account = AccountContext(workosUserID: "ui-test-user", workspaceID: Self.workspaceID)
+
+        await #expect(throws: FixtureCleanupFailed.self) { try await cleanup(account) }
+        try await cleanup(account)
+        try await cleanup(account)
     }
 }
 #endif

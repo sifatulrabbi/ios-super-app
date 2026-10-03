@@ -500,6 +500,37 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.buttons["fixtureIncrement"], "Add 1"), "Its settings are back to the defaults")
     }
 
+    /// ISA-68: a failed external cleanup used to be swallowed. Settings now says the rest wasn't removed, clearing again
+    /// retries it and the message goes, and Diagnostics lists the failure once, by code.
+    @MainActor
+    func testAFailedExternalCleanupIsShownAndLoggedAndClearingAgainRetriesIt() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286", extraArguments: ["-ui-test-fixture-cleanup", "failOnce"])
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        app.buttons["shellSettings"].tap()
+        let clear = app.buttons["moduleClearData.dev.fixture"]
+        let alert = app.alerts["Clear Fixture data?"]
+        let problem = app.staticTexts["settingsProblem"]
+
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Clear data"].tap()
+        XCTAssertTrue(waitForLabel(problem, "Fixture data was cleared, but some of its data stored elsewhere on this iPhone could not be removed. Clear again to retry."))
+
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: clear)], timeout: 10), .completed)
+        clear.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Clear data"].tap()
+        XCTAssertTrue(problem.waitForNonExistence(timeout: 10), "The retry succeeded, so the message is gone")
+
+        app.buttons["settingsDiagnostics"].tap()
+        let logged = app.staticTexts.matching(identifier: "diagnosticsRecentError").matching(NSPredicate(format: "label == %@", "module: external_cleanup_failed"))
+        for _ in 0..<4 where !logged.firstMatch.exists { app.swipeUp() }
+        XCTAssertTrue(logged.firstMatch.waitForExistence(timeout: 5), "The failure is listed under Recent errors")
+        XCTAssertEqual(logged.count, 1, "Only the failed run is logged")
+    }
+
     @MainActor
     func testTheFixturePostsANotificationAndHomeShowsTheUnreadCountUntilItIsRead() throws {
         let app = XCUIApplication()

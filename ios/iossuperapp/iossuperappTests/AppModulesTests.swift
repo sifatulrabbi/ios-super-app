@@ -12,4 +12,12 @@ struct AppModulesTests {
     @Test func debugBuildsIncludeTheFixture() {
         #expect(AppModules.registry().descriptors.map(\.id) == [ModuleID("dev.fixture")])
     }
+
+    /// The fixture keeps nothing outside its folder; only the UI-test seam gives it a cleanup (ISA-68).
+    @Test func theFixtureHasNoExternalCleanupUnlessATestGivesItOne() {
+        #expect(AppModules.entries().allSatisfy { $0.cleanupExternalData == nil })
+        var options = AppModules.Options()
+        options.fixtureCleanup = { _ in }
+        #expect(AppModules.entries(options).first?.cleanupExternalData != nil)
+    }
 }

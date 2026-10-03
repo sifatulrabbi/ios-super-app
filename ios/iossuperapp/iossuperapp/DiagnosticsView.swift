@@ -174,9 +174,17 @@ struct ClearModuleDataButton: View {
                 problem = "Still clearing \(descriptor.displayName) data. It will start again when that's done."
             } catch ModuleHost.ClearDataError.interrupted {
                 problem = "Clearing \(descriptor.displayName) data was interrupted. Nothing was removed."
+            } catch ModuleHost.ClearDataError.externalCleanupIncomplete {
+                // The host already reported it, and Diagnostics lists it; clearing again retries the part that failed.
+                problem = Self.externalCleanupMessage(descriptor.displayName)
             } catch {
                 problem = "Could not clear \(descriptor.displayName) data."
             }
         }
+    }
+
+    /// The module's own data is gone and it restarted; only what it keeps elsewhere for the account may remain.
+    static func externalCleanupMessage(_ name: String) -> String {
+        "\(name) data was cleared, but some of its data stored elsewhere on this iPhone could not be removed. Clear again to retry."
     }
 }

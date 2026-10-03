@@ -66,6 +66,23 @@ struct DiagnosticLogTests {
         #expect(await log.recent(minimumLevel: .debug, limit: 100, workspaceID: Self.workspaceID).allSatisfy { $0.workspaceID == nil })
     }
 
+    /// ISA-68 review: the host's reports are written from tasks the report starts, and an erase purges right after. A
+    /// purge now waits for every entry posted before it, so none of them lands after it and outlives the account.
+    @Test(.timeLimit(.minutes(1))) func everyEntryPostedBeforeAPurgeIsPurged() async {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = DiagnosticLog(directory: directory)
+
+        for _ in 0..<50 {
+            log.post { await $0.recordExternalCleanupProblem(.failed, moduleID: ModuleID("dev.fixture"), workspaceID: Self.workspaceID) }
+        }
+        log.post { await $0.recordExternalCleanupProblem(.timedOut, moduleID: ModuleID("dev.fixture"), workspaceID: Self.otherWorkspaceID) }
+        await log.purge(workspaceID: Self.workspaceID)
+
+        #expect(await log.recent(minimumLevel: .debug, limit: 100, workspaceID: Self.workspaceID).isEmpty)
+        #expect(await log.recent(minimumLevel: .debug, limit: 100, workspaceID: Self.otherWorkspaceID).count == 1, "Another account's entry is kept")
+    }
+
     @Test func anInvalidModuleOrWorkspaceIDIsDroppedNotWritten() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
