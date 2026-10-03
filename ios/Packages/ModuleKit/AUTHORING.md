@@ -243,7 +243,8 @@ public static func migrate(from version: Int, payload: Data) throws -> Data {
 
 - `setBadge` shows a count on the Home tile; nil or zero clears it ([ModuleLane.swift:231](Sources/ModuleHost/ModuleLane.swift#L231)).
 - `returnHome` closes your screen.
-- `setActivityTitle` sets your Recents title.
+- `setActivityTitle` sets your Recents title. Activity titles show only inside the app, in Recents behind the PIN, so your module's own content is fine there (Notes shows "Editing: <the note's first line>"), but never a secret: no tokens, PINs, or codes. Notification titles and bodies are different, because iOS can show them on the lock screen; see [Notifications and permissions](#notifications-and-permissions).
+- **The shell bar and the keyboard (a shell-wide decision, ISA-70).** The shell bar sits below your screen, never over it, and while a software keyboard is up the bar hides, so the text being typed and the caret stay visible without padding of your own ([ShellView.swift](../../iossuperapp/iossuperapp/ShellView.swift), [ShellKeyboard.swift](../../iossuperapp/iossuperapp/ShellKeyboard.swift)). A hardware keyboard's shortcut bar doesn't hide it. While the bar is hidden, Home and Recents are out of reach, so **any module with text input must let the user dismiss the keyboard**: `.scrollDismissesKeyboard(.interactively)` on a scrolling text view (Notes' editor), or a Done button. Putting the keyboard away brings the bar back.
 - `requestFullScreen` hides the shell bar, but only while your screen is the open one ([ModuleHost.swift:357](Sources/ModuleHost/ModuleHost.swift#L357)). It ends whenever your screen closes, and the user can always bring the bar back ([ModuleHost.swift:323](Sources/ModuleHost/ModuleHost.swift#L323)). `isFullScreen` says whether it is on now; read it rather than remembering what you asked for.
 
 ## Notifications and permissions
@@ -297,7 +298,8 @@ Rules:
 - Don't read or write outside your storage root, and don't keep account data in `UserDefaults`. If you must store something outside the root, add `cleanupExternalData`.
 - Don't overwrite data you failed to read.
 - Don't prompt for permissions in `start()` or before the user asks for the feature.
-- Don't put secrets or private content in logs, error messages, notification text, destinations, or activity titles.
+- Don't put secrets or private content in logs, error messages, notification titles and bodies (iOS can show them on the lock screen), or destinations.
+- Don't put secrets (tokens, PINs, codes) in activity titles. Your module's own content is fine there: titles show only inside the app, in Recents behind the PIN.
 - Don't put a settings version on the descriptor, or write a settings migration that depends on anything but its input bytes.
 
 ## Testing a module
