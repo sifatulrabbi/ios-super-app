@@ -1,13 +1,14 @@
 import Foundation
 import ModuleKit
 import ModuleHost
+import BrowserModule
 import NotesModule
 #if FIXTURE_MODULE
 import FixtureModule
 #endif
 
-/// The modules compiled into this build. Notes ships in every build. The fixture is present only when `FIXTURE_MODULE`
-/// is set (Debug), so a Release build ships Notes alone.
+/// The modules compiled into this build. The Browser and Notes ship in every build. The fixture is present only when
+/// `FIXTURE_MODULE` is set (Debug), so a Release build ships the Browser and Notes alone.
 enum AppModules {
     struct Options {
         #if FIXTURE_MODULE
@@ -21,8 +22,13 @@ enum AppModules {
     /// The product modules every build ships, Release included. Keep this free of `#if`, so a test in any build proves
     /// what Release gets.
     nonisolated static func shippedEntries() -> [ModuleEntry] {
-        // Notes keeps everything under its storage root, so it has no external cleanup.
-        [ModuleEntry(descriptor: NotesModule.descriptor, storageMigration: NotesModule.storageMigration, cleanupExternalData: nil) { NotesModule(context: $0) }]
+        [
+            // The Browser's per-account WebKit store lives outside its storage root, so Clear Data and the account erase
+            // remove it through its cleanup (ISA-74).
+            ModuleEntry(descriptor: BrowserModule.descriptor, storageMigration: nil, cleanupExternalData: BrowserModule.cleanupExternalData) { BrowserModule(context: $0) },
+            // Notes keeps everything under its storage root, so it has no external cleanup.
+            ModuleEntry(descriptor: NotesModule.descriptor, storageMigration: NotesModule.storageMigration, cleanupExternalData: nil) { NotesModule(context: $0) },
+        ]
     }
 
     /// `shippedEntries()`, plus the fixture in Debug.

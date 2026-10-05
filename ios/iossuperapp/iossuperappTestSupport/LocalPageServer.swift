@@ -1,0 +1,136 @@
+import Foundation
+import Network
+
+/// A tiny HTTP/1.1 server on 127.0.0.1 for the Browser's tests (ISA-74), shared by the hosted tests and the UI tests, so
+/// neither needs the internet. The simulator's app and the test runner share the Mac's network, so a page served here
+/// loads in the app's web view. Pages:
+///
+/// - `/one` and `/two`: titled "Page one" and "Page two", each linking to the other ("Go to page two", "Go to page one").
+/// - `/set-cookie?name=N&value=V`: sets the cookie `N=V` for a day and shows "Cookie set".
+/// - `/show-cookie`: shows the `Cookie` header it received ("Cookie: N=V"), or "Cookie: none".
+///
+/// Every response closes its connection. Plain http on loopback, so it shows the Browser loading pages, not App
+/// Transport Security (which doesn't apply to loopback).
+final class LocalPageServer: @unchecked Sendable {
+    struct StartFailed: Error {}
+
+    let port: UInt16
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "LocalPageServer")
+
+    /// Starts listening; `port` 0 picks a free one. A fixed port lets a test stop the server and start it again at the
+    /// same address.
+    init(port: UInt16 = 0) throws {
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any)
+        let listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        let cancelled = DispatchSemaphore(value: 0)
+        let failed = LockedFlag(false)
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.signal()
+            case .failed:
+                failed.set(true)
+                ready.signal()
+            case .cancelled:
+                failed.set(true)
+                ready.signal()
+                cancelled.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { connection in Self.serve(connection, on: DispatchQueue(label: "LocalPageServer.connection")) }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 10) == .success, !failed.get(), let bound = listener.port?.rawValue else {
+            listener.cancel()
+            throw StartFailed()
+        }
+        self.listener = listener
+        self.port = bound
+        self.cancelled = cancelled
+    }
+
+    private let cancelled: DispatchSemaphore
+    private let stopped = LockedFlag(false)
+
+    deinit { listener.cancel() }
+
+    func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
+
+    /// Stops listening and returns once the listener has let go of its port, so a server started next on the same port
+    /// binds at once. Safe to repeat.
+    func stop() {
+        guard !stopped.get() else { return }
+        stopped.set(true)
+        listener.cancel()
+        _ = cancelled.wait(timeout: .now() + 10)
+    }
+
+    private static func serve(_ connection: NWConnection, on queue: DispatchQueue) {
+        connection.start(queue: queue)
+        receive(connection, buffer: Data())
+    }
+
+    private static func receive(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+            var buffer = buffer
+            if let data { buffer.append(data) }
+            if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
+                respond(to: head, on: connection)
+            } else if isComplete || error != nil {
+                connection.cancel()
+            } else {
+                receive(connection, buffer: buffer)
+            }
+        }
+    }
+
+    private static func respond(to head: String, on connection: NWConnection) {
+        let lines = head.components(separatedBy: "\r\n")
+        let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+        let components = URLComponents(string: target)
+        let path = components?.path ?? "/"
+        let cookie = lines.dropFirst().first { $0.lowercased().hasPrefix("cookie:") }.map { String($0.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespaces) }
+        var status = "200 OK"
+        var extraHeaders: [String] = []
+        let body: String
+        switch path {
+        case "/one":
+            body = page("Page one", link: ("/two", "Go to page two"))
+        case "/two":
+            body = page("Page two", link: ("/one", "Go to page one"))
+        case "/set-cookie":
+            let items = components?.queryItems ?? []
+            let name = items.first { $0.name == "name" }?.value ?? "isa74"
+            let value = items.first { $0.name == "value" }?.value ?? "set"
+            extraHeaders.append("Set-Cookie: \(name)=\(value); Path=/; Max-Age=86400")
+            body = page("Cookie set", link: nil)
+        case "/show-cookie":
+            body = page("Cookie: \(cookie ?? "none")", link: nil)
+        default:
+            status = "404 Not Found"
+            body = page("Not found", link: nil)
+        }
+        let bytes = Data(body.utf8)
+        let response = (["HTTP/1.1 \(status)", "Content-Type: text/html; charset=utf-8", "Content-Length: \(bytes.count)", "Cache-Control: no-store", "Connection: close"] + extraHeaders)
+            .joined(separator: "\r\n") + "\r\n\r\n"
+        connection.send(content: Data(response.utf8) + bytes, completion: .contentProcessed { _ in connection.cancel() })
+    }
+
+    private static func page(_ title: String, link: (href: String, text: String)?) -> String {
+        let anchor = link.map { "<p><a href=\"\($0.href)\">\($0.text)</a></p>" } ?? ""
+        return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>\(title)</title></head><body><h1>\(title)</h1>\(anchor)</body></html>"
+    }
+}
+
+/// A flag set on the listener's queue and read on the test's.
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+    init(_ value: Bool) { self.value = value }
+    func set(_ newValue: Bool) { lock.withLock { value = newValue } }
+    func get() -> Bool { lock.withLock { value } }
+}

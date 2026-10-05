@@ -1,0 +1,60 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+typealias PlatformView = UIView
+#else
+import AppKit
+typealias PlatformView = NSView
+#endif
+
+/// What the screen shows about its page.
+struct BrowserPageState: Equatable, Sendable {
+    var url: URL?
+    var title = ""
+    var canGoBack = false
+    var canGoForward = false
+    var isLoading = false
+    /// 0 to 1, while `isLoading`.
+    var progress = 0.0
+}
+
+/// What a page tells its screen.
+enum BrowserPageEvent: Equatable, Sendable {
+    /// The address, title, history, or loading progress changed.
+    case stateChanged(BrowserPageState)
+    /// A navigation began, so an earlier failure no longer applies.
+    case started
+    /// A navigation failed. `failingURL` is what Retry loads.
+    case failed(BrowserLoadFailure, failingURL: URL?)
+}
+
+/// One tab's web content. The real one wraps a `WKWebView` (`WebKitBrowserPage`); tests use a fake, so the screen and the
+/// module are tested without WebKit.
+@MainActor protocol BrowserPage: AnyObject {
+    var state: BrowserPageState { get }
+    var onEvent: ((BrowserPageEvent) -> Void)? { get set }
+    /// The view to show, or nil once the page is closed.
+    var hostView: PlatformView? { get }
+    func load(_ url: URL)
+    func goBack()
+    func goForward()
+    func reload()
+    func stopLoading()
+    /// Pauses audio and video, for when the screen goes away (Home, Recents, a lock).
+    func pauseMedia()
+    /// Stops the page for good and lets its web view go, so the data store can be removed. Safe to repeat.
+    func close()
+}
+
+enum BrowserEngineError: Error, Equatable {
+    /// `shutDown()` ran: the module stopped, and no page may reopen the account's store.
+    case shutDown
+}
+
+/// Makes pages on the account's data store. Built in the module's `init`, so it holds only the store's identifier until
+/// the first page needs the store.
+@MainActor protocol BrowserEngine: AnyObject, Sendable {
+    func makePage() throws -> any BrowserPage
+    /// Closes every page it made and lets the store go. After this `makePage()` throws. Safe to repeat.
+    func shutDown()
+}
