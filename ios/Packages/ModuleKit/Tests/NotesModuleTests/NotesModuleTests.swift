@@ -348,6 +348,9 @@ import ModuleHost
         let fresh = module.screen.model(for: ModuleSession(id: "s2"))
         #expect(fresh !== old)
         #expect(await eventuallyAsync { await repository.writes == ["Typed just before closing"] })
+        // ISA-84: wait for `willDrop` to finish, not only its write. It closes the model after the write lands, and an
+        // edit in that gap scheduled a second write (failed about 1 run in 16).
+        #expect(await eventually { old.closed })
         sleep.fire()
         old.edit("After it was let go")
         await old.flush()
