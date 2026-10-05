@@ -4,6 +4,11 @@
 <dict>
 	<key>APIHostname</key>
 	<string>$(API_HOSTNAME)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

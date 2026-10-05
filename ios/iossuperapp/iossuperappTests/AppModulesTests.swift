@@ -11,19 +11,21 @@ struct AppModulesTests {
 
     /// What every build ships, Release included: `shippedEntries()` has no `#if`, so this holds whatever the build's flags.
     /// (`scripts/check-release-config.sh` proves only that the Release build compiles and is configured.)
-    @Test func everyBuildShipsNotes() {
-        #expect(AppModules.shippedEntries().map(\.descriptor.id) == [ModuleID("core.notes")])
-        #expect(AppModules.entries().prefix(1).map(\.descriptor.id) == [ModuleID("core.notes")], "entries() starts with what ships")
+    @Test func everyBuildShipsTheBrowserAndNotes() {
+        let shipped = [ModuleID("core.browser"), ModuleID("core.notes")]
+        #expect(AppModules.shippedEntries().map(\.descriptor.id) == shipped)
+        #expect(AppModules.entries().prefix(2).map(\.descriptor.id) == shipped, "entries() starts with what ships")
     }
 
     /// In display-name order, the order the registry sorts into. This test runs in Debug, where the fixture is added.
-    @Test func debugBuildsIncludeTheFixtureAndNotes() {
-        #expect(AppModules.registry().descriptors.map(\.id) == [ModuleID("dev.fixture"), ModuleID("core.notes")])
+    @Test func debugBuildsIncludeTheBrowserTheFixtureAndNotes() {
+        #expect(AppModules.registry().descriptors.map(\.id) == [ModuleID("core.browser"), ModuleID("dev.fixture"), ModuleID("core.notes")])
     }
 
-    /// Neither module keeps anything outside its folder; only the UI-test seam gives the fixture a cleanup (ISA-68).
-    @Test func noModuleHasAnExternalCleanupUnlessATestGivesTheFixtureOne() {
-        #expect(AppModules.entries().allSatisfy { $0.cleanupExternalData == nil })
+    /// Only the Browser keeps something outside its folder (its WebKit store, ISA-74); otherwise only the UI-test seam
+    /// gives the fixture a cleanup (ISA-68).
+    @Test func onlyTheBrowserHasAnExternalCleanupUnlessATestGivesTheFixtureOne() {
+        #expect(AppModules.entries().filter { $0.cleanupExternalData != nil }.map(\.descriptor.id) == [ModuleID("core.browser")])
         var options = AppModules.Options()
         options.fixtureCleanup = { _ in }
         let entries = AppModules.entries(options)
