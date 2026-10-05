@@ -185,6 +185,7 @@ import ModuleHost
         await module.appDidEnterBackground()
         await module.appWillEnterForeground()
         await module.didReceiveMemoryWarning()
+        await module.sessionDidClose("never-opened")
         #expect(!FileManager.default.fileExists(atPath: services.folder.notesFile.path))
 
         try await module.start()
@@ -192,8 +193,11 @@ import ModuleHost
         await module.appDidEnterBackground()
         await module.appWillEnterForeground()
         await module.didReceiveMemoryWarning()
+        await module.sessionDidClose("never-opened")
+        await module.sessionDidClose("never-opened")
         await module.stop()
         await module.appDidEnterBackground()
+        await module.sessionDidClose("never-opened")
     }
 
     @Test(.timeLimit(.minutes(1))) func aRealHostDeliversLifecycleEventsAndTheModuleStaysReady() async throws {
@@ -358,6 +362,43 @@ import ModuleHost
 
         #expect(await repository.writes == ["Typed just before closing"], "Exactly one write")
         await module.stop()
+    }
+
+    /// ISA-84: a session closed from Recents is let go right then: the shell's `sessionDidClose` runs the model's
+    /// `willDrop`, which writes the draft still waiting for its pause and closes the model, without waiting for the next
+    /// open or the module's stop.
+    @Test(.timeLimit(.minutes(1))) func aSessionClosedFromRecentsFlushesItsDraftRightThen() async throws {
+        let folder = try TemporaryFolder()
+        let repository = InMemoryNotesRepository()
+        let sleep = ManualSleep()
+        let entry = ModuleEntry(descriptor: NotesModule.descriptor, storageMigration: NotesModule.storageMigration) {
+            NotesModule(context: $0, repository: repository) { NotesScreenModel(repository: $0, shell: $1, settings: $2, sleep: sleep.sleep) }
+        }
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        await host.start(in: TestWorkspace(root: folder.url))
+        #expect(await eventually { host.health(id) == .ready })
+        let module = try #require(host.module(id) as? NotesModule)
+        await host.open(id)
+        let session = try #require(host.session(for: id))
+        let model = module.screen.model(for: session)
+        await model.create()
+        model.edit("Typed just before closing")
+        #expect(await eventually { sleep.sleepCount == 1 })
+        #expect(await repository.writes.isEmpty, "Still waiting for its pause")
+
+        await host.closeSession(session.id)
+        // A barrier: this hook runs after the close's in the module's lane.
+        await host.deliver(.didReceiveMemoryWarning)
+
+        #expect(await repository.writes == ["Typed just before closing"])
+        #expect(model.closed, "willDrop finished before the hook returned")
+        #expect(module.screen.current == nil)
+        #expect(host.health(id) == .ready, "The module keeps running")
+        sleep.fire()
+        model.edit("After it was let go")
+        await model.flush()
+        #expect(await repository.writes == ["Typed just before closing"], "The closed model writes nothing more")
+        await host.stopAll()
     }
 
     /// ISA-70: the module's own model (no test `makeModel`) reaches the context's shell, so the Recents title and full
