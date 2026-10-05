@@ -1,0 +1,82 @@
+import Foundation
+import WebKit
+
+/// Why a page couldn't load, without the address or any other data, so it is safe to show and to keep.
+enum BrowserLoadFailure: Equatable, Sendable {
+    case offline
+    case hostNotFound
+    case cannotConnect
+    case timedOut
+    case secureConnectionFailed
+    /// The page's web content process ended twice before the page could finish loading, so it isn't reloaded again on
+    /// its own.
+    case pageCrashed
+    case other
+
+    var message: String {
+        switch self {
+        case .offline: "You're offline."
+        case .hostNotFound: "This site couldn't be found."
+        case .cannotConnect: "This site couldn't be reached."
+        case .timedOut: "This site took too long to answer."
+        case .secureConnectionFailed: "A secure connection to this site couldn't be made."
+        case .pageCrashed: "This page stopped working."
+        case .other: "This page couldn't be opened."
+        }
+    }
+}
+
+/// The decisions the WebKit delegates forward to, kept apart so they can be tested without a web view.
+enum BrowserPolicy {
+    /// The Browser never uses the camera or microphone in B1, and the app has no usage descriptions for them. A delegate
+    /// must answer: without one WebKit's default is to prompt, and capturing without a usage description ends the app.
+    static let mediaCapture = WKPermissionDecision.deny
+
+    /// Device motion and orientation are denied too, so a page never prompts for them.
+    static let motionAndOrientation = WKPermissionDecision.deny
+
+    /// `URLCredentialStorage` is shared by the whole app, not kept per data store, so the Browser never answers a
+    /// challenge with a credential of its own, and never saves one with `.permanent` persistence (which every account
+    /// would then send). WebKit's default handling decides.
+    static let authChallenge = URLSession.AuthChallengeDisposition.performDefaultHandling
+
+    /// What a navigation may load. Phone, mail, App Store and custom-app links are cancelled in B1 (they would leave the
+    /// app or do nothing), as are `file:` URLs. `data:` and `blob:` stay for frames and downloads the page makes itself.
+    static func allowsNavigation(to url: URL?) -> Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+        return ["http", "https", "about", "data", "blob"].contains(scheme)
+    }
+
+    /// B1 has one tab, so a request for a new window (`target=_blank`, `window.open`) loads in the same one, when its
+    /// address may load at all.
+    static func loadsNewWindowInPlace(_ url: URL?) -> Bool {
+        allowsNavigation(to: url)
+    }
+
+    /// A failed navigation as the screen shows it, or nil when it isn't a failure to show: a load that was stopped
+    /// (`NSURLErrorCancelled`) or a navigation the policy cancelled ("frame load interrupted", WebKit's 102).
+    static func loadFailure(from error: any Error) -> BrowserLoadFailure? {
+        let error = error as NSError
+        if error.domain == NSURLErrorDomain {
+            switch error.code {
+            case NSURLErrorCancelled: return nil
+            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff: return .offline
+            case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return .hostNotFound
+            case NSURLErrorCannotConnectToHost: return .cannotConnect
+            case NSURLErrorTimedOut: return .timedOut
+            case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+                 NSURLErrorServerCertificateNotYetValid, NSURLErrorServerCertificateHasUnknownRoot, NSURLErrorClientCertificateRejected,
+                 NSURLErrorClientCertificateRequired, NSURLErrorAppTransportSecurityRequiresSecureConnection:
+                return .secureConnectionFailed
+            default: return .other
+            }
+        }
+        if error.domain == "WebKitErrorDomain", error.code == 102 { return nil }
+        return .other
+    }
+
+    /// The address that failed, so Retry loads it rather than the page shown before it.
+    static func failingURL(of error: any Error) -> URL? {
+        (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
+    }
+}

@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "FixtureModule", targets: ["FixtureModule"]),
         .library(name: "TemplateModule", targets: ["TemplateModule"]),
         .library(name: "NotesModule", targets: ["NotesModule"]),
+        .library(name: "BrowserModule", targets: ["BrowserModule"]),
     ],
     dependencies: [
         // Pinned exactly like the app's (project.pbxproj), so `swift test` here builds the GRDB the app ships, and the
@@ -32,10 +33,16 @@ let package = Package(
         .target(name: "NotesContracts", dependencies: ["ModuleKit"]),
         // The first product module: plain-text notes in one SQLite file under its storage root.
         .target(name: "NotesModule", dependencies: ["ModuleKit", "NotesContracts", .product(name: "GRDB", package: "GRDB.swift")]),
+        // The web browser: one tab on a WebKit data store of its own for each account (ISA-74). It keeps nothing under its
+        // storage root yet; the store lives with WebKit, so it has an external cleanup.
+        .target(name: "BrowserModule", dependencies: ["ModuleKit"]),
         .testTarget(name: "ModuleKitTests", dependencies: ["ModuleKit", "ModuleHost", "FixtureModule", "NotesContracts"]),
         .testTarget(name: "TemplateModuleTests", dependencies: ["ModuleKit", "ModuleHost", "TemplateModule"]),
         // Only the contract, so these tests prove a caller needs nothing else.
         .testTarget(name: "NotesContractsTests", dependencies: ["ModuleKit", "NotesContracts"]),
+        // No web views here: pages and the store directory are behind fakes, and web views and stores run in the app's
+        // tests. The one exception is the cold-start exit tests, which call WebKit's static store calls in a child process.
+        .testTarget(name: "BrowserModuleTests", dependencies: ["ModuleKit", "ModuleHost", "BrowserModule"]),
         .testTarget(name: "NotesModuleTests", dependencies: ["ModuleKit", "ModuleHost", "NotesModule", "NotesContracts", .product(name: "GRDB", package: "GRDB.swift")]),
     ]
 )
