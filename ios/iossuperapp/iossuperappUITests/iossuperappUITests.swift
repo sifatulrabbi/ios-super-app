@@ -1157,6 +1157,178 @@ final class IOSSuperAppUITests: XCTestCase {
         open.tap()
     }
 
+    // MARK: Browser (ISA-74). Pages come from `LocalPageServer` on 127.0.0.1, so these need no internet.
+
+    @MainActor
+    private func openBrowser(_ app: XCUIApplication) {
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.browser"], "Ready"))
+        let open = app.buttons["moduleOpen.core.browser"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(app.textFields["browserAddress"].waitForExistence(timeout: 10))
+    }
+
+    /// Clears the address bar, types `url` and presses Go.
+    @MainActor
+    private func browse(_ app: XCUIApplication, to url: URL) {
+        let address = app.textFields["browserAddress"]
+        address.tap()
+        // Cancel and Clear appear in the same update once the bar has focus; Clear only when the bar holds text.
+        XCTAssertTrue(app.buttons["browserCancel"].waitForExistence(timeout: 5), "The bar has focus")
+        let clear = app.buttons["browserClearAddress"]
+        if clear.exists { clear.tap() }
+        address.typeText(url.absoluteString + "\n")
+    }
+
+    @MainActor
+    private func webText(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.webViews.staticTexts[text]
+    }
+
+    @MainActor
+    func testTheBrowserOpensALocalPageAndGoesBackAndForward() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        XCTAssertFalse(app.buttons["browserBack"].isEnabled, "Nothing to go back to yet")
+
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5), "Go put the keyboard away, so the shell bar is back")
+        let link = app.webViews.links["Go to page two"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15))
+        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/two").absoluteString, timeout: 10))
+
+        app.buttons["browserBack"].tap()
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/one").absoluteString, timeout: 10))
+        app.buttons["browserForward"].tap()
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15))
+    }
+
+    /// The module instance holds the page (ISA-67's rule), so the lock's rebuild comes back to the same page and history.
+    @MainActor
+    func testTheBrowserKeepsItsPageAndHistoryAcrossALock() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        app.webViews.links["Go to page two"].tap()
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15))
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The same page after unlock")
+        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/two").absoluteString, timeout: 10))
+        app.buttons["browserBack"].tap()
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "And the same history")
+    }
+
+    @MainActor
+    func testTheBrowserShowsAFailureForAClosedPortAndTryAgainLoadsIt() throws {
+        let first = try LocalPageServer()
+        let port = first.port
+        let address = first.url("/one")
+        first.stop()
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+
+        browse(app, to: address)
+        XCTAssertTrue(waitForLabel(app.staticTexts["browserFailure"], "This site couldn't be reached.", timeout: 15))
+        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], address.absoluteString), "The bar keeps the address that failed")
+
+        // `stop()` returned only once the first listener let go of the port, so it binds again at once.
+        let server = try LocalPageServer(port: port)
+        defer { server.stop() }
+        app.buttons["browserRetry"].tap()
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["browserFailure"].exists)
+    }
+
+    /// The shell bar hides while the keyboard is up (ISA-70), so the address bar's keyboard must be easy to put away.
+    @MainActor
+    func testTheBrowserAddressBarKeyboardCanBeDismissed() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        let address = app.textFields["browserAddress"]
+        let home = app.buttons["shellHome"]
+        address.tap()
+        address.typeText("not finished")
+        let cancel = app.buttons["browserCancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Editing the address offers Cancel")
+        // `xcodebuild test` runs on a cloned simulator with a hardware keyboard connected, which keeps the software
+        // keyboard below the screen; then the bar stays (see `testTheShellBarNeverCoversTheNoteEditor`).
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists, keyboard.frame.minY < app.frame.maxY {
+            XCTAssertTrue(home.waitForNonExistence(timeout: 5), "The bar steps aside for the keyboard")
+        } else {
+            XCTAssertTrue(home.exists, "A hardware keyboard keeps the bar")
+        }
+
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), "Cancel ends editing")
+        XCTAssertTrue(home.waitForExistence(timeout: 5), "Putting the keyboard away brings the bar back")
+        XCTAssertTrue(waitForValue(address, "Search or enter address"), "Cancel puts back the page's (empty) address: \(String(describing: address.value))")
+
+        // Focus leaving the bar without Go or Cancel (a tap on the page) also puts the page's address back.
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let pageOne = server.url("/one")
+        browse(app, to: pageOne)
+        let heading = webText(app, "Page one")
+        XCTAssertTrue(heading.waitForExistence(timeout: 15))
+        XCTAssertTrue(waitForValue(address, pageOne.absoluteString))
+        address.tap()
+        address.typeText("not finished")
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Editing again offers Cancel")
+        heading.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), "A tap on the page ends editing")
+        XCTAssertTrue(waitForValue(address, pageOne.absoluteString), "The page's address is back: \(String(describing: address.value))")
+    }
+
+    /// Clear Data removes the account's WebKit store, so a cookie a page set is gone when the Browser runs again.
+    @MainActor
+    func testClearDataForTheBrowserRemovesItsCookies() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/set-cookie?name=isa74ui&value=before"))
+        XCTAssertTrue(webText(app, "Cookie set").waitForExistence(timeout: 15))
+        browse(app, to: server.url("/show-cookie"))
+        XCTAssertTrue(webText(app, "Cookie: isa74ui=before").waitForExistence(timeout: 15))
+
+        app.buttons["shellHome"].tap()
+        app.buttons["shellSettings"].tap()
+        let clear = app.buttons["moduleClearData.core.browser"]
+        for _ in 0..<5 where !(clear.exists && clear.isHittable) { app.swipeUp() }
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        let alert = app.alerts["Clear Browser data?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Clear data"].tap()
+        // The alert's button disables Clear before the alert goes away, and the clear enables it again only once its
+        // outcome (a problem or none) is shown. So: alert gone, then Clear enabled, means the clear has finished.
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: clear)], timeout: 30), .completed, "The clear finished")
+        XCTAssertFalse(app.staticTexts["settingsProblem"].exists, "The store was removed: no problem reported")
+
+        app.buttons["shellHome"].tap()
+        openBrowser(app)
+        browse(app, to: server.url("/show-cookie"))
+        XCTAssertTrue(webText(app, "Cookie: none").waitForExistence(timeout: 15), "The cookie went with the store")
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {
