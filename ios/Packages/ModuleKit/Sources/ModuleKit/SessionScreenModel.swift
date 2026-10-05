@@ -20,22 +20,25 @@ import Foundation
 /// }
 ///
 /// public func stop() async { await screen.drop() }
+///
+/// // ShellModuleLifecycle
+/// public func sessionDidClose(_ sessionID: String) async { await screen.close(sessionID: sessionID) }
 /// ```
 ///
 /// A module has at most one open session (see `ModuleSession`), so this holds one model. A different session ID means
 /// the old session was closed, in Recents say, and a new one opened: the old model is let go and a fresh one is made, so
-/// a closed session's state never comes back. The shell doesn't tell a module when its session closes, though, so a
-/// closed session's model stays in memory until the module's screen is next opened or the module stops. A module whose
-/// model holds a lot (web views, say) will need a session-closed signal from the shell to let go sooner. When modules
-/// may have several open sessions, this becomes one model per open session.
-/// `willDrop`, when given, hears about every model let go, whether a new session replaced it or `drop()` let it go, so
-/// the model can save what it holds (Notes writes its draft) or release something heavy (a web view). On a replace it
-/// runs in a task of its own, since `model(for:)` can't wait; `drop()` waits for those tasks and for its own call.
+/// a closed session's state never comes back. To let a closed session's model go as soon as the shell closes it, rather
+/// than on the next screen or the stop, adopt `ShellModuleLifecycle.sessionDidClose(_:)` and call `close(sessionID:)`
+/// there. When modules may have several open sessions, this becomes one model per open session.
+/// `willDrop`, when given, hears about every model let go, whether a new session replaced it, `close(sessionID:)` let it
+/// go, or `drop()` did, so the model can save what it holds (Notes writes its draft) or release something heavy (a web
+/// view). It runs once per model, in a task of its own on a replace (`model(for:)` can't wait) and on a close; `drop()`
+/// waits for those tasks and for its own call.
 @MainActor public final class SessionScreenModel<Model: AnyObject> {
     private let make: @MainActor (_ sessionID: String) -> Model
     private let willDrop: (@MainActor (Model) async -> Void)?
     private var held: (sessionID: String, model: Model)?
-    /// `willDrop` calls for replaced models that may still be running.
+    /// `willDrop` calls for replaced or closed models that may still be running.
     private var retiring: [Task<Void, Never>] = []
 
     /// Builds nothing yet, so a module can make it in its nonisolated `init`. `make` gets the session's ID and runs on
@@ -49,12 +52,30 @@ import Foundation
     /// The session's model: the one already held for it, or a new one that replaces any other session's.
     public func model(for session: ModuleSession) -> Model {
         if let held, held.sessionID == session.id { return held.model }
-        if let old = held?.model, let willDrop {
-            retiring.append(Task { await willDrop(old) })
-        }
+        if let old = held?.model { retire(old) }
         let model = make(session.id)
         held = (session.id, model)
         return model
+    }
+
+    /// Lets the model of `sessionID` go now, after its `willDrop`, when the shell says that session closed. Call it from
+    /// `ShellModuleLifecycle.sessionDidClose(_:)`. Any other ID (a session never opened in this run, or one a newer
+    /// session already replaced) is a no-op, so it is safe to repeat. `willDrop` runs in a task of its own, so a caller
+    /// cancelled partway (a stop cancels the hook) doesn't cut a save short, and `drop()` waits for it.
+    public func close(sessionID: String) async {
+        guard let held, held.sessionID == sessionID else { return }
+        self.held = nil
+        await retire(held.model)?.value
+    }
+
+    /// Starts `willDrop` for a model let go before `drop()`, in a task of its own that `drop()` waits for. Returns nil
+    /// when there is no `willDrop`.
+    @discardableResult
+    private func retire(_ model: Model) -> Task<Void, Never>? {
+        guard let willDrop else { return nil }
+        let task = Task { await willDrop(model) }
+        retiring.append(task)
+        return task
     }
 
     /// The open session's model, if its screen was built in this run. For a lifecycle hook that saves a draft, say.

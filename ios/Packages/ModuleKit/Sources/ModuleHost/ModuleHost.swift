@@ -219,8 +219,12 @@ public enum AppLifecycleEvent: Sendable, Hashable {
                 var record = try await host.bounded { try await workspace.sessions.openOrReuse(for: id) }
                 // The module may have changed its title, or stopped, while the store was being asked.
                 guard host.laneHealth(id) == .ready, host.workspace?.account == workspace.account else { return }
-                if let current = host.sessionsByModule[id], current.id == record.id { record.activityTitle = current.activityTitle }
+                let replaced = host.sessionsByModule[id]
+                if let replaced, replaced.id == record.id { record.activityTitle = replaced.activityTitle }
                 host.sessionsByModule[id] = record
+                // The store closed the session the host still held (a close whose save outlived the state-read limit
+                // but then landed), so this open replaced it.
+                if let replaced, replaced.id != record.id { host.tellSessionClosed(replaced.id, of: id) }
                 host.sessionProblem = nil
                 host.publishRecents()
                 host.openModule = id
@@ -292,7 +296,7 @@ public enum AppLifecycleEvent: Sendable, Hashable {
     /// app's background time may already be over.
     public func deliver(_ event: AppLifecycleEvent) async {
         let limit = lifecycleLimit
-        let deliveries = active.compactMap { id in laneHealth(id) == .ready ? lanes[id]?.enqueueLifecycle(event, limit: limit) : nil }
+        let deliveries = active.compactMap { id in laneHealth(id) == .ready ? lanes[id]?.enqueueLifecycle(.app(event), limit: limit) : nil }
         guard !deliveries.isEmpty else { return }
         await waitAtMost(limit) { for delivery in deliveries { await delivery.value } }
         for delivery in deliveries { delivery.cancel() }
@@ -303,7 +307,8 @@ public enum AppLifecycleEvent: Sendable, Hashable {
         sessionsByModule[id].map { ModuleSession(id: $0.id, destination: openModule == id ? openDestination : nil) }
     }
 
-    /// Closes a session: it leaves Recents and its screen closes, but the module keeps running and keeps its data.
+    /// Closes a session: it leaves Recents and its screen closes, but the module keeps running and keeps its data. Once
+    /// the store has closed it, a ready module hears `sessionDidClose` in its lane; this returns without waiting for it.
     public func closeSession(_ sessionID: String) async {
         await session(cancelledByStopAll: false) { host in
             guard let workspace = host.workspace, let moduleID = host.sessionsByModule.first(where: { $0.value.id == sessionID })?.key else { return }
@@ -317,7 +322,17 @@ public enum AppLifecycleEvent: Sendable, Hashable {
             if host.openModule == moduleID { host.openModule = nil }
             host.sessionProblem = nil
             host.publishRecents()
+            host.tellSessionClosed(sessionID, of: moduleID)
         }
+    }
+
+    /// Queues `sessionDidClose` for the module's ready instance, if it adopts `ShellModuleLifecycle`, and doesn't wait for
+    /// it, so a slow hook never holds the session chain (a lock or sign-out behind it). The hook still has `lifecycleLimit`,
+    /// and a stop or restart asked for before its turn drops it. A module that is starting, stopping, failed, or turned
+    /// off hears nothing: a starting instance has built nothing for the session, and `stop()` lets go of everything.
+    private func tellSessionClosed(_ sessionID: String, of moduleID: ModuleID) {
+        guard active.contains(moduleID) else { return }
+        _ = lanes[moduleID]?.enqueueLifecycle(.sessionClosed(sessionID: sessionID), limit: lifecycleLimit)
     }
 
     /// Brings the shell bar back. Always available, so a module can't hide the shell's controls for good.

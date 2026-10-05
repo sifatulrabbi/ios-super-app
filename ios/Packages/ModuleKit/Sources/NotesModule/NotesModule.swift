@@ -150,6 +150,11 @@ extension NotesModule: ShellModuleLifecycle {
         await Self.save(screen)
     }
 
+    /// A session closed from Recents is let go now: its `willDrop` writes the draft and closes the model.
+    public func sessionDidClose(_ sessionID: String) async {
+        await screen.close(sessionID: sessionID)
+    }
+
     @MainActor private static func save(_ screen: SessionScreenModel<NotesScreenModel>) async {
         await screen.current?.flush()
     }

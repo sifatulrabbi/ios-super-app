@@ -2,6 +2,20 @@ import Foundation
 import Synchronization
 import ModuleKit
 
+/// One `ShellModuleLifecycle` call a lane runs: an app event, which `ModuleHost.deliver(_:)` sends to every ready module,
+/// or a session close, which `ModuleHost` sends to the one module whose session closed.
+enum LaneHook: Sendable, Hashable {
+    case app(AppLifecycleEvent)
+    case sessionClosed(sessionID: String)
+
+    func deliver(to module: any ShellModuleLifecycle) async {
+        switch self {
+        case .app(let event): await event.deliver(to: module)
+        case .sessionClosed(let sessionID): await module.sessionDidClose(sessionID)
+        }
+    }
+}
+
 /// Every start, stop, and lifecycle hook of one module, run strictly one after another.
 @MainActor final class ModuleLane {
     private enum State {
@@ -122,31 +136,31 @@ import ModuleKit
         return enqueue { lane in await lane.runStop() }
     }
 
-    /// Queues `event` for the instance that is ready now, if it adopts `ShellModuleLifecycle`. Returns nil when there is
+    /// Queues `hook` for the instance that is ready now, if it adopts `ShellModuleLifecycle`. Returns nil when there is
     /// nothing to tell. When its turn comes, it runs only if no stop was asked for since it was queued (like a queued
-    /// start, so an event still waiting never reaches an instance that is being stopped) and that same instance is still
+    /// start, so a hook still waiting never reaches an instance that is being stopped) and that same instance is still
     /// the ready one (a restart queued ahead of it means the instance it was meant for is gone).
-    func enqueueLifecycle(_ event: AppLifecycleEvent, limit: Duration) -> Task<Void, Never>? {
+    func enqueueLifecycle(_ hook: LaneHook, limit: Duration) -> Task<Void, Never>? {
         guard case .ready(let module) = state, let hooks = module as? any ShellModuleLifecycle else { return nil }
         let sinceStop = stopRequests.current
         return enqueue { lane in
             // A cancelled delivery (its caller gave up) is dropped too.
             guard !Task.isCancelled, sinceStop.isCurrent, case .ready(let current) = lane.state, current === module else { return }
-            await lane.runHook(event, on: hooks, limit: limit)
+            await lane.runHook(hook, on: hooks, limit: limit)
         }
     }
 
     /// Runs the hook off the main actor and cancels it at `limit`, then waits for it to return with no limit, like a
     /// timed-out start: the lane's next operation (a stop, say) must never begin while the hook still runs.
-    private func runHook(_ event: AppLifecycleEvent, on module: any ShellModuleLifecycle, limit: Duration) async {
-        let work = Task.detached { await event.deliver(to: module) }
+    private func runHook(_ hook: LaneHook, on module: any ShellModuleLifecycle, limit: Duration) async {
+        let work = Task.detached { await hook.deliver(to: module) }
         let sleep = sleep
         let timer = Task.detached { try await sleep(limit) }
         Task.detached {
             await work.value
             timer.cancel()
         }
-        hook = work
+        self.hook = work
         // Ends early when the hook returns or the delivery is cancelled; runs out only when the hook took too long.
         _ = await withTaskCancellationHandler {
             try? await timer.value
@@ -155,7 +169,7 @@ import ModuleKit
         }
         work.cancel()
         await work.value
-        hook = nil
+        self.hook = nil
     }
 
     /// Returns once everything queued so far has run. Operations queued later aren't waited for.

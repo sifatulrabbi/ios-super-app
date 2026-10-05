@@ -61,7 +61,8 @@ import ModuleKit
     private var saveFailed = false
     private var pendingSave: Task<Void, Never>?
     private var lastWrite: Task<Void, Never>?
-    private var closed = false
+    /// Set by `close()`; readable so a test can wait for a `willDrop` to finish rather than for its write alone.
+    private(set) var closed = false
 
     /// Touches no files, reads no settings, and doesn't call the shell. `shell` and `settings` are the module's
     /// (`context.shell`, `context.settings`); there are no defaults, so a model can't be built that silently tells the

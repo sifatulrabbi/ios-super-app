@@ -90,8 +90,8 @@ public struct ModuleStorageMigration: Sendable {
     }
 }
 
-/// Adopted by a module that reacts to the app leaving or returning to the screen, or to memory pressure. Optional, and each
-/// hook defaults to doing nothing, so a module implements only the ones it needs.
+/// Adopted by a module that reacts to the app leaving or returning to the screen, to memory pressure, or to one of its
+/// sessions closing. Optional, and each hook defaults to doing nothing, so a module implements only the ones it needs.
 ///
 /// The shell calls a hook only on a running instance (its `start()` succeeded and no stop was asked for), in the module's
 /// own lane, so a hook never runs at the same time as that module's `start()`, `stop()`, or another hook. Like `stop()`, the
@@ -106,12 +106,18 @@ public protocol ShellModuleLifecycle: Sendable {
     func appWillEnterForeground() async
     /// iOS is short of memory. Drop caches and anything you can rebuild, such as offscreen views' data.
     func didReceiveMemoryWarning() async
+    /// The shell closed this session (from Recents, or by replacing it with a new one). Let go of what you hold in memory
+    /// for it, usually with `SessionScreenModel.close(sessionID:)`. An ID you hold nothing for is a no-op. This is an
+    /// in-memory release signal, not a guaranteed delivery: a close while the module is starting, stopping, failed, or
+    /// turned off is never told (`stop()` or a fresh instance covers memory), so never use it to clean up files.
+    func sessionDidClose(_ sessionID: String) async
 }
 
 public extension ShellModuleLifecycle {
     func appDidEnterBackground() async {}
     func appWillEnterForeground() async {}
     func didReceiveMemoryWarning() async {}
+    func sessionDidClose(_ sessionID: String) async {}
 }
 
 /// A module that shows its own settings in the shell's central Settings screen. Optional; the values themselves still live
