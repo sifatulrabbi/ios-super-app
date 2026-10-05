@@ -18,7 +18,7 @@ The first release is for Sifatul's own iPhone. It must be safe to add real modul
 
 Build one native SwiftUI app with a shell that hosts statically compiled first-party modules. WorkOS owns primary account identity. Each remembered local account has its own workspace and app PIN on this iPhone, but only one workspace is active at a time. The app PIN is a quick-entry gate for the interface, not an encryption key or a replacement for WorkOS authentication.
 
-The shell owns cross-cutting behavior. Modules receive narrow services and private storage instead of reaching into shell state or other modules. A small Go service validates WorkOS identity, tracks app installations, and runs a dedicated Forgot PIN code flow whose code the operator delivers in V1. Module data remains on the iPhone. A development fixture module proves the module contract; no Browser, Terminal, Tasks, or Notes product module is required in V1.
+The shell owns cross-cutting behavior. Modules receive narrow services and private storage instead of reaching into shell state or other modules. A small Go service validates WorkOS identity, tracks app installations, and runs a dedicated Forgot PIN code flow whose code the operator delivers in V1. Module data remains on the iPhone. A development fixture module proves the module contract. Two product modules were added to V1's scope later: Notes (ISA-69–73) and the Browser (ISA-74–77). No Terminal, Tasks, or other product module is required in V1.
 
 V1 is complete when the behavior below works on an iPhone and its failure paths are covered by automated tests. Work should remain buildable and verifiable as it moves through separate workstreams.
 
@@ -177,7 +177,7 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 
 ## Out of Scope
 
-- Real Browser, Terminal, Tasks, Notes, or other product modules; the fixture module is only proof of the hosting contract.
+- Real Terminal, Tasks, or other product modules beyond Notes (ISA-69–73) and the Browser (ISA-74–77), which are in scope; the fixture module is only proof of the hosting contract.
 - iPad, macOS, Home customization, folders, drag-and-drop ordering, global search, live Recents previews, and multiple visible sessions of one module.
 - Face ID, a custom app-switcher privacy cover, light-theme selection, custom app-level encryption, cloud backup, iCloud integration, server module backup, cross-device sync, and restore onto another device.
 - Remote workspace wipe, remote account-deletion propagation, server-directed local data management, and a remote feature-flag service. An invalid session changes authentication state; it never deletes local data in V1.
@@ -187,4 +187,4 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 ## Further Notes
 
 - The detailed design record contains possible package names, schemas, API examples, and future-module notes. Treat those as implementation guidance unless this canonical V1 specification states a required behavior. Do not convert every design example into a separate ticket.
-- Future changes may add account-scoped browser storage, backup, and remote data management, but V1 implements only the extension points needed by an actual V1 behavior, such as account-scoped cleanup hooks.
+- Future changes may add backup and remote data management (the Browser's account-scoped storage arrived with ISA-74), but V1 implements only the extension points needed by an actual V1 behavior, such as account-scoped cleanup hooks.
