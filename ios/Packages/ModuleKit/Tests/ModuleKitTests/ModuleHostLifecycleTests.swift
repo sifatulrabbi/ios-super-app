@@ -431,6 +431,7 @@ final class LifecycleModule: ShellModule, ShellModuleLifecycle {
     func appDidEnterBackground() async { await run("background") }
     func appWillEnterForeground() async { await run("foreground") }
     func didReceiveMemoryWarning() async { await run("memoryWarning") }
+    func sessionDidClose(_ sessionID: String) async { await run("closed:\(sessionID)") }
 
     private func run(_ event: String) async {
         log.began("hook", id: id, key: key, event: event)
