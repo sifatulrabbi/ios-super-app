@@ -312,12 +312,9 @@ struct NoSessions: ModuleSessionStore {
     var state = BrowserPageState()
     var onEvent: ((BrowserPageEvent) -> Void)?
     private(set) var isClosed = false
-    /// The last bottom cover set; not a call, so `calls` stays about navigation.
-    private(set) var bottomCover: CGFloat?
     private let view = PlatformView()
     var hostView: PlatformView? { isClosed ? nil : view }
 
-    func setBottomCover(_ height: CGFloat) { bottomCover = height }
     func load(_ url: URL) { calls.append(.load(url)) }
     func goBack() { calls.append(.goBack) }
     func goForward() { calls.append(.goForward) }
@@ -372,7 +369,7 @@ struct NoSessions: ModuleSessionStore {
 /// A web view under the real `WebKitBrowserPage`, recording calls in order.
 @MainActor final class FakeWebView: BrowserWebView {
     enum Call: Equatable {
-        case open(URL), back, forward, reloadPage, stop, pauseMedia, bottomCover(CGFloat), clear, detach
+        case open(URL), back, forward, reloadPage, stop, pauseMedia, clear, detach
     }
 
     private(set) var calls: [Call] = []
@@ -386,7 +383,6 @@ struct NoSessions: ModuleSessionStore {
     func reloadPage() { calls.append(.reloadPage) }
     func stop() { calls.append(.stop) }
     func pauseMedia() { calls.append(.pauseMedia) }
-    func setBottomCover(_ height: CGFloat) { calls.append(.bottomCover(height)) }
     func clear() { calls.append(.clear) }
     func detach() { calls.append(.detach) }
 }

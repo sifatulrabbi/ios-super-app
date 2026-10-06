@@ -49,9 +49,6 @@ struct BrowserHistory {
     func stopLoading()
     /// Pauses audio and video, for when the screen goes away (Home, Recents, a lock).
     func pauseMedia()
-    /// How far up from its bottom edge the page is covered by the shell's navigation bar, which floats over it: the page
-    /// scrolls its end clear of that strip and keeps its fixed and sticky elements above it.
-    func setBottomCover(_ height: CGFloat)
     /// The page's history, to give a new page with `restore(_:)`; nil once closed, or when WebKit has none.
     func history() -> BrowserHistory?
     /// Puts back a history taken from another page and loads its current entry.

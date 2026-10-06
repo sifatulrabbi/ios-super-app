@@ -294,40 +294,4 @@ extension BrowserWebKitStoreTests {
         await repository.close()
         try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa86", workspaceID: workspaceID))
     }
-
-    /// ISA-86: the page runs behind the floating navigation bar. Its bottom cover becomes the layout viewport's obscured
-    /// inset (fixed footers stay above the bar) and, together with the web view's own safe area that the scroll view
-    /// already adds, exactly the scroll view's bottom inset, so the page's end scrolls clear of the bar and no further.
-    @Test(.timeLimit(.minutes(1))) func theBottomCoverBecomesTheWebViewsInsets() async throws {
-        let workspaceID = try ULID.new()
-        let engine = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID))
-        do {
-            let page = try engine.makePage()
-            let webView = try #require(page.hostView as? WKWebView)
-            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-            let window = UIWindow(windowScene: scene)
-            window.rootViewController = UIViewController()
-            window.isHidden = false
-            defer { window.isHidden = true }
-            let root = try #require(window.rootViewController?.view)
-            webView.frame = root.bounds
-            root.addSubview(webView)
-            root.layoutIfNeeded()
-
-            page.setBottomCover(100)
-            webView.layoutIfNeeded()
-
-            #expect(webView.obscuredContentInsets.bottom == 100)
-            #expect(webView.scrollView.adjustedContentInset.bottom == 100, "safe area \(webView.safeAreaInsets.bottom), inset \(webView.scrollView.contentInset.bottom)")
-            #expect(webView.scrollView.contentInset.bottom == max(0, 100 - webView.safeAreaInsets.bottom))
-
-            page.setBottomCover(0)
-            #expect(webView.obscuredContentInsets.bottom == 0)
-            #expect(webView.scrollView.contentInset.bottom == 0)
-            webView.removeFromSuperview()
-        }
-
-        engine.shutDown()
-        try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa86", workspaceID: workspaceID))
-    }
 }

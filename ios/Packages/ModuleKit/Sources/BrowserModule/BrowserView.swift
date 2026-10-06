@@ -3,7 +3,7 @@ import ModuleKit
 
 /// The Browser screen: the selected tab's page, its home screen (a search field), or the tabs window, with the Browser's
 /// buttons in the shell's navigation bar: "i" (the address to copy or edit), Reload or Stop, Tabs, and New Tab. The page
-/// runs behind the floating bar, with a progress line on top of it while loading.
+/// uses the whole viewport, behind the floating bar, with a progress line at its very top while loading.
 ///
 /// Everything that must survive a lock is in the model, the tabs window and a search being typed included; the "i" sheet
 /// closes when the screen goes away (a lock closes sheets on purpose), and the search field's focus starts over.
@@ -59,21 +59,13 @@ struct BrowserView: View {
 
     // MARK: The page
 
-    /// The page fills the screen down to its bottom edge (or the keyboard's top), behind the shell's floating bar. The strip
-    /// the bar covers, from the safe area's bottom to the page's, is handed to the page as its bottom cover. It is measured
-    /// as the gap between the two frames: a reader that ignores the safe area reads its inset as 0, and the safe area's own
-    /// inset also counts a keyboard the page doesn't reach under. The progress line sits at the bottom of the safe area,
-    /// right on top of the bar.
+    /// The page uses the whole viewport down to the screen's bottom edge (or the keyboard's top); the shell's bar only
+    /// floats over it (Sifatul, ISA-86). The progress line sits at the very top of the page.
     private var pageScreen: some View {
-        ZStack(alignment: .bottom) {
-            GeometryReader { safe in
-                let safeBottom = safe.frame(in: .global).maxY
-                GeometryReader { full in
-                    if let page = model.page {
-                        WebPageHost(page: page, bottomCover: max(0, full.frame(in: .global).maxY - safeBottom))
-                    }
-                }
-                .ignoresSafeArea(.container, edges: .bottom)
+        ZStack(alignment: .top) {
+            if let page = model.page {
+                WebPageHost(page: page)
+                    .ignoresSafeArea(.container, edges: .bottom)
             }
             if let failure = model.failure {
                 failureView(failure)
@@ -307,52 +299,27 @@ struct BrowserTabsWindow: View {
 }
 
 /// Shows the page's web view inside a container of its own. The container is SwiftUI's; the web view is the page's, so
-/// closing the page takes it out and lets it go even while SwiftUI still holds the container. The container hands the
-/// page its bottom cover on every layout, since the web view's own safe area (which the page subtracts) is settled then.
+/// closing the page takes it out and lets it go even while SwiftUI still holds the container.
 #if os(iOS)
 struct WebPageHost: UIViewRepresentable {
     let page: any BrowserPage
-    var bottomCover: CGFloat = 0
 
-    func makeUIView(context: Context) -> PageContainer {
-        let container = PageContainer()
-        container.clipsToBounds = true
-        return container
+    func makeUIView(context: Context) -> UIView {
+        UIView()
     }
 
-    func updateUIView(_ container: PageContainer, context: Context) {
-        container.page = page
-        container.bottomCover = bottomCover
+    func updateUIView(_ container: UIView, context: Context) {
         guard let view = page.hostView, view.superview !== container else { return }
         for old in container.subviews { old.removeFromSuperview() }
         view.frame = container.bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         container.addSubview(view)
-        container.setNeedsLayout()
-    }
-}
-
-final class PageContainer: UIView {
-    weak var page: (any BrowserPage)?
-    var bottomCover: CGFloat = 0 {
-        didSet { if bottomCover != oldValue { setNeedsLayout() } }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        page?.setBottomCover(bottomCover)
-    }
-
-    override func safeAreaInsetsDidChange() {
-        super.safeAreaInsetsDidChange()
-        setNeedsLayout()
     }
 }
 #else
 /// The package also builds for macOS, only to run its tests; the Browser runs on iOS.
 struct WebPageHost: View {
     let page: any BrowserPage
-    var bottomCover: CGFloat = 0
     var body: some View { Text("The browser runs on iOS.") }
 }
 #endif

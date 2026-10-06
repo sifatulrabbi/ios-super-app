@@ -12,8 +12,6 @@ import WebKit
     func reloadPage()
     func stop()
     func pauseMedia()
-    /// See `BrowserPage.setBottomCover(_:)`.
-    func setBottomCover(_ height: CGFloat)
     /// Loads `about:blank`, so nothing on the old page keeps running.
     func clear()
     /// WebKit's opaque back and forward history (`WKWebView.interactionState`). Setting it loads its current entry.
@@ -79,7 +77,6 @@ import WebKit
     func reload() { webView?.reloadPage() }
     func stopLoading() { webView?.stop() }
     func pauseMedia() { webView?.pauseMedia() }
-    func setBottomCover(_ height: CGFloat) { webView?.setBottomCover(height) }
 
     /// Taken before `close()`, which loads `about:blank` and so changes the history.
     func history() -> BrowserHistory? { webView?.interactionState.map(BrowserHistory.init) }
@@ -194,19 +191,6 @@ extension WKWebView: BrowserWebView {
     func reloadPage() { reload() }
     func stop() { stopLoading() }
     func pauseMedia() { pauseAllMediaPlayback(completionHandler: nil) }
-
-    /// The obscured inset shrinks the page's layout viewport, so its fixed and sticky elements sit above the bar. The scroll
-    /// view already adds the web view's own safe area (the home indicator) to its insets, so its own inset adds only the
-    /// rest. Called on every layout of the host (`WebPageHost`), so it sets only what changed.
-    func setBottomCover(_ height: CGFloat) {
-        #if os(iOS)
-        let extra = max(0, height - safeAreaInsets.bottom)
-        if obscuredContentInsets.bottom != height { obscuredContentInsets.bottom = height }
-        if scrollView.contentInset.bottom != extra { scrollView.contentInset.bottom = extra }
-        if scrollView.verticalScrollIndicatorInsets.bottom != extra { scrollView.verticalScrollIndicatorInsets.bottom = extra }
-        #endif
-    }
-
     func clear() { load(URLRequest(url: URL(string: "about:blank")!)) }
     func detach() { removeFromSuperview() }
 }

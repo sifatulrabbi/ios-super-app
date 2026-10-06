@@ -30,15 +30,6 @@ import Testing
         #expect(page.hostView == nil)
     }
 
-    /// The navigation bar's strip reaches the web view, which turns it into its insets (the simulator test checks those).
-    @Test func theBottomCoverReachesTheWebViewUntilThePageCloses() {
-        let (page, webView, _) = page()
-        page.setBottomCover(82)
-        page.close()
-        page.setBottomCover(90)
-        #expect(webView.calls == [.bottomCover(82), .stop, .clear, .detach])
-    }
-
     @Test func theWebViewIsFreedOnceThePageClosed() {
         var webView: FakeWebView? = FakeWebView()
         weak let weakWebView = webView
