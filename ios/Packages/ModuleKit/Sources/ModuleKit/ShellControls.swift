@@ -78,14 +78,23 @@ public struct ShellControls: Equatable {
     public var back: ShellNavigationHandler?
     /// nil means "not set": a right-edge swipe does nothing.
     public var forward: ShellNavigationHandler?
+    /// The screen these controls came from. The shell sets it around each screen; a module never does. Equality sees it,
+    /// so a new screen whose buttons look the same as the old screen's is still a change, and its own actions arrive.
+    public var owner: AnyHashable?
 
     public init() {}
 
     /// The buttons the bar shows.
     public var visibleButtons: [ShellBarButton] { Array(buttons.prefix(Self.maxButtons)) }
 
-    /// Takes every field `other` sets; fields it leaves unset keep their value.
+    /// Takes every field `other` sets; fields it leaves unset keep their value. A value from a whole screen (one with an
+    /// `owner`) replaces everything instead: while one screen slides out and another in, both are on screen, and their
+    /// controls must never mix.
     public mutating func merge(_ other: ShellControls) {
+        if other.owner != nil {
+            self = other
+            return
+        }
         if !other.buttons.isEmpty { buttons = other.buttons }
         if let back = other.back { self.back = back }
         if let forward = other.forward { self.forward = forward }

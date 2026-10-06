@@ -1,8 +1,8 @@
 import Observation
 import ModuleKit
 
-/// A shell screen. Home is no screen: it is what shows when the stack is empty.
-enum ShellScreen: Hashable {
+/// A shell screen. Home is no screen: it is what shows when the stack is empty. A plain value, so `nonisolated`.
+nonisolated enum ShellScreen: Hashable, Sendable {
     case settings
     case permissions
     case notifications

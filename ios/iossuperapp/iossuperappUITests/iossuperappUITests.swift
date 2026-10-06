@@ -461,7 +461,8 @@ final class IOSSuperAppUITests: XCTestCase {
 
         app.buttons["shellBack"].tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Saved by Back")).firstMatch.waitForExistence(timeout: 10), "The list shows the saved note")
-        XCTAssertFalse(app.buttons["notesDelete"].exists, "Delete left with the editor")
+        // The bar takes a screen's new buttons once the screen reports them, a frame after the screen itself changes.
+        XCTAssertTrue(app.buttons["notesDelete"].waitForNonExistence(timeout: 2), "Delete left with the editor")
 
         app.buttons["shellBack"].tap()
         XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "At its root, Back leaves Notes")

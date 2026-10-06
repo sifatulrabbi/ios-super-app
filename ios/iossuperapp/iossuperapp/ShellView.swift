@@ -20,26 +20,32 @@ struct ShellView: View {
     var keyboardEvents: any KeyboardEventSource = LiveKeyboardEvents()
     /// Whether the bar shows. Transient: a lock dismisses the keyboard anyway.
     @State private var bar = ShellBarState()
-    /// What the screen on show handed the bar. Transient: the rebuilt screen hands it again after a lock.
-    @State private var controls = ShellControls()
+    /// What the screens handed the bar, tagged with the screen they came from (`shellControlsOwner`). Transient: the
+    /// rebuilt screen hands its controls again after a lock.
+    @State private var reported = ShellControls()
 
     private struct RouteTrigger: Equatable {
         var pending: PendingNotification?
         var ready: Bool
     }
 
-    /// Which screen shows, so a change can slide.
-    private enum ScreenKey: Hashable {
+    /// Which screen shows: a change slides, and the bar uses only controls tagged with the current key. A module's key
+    /// includes its session, since a new session means a new screen model, and so new button actions. `nonisolated`: a
+    /// plain value the preference tags controls with, not main-actor state.
+    private nonisolated enum ScreenKey: Hashable, Sendable {
         case home
         case shell(ShellScreen)
-        case module(ModuleID)
+        case module(ModuleID, session: String?)
     }
 
     private var screenKey: ScreenKey {
-        if let id = host.openModule { return .module(id) }
+        if let id = host.openModule { return .module(id, session: host.session(for: id)?.id) }
         if let top = navigation.top { return .shell(top) }
         return .home
     }
+
+    /// The controls of the screen on show, never those of a screen sliding out or of the one before.
+    private var controls: ShellControls { reported.from(screenKey) }
 
     var body: some View {
         // The bar sits below the screen, not in a bottom safe-area inset over it: a text view (Notes' editor) laid out
@@ -47,6 +53,7 @@ struct ShellView: View {
         VStack(spacing: 0) {
             ZStack {
                 screen
+                    .shellControlsOwner(screenKey)
                     .id(screenKey)
                     // The arriving screen slides in from the side its move came from; the leaving one fades.
                     .transition(.asymmetric(insertion: .move(edge: navigation.lastMove == .forward ? .trailing : .leading), removal: .opacity))
@@ -54,8 +61,10 @@ struct ShellView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .animation(.easeOut(duration: 0.2), value: screenKey)
+            // Read once, for the whole stack: a reader inside each screen got the Notes editor's buttons again right after
+            // its list had replaced it, so Delete stayed in the bar (found by the Notes bar UI test).
             .onPreferenceChange(ShellControlsKey.self) { value in
-                MainActor.assumeIsolated { controls = value }
+                MainActor.assumeIsolated { reported = value }
             }
             // Hidden under a software keyboard, as a tab bar is: otherwise it would ride up on the keyboard and cover the
             // line being typed (seen in Notes, ISA-70). Dismissing the keyboard brings it back.
@@ -86,9 +95,6 @@ struct ShellView: View {
                 }
             }
         }
-        // VoiceOver's escape gesture (a two-finger scrub) is Back too. `.contain` keeps every control inside reachable.
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(.escape) { goBack() }
         .task { await bar.follow(keyboardEvents) }
         // Only once the return has been decided: a tap that wakes the app arrives before `.active`, where an auto-lock may
         // yet replace Home. Until then the route stays held; if no lock happens, the trigger changes and this runs again;
@@ -307,7 +313,7 @@ struct PermissionsView: View {
                 HStack {
                     Text(Self.name(of: permission))
                     Spacer()
-                    Text(statuses[permission].map(Self.label) ?? "Checking…")
+                    Text(statuses[permission].map { Self.label($0) } ?? "Checking…")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("permissionStatus.\(permission.rawValue)")
                 }
