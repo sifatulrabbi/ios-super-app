@@ -29,4 +29,16 @@ import UIKit
         await withCheckedContinuation { done in sheet.dismiss(animated: false) { done.resume() } }
         #expect(rules.gestureRecognizer?(swipe, shouldReceive: UITouch()) == true, "The sheet closed: the swipe may start again")
     }
+
+    /// Another pan (a scroll view, a list row's swipe action) waits for an edge swipe to fail, so a swipe from the edge
+    /// is Back rather than a scroll; a tap never waits, and neither does the other edge's swipe.
+    @Test func otherPansWaitForTheEdgeSwipeButTapsDoNot() throws {
+        let rules = EdgeSwipeInstaller.Rules()
+        let swipe = UIScreenEdgePanGestureRecognizer()
+        swipe.delegate = rules
+
+        #expect(rules.gestureRecognizer(swipe, shouldBeRequiredToFailBy: UIPanGestureRecognizer()))
+        #expect(!rules.gestureRecognizer(swipe, shouldBeRequiredToFailBy: UITapGestureRecognizer()))
+        #expect(!rules.gestureRecognizer(swipe, shouldBeRequiredToFailBy: UIScreenEdgePanGestureRecognizer()))
+    }
 }
