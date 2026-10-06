@@ -1230,12 +1230,15 @@ extension RootCoordinatorTests {
         let navigation = store.navigation(for: first)
         navigation.push(.settings)
         navigation.push(.permissions)
+        navigation.isBarCollapsed = true
 
         #expect(store.navigation(for: first) === navigation, "The same after a lock")
         #expect(store.navigation(for: first).stack == [.settings, .permissions])
+        #expect(store.navigation(for: first).isBarCollapsed, "A shrunk bar stays shrunk across a lock")
         let again = store.navigation(for: RootCoordinator.RunningWorkspace(accountID: "user_server", workspaceID: Self.workspaceID, start: 2))
         #expect(again !== navigation)
         #expect(again.stack.isEmpty)
+        #expect(!again.isBarCollapsed, "A new run starts with the full bar")
     }
 
     /// ISA-32 review: a route or Recents open finishing after a lock must not move navigation behind the gate.

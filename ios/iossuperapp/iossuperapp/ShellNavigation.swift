@@ -33,6 +33,9 @@ nonisolated enum ShellScreen: Hashable, Sendable {
     private(set) var stack: [ShellScreen] = []
     /// Which way the last change went, so the screen slides the right way.
     private(set) var lastMove = Move.forward
+    /// Whether the navigation bar is shrunk to its one round button. Kept here, so a lock keeps it; a new launch starts
+    /// with the full bar (Sifatul's choice).
+    var isBarCollapsed = false
 
     /// The shell screen showing when no module is open; nil is Home.
     var top: ShellScreen? { stack.last }

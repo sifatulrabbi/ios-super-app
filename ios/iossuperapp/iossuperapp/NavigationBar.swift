@@ -1,9 +1,10 @@
 import SwiftUI
 import ModuleKit
 
-/// The shell's one navigation bar (ISA-86): icons only, the open screen's own buttons on the left, a thin divider, then
-/// Back, Home and Recents. It sits below the screen, never over it (ISA-70), and its material reaches into the
-/// home-indicator area.
+/// The shell's one navigation bar (ISA-86): a floating glass pill, icons only. The open screen's own buttons on the left,
+/// a thin divider, then Back, Home and Recents, and last the button that shrinks the bar to one round button in the
+/// bottom-right corner (which expands it again). It floats a little above the home-indicator area, or above the keyboard
+/// while one is up, and screens run to the bottom behind it.
 struct NavigationBar: View {
     enum Selected { case home, recents, none }
 
@@ -11,14 +12,45 @@ struct NavigationBar: View {
     let moduleButtons: [ShellBarButton]
     let canGoBack: Bool
     let selected: Selected
+    @Binding var isCollapsed: Bool
     let onBack: () -> Void
     let onHome: () -> Void
     let onRecents: () -> Void
 
-    static let height: CGFloat = 44
+    /// Each button's square (Sifatul's choice).
+    static let buttonSize: CGFloat = 40
+    /// The space between the bar and the home-indicator area or the keyboard, so a tap never lands on iOS's own home
+    /// gesture (Sifatul's choice).
+    static let gap: CGFloat = 8
+    /// The shrunk button's distance from the right edge of the screen.
+    static let sideInset: CGFloat = 16
 
     var body: some View {
-        HStack(spacing: 6) {
+        Group {
+            if isCollapsed {
+                barButton(systemImage: "arrow.up.left.and.arrow.down.right", label: "Show navigation bar", identifier: "shellBarExpand") {
+                    isCollapsed = false
+                }
+                .padding(4)
+                .glassEffect(.regular, in: .circle)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, Self.sideInset)
+            } else {
+                // Roomy spacing when the row fits; tighter when it doesn't (a full row on a narrow iPhone), never cut off.
+                ViewThatFits(in: .horizontal) {
+                    row(spacing: 14)
+                    row(spacing: 6)
+                }
+                .padding(4)
+                .glassEffect(.regular, in: .capsule)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.bottom, Self.gap)
+    }
+
+    private func row(spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
             ForEach(moduleButtons) { button in
                 barButton(
                     systemImage: button.systemImage, label: button.label, identifier: button.id, isEnabled: button.isEnabled,
@@ -31,10 +63,10 @@ struct NavigationBar: View {
             barButton(systemImage: "chevron.backward", label: "Back", identifier: "shellBack", isEnabled: canGoBack, action: onBack)
             barButton(systemImage: "house", label: "Home", identifier: "shellHome", selected: selected == .home, action: onHome)
             barButton(systemImage: "clock", label: "Recents", identifier: "shellRecents", selected: selected == .recents, action: onRecents)
+            barButton(systemImage: "arrow.down.right.and.arrow.up.left", label: "Shrink navigation bar", identifier: "shellBarCollapse") {
+                isCollapsed = true
+            }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: Self.height)
-        .background(.bar)
     }
 
     private func barButton(
@@ -44,7 +76,7 @@ struct NavigationBar: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.title3)
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(minWidth: Self.buttonSize, minHeight: Self.buttonSize)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
                     if let count {

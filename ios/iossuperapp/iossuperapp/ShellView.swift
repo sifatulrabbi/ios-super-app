@@ -3,7 +3,7 @@ import UIKit
 import ModuleKit
 import ModuleHost
 
-/// The unlocked shell (ISA-86): one screen at a time, above the navigation bar. The open module's screen shows over
+/// The unlocked shell (ISA-86): one screen at a time, under the floating navigation bar. The open module's screen shows over
 /// everything; with none open, the top shell screen shows, or Home. No `NavigationStack`: the shell's Back has to ask the
 /// module first, forward has to reach it, and nothing may hang a header over the module's screen.
 struct ShellView: View {
@@ -16,10 +16,6 @@ struct ShellView: View {
     let routes: PendingNotificationRoute
     @Environment(\.scenePhase) private var scenePhase
     @Environment(RootCoordinator.self) private var coordinator
-    /// Where keyboard events come from; tests and previews may pass another source.
-    var keyboardEvents: any KeyboardEventSource = LiveKeyboardEvents()
-    /// Whether the bar shows. Transient: a lock dismisses the keyboard anyway.
-    @State private var bar = ShellBarState()
     /// What the screens handed the bar, tagged with the screen they came from (`shellControlsOwner`). Transient: the
     /// rebuilt screen hands its controls again after a lock.
     @State private var reported = ShellControls()
@@ -48,44 +44,41 @@ struct ShellView: View {
     private var controls: ShellControls { reported.from(screenKey) }
 
     var body: some View {
-        // The bar sits below the screen, not in a bottom safe-area inset over it: a text view (Notes' editor) laid out
-        // under the inset got no bottom inset for it, so a long note's last lines stayed hidden under the bar (ISA-70).
-        VStack(spacing: 0) {
-            ZStack {
-                screen
-                    .shellControlsOwner(screenKey)
-                    .id(screenKey)
-                    // The arriving screen slides in from the side its move came from; the leaving one fades.
-                    .transition(.asymmetric(insertion: .move(edge: navigation.lastMove == .forward ? .trailing : .leading), removal: .opacity))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .animation(.easeOut(duration: 0.2), value: screenKey)
-            // Read once, for the whole stack: a reader inside each screen got the Notes editor's buttons again right after
-            // its list had replaced it, so Delete stayed in the bar (found by the Notes bar UI test).
-            .onPreferenceChange(ShellControlsKey.self) { value in
-                MainActor.assumeIsolated { reported = value }
-            }
-            // Hidden under a software keyboard, as a tab bar is: otherwise it would ride up on the keyboard and cover the
-            // line being typed (seen in Notes, ISA-70). Dismissing the keyboard brings it back.
-            if bar.barShows {
-                NavigationBar(
-                    moduleButtons: controls.visibleButtons,
-                    canGoBack: navigation.canGoBack(moduleOpen: host.openModule != nil),
-                    selected: host.openModule != nil ? .none : navigation.top == nil ? .home : navigation.top == .recents ? .recents : .none,
-                    onBack: goBack,
-                    onHome: {
-                        // Home leaves whatever is open, straight back to the grid.
-                        host.closeScreen()
-                        navigation.goHome()
-                    },
-                    onRecents: {
-                        // Recents replaces every shell screen, so nothing stays "open" behind it.
-                        host.closeScreen()
-                        navigation.showRecents()
-                    }
-                )
-            }
+        ZStack {
+            screen
+                .shellControlsOwner(screenKey)
+                .id(screenKey)
+                // The arriving screen slides in from the side its move came from; the leaving one fades.
+                .transition(.asymmetric(insertion: .move(edge: navigation.lastMove == .forward ? .trailing : .leading), removal: .opacity))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .animation(.easeOut(duration: 0.2), value: screenKey)
+        // Read once, for the whole stack: a reader inside each screen got the Notes editor's buttons again right after
+        // its list had replaced it, so Delete stayed in the bar (found by the Notes bar UI test).
+        .onPreferenceChange(ShellControlsKey.self) { value in
+            MainActor.assumeIsolated { reported = value }
+        }
+        // A bottom safe-area inset: lists and pages scroll behind the floating bar and can still scroll their last rows
+        // clear of it, content that doesn't scroll ends above it, and the bar rides on top of the keyboard while one is up.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            NavigationBar(
+                moduleButtons: controls.visibleButtons,
+                canGoBack: navigation.canGoBack(moduleOpen: host.openModule != nil),
+                selected: host.openModule != nil ? .none : navigation.top == nil ? .home : navigation.top == .recents ? .recents : .none,
+                isCollapsed: $navigation.isBarCollapsed,
+                onBack: goBack,
+                onHome: {
+                    // Home leaves whatever is open, straight back to the grid.
+                    host.closeScreen()
+                    navigation.goHome()
+                },
+                onRecents: {
+                    // Recents replaces every shell screen, so nothing stays "open" behind it.
+                    host.closeScreen()
+                    navigation.showRecents()
+                }
+            )
         }
         .background {
             EdgeSwipeInstaller { edge in
@@ -95,7 +88,6 @@ struct ShellView: View {
                 }
             }
         }
-        .task { await bar.follow(keyboardEvents) }
         // Only once the return has been decided: a tap that wakes the app arrives before `.active`, where an auto-lock may
         // yet replace Home. Until then the route stays held; if no lock happens, the trigger changes and this runs again;
         // if one does, this view is gone and the route waits for the PIN (ISA-30 review).

@@ -375,6 +375,31 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertFalse(app.buttons["shellBack"].isEnabled, "Back is dimmed on Home")
     }
 
+    /// ISA-86: the floating bar shrinks to one round button in the bottom-right corner and expands again; a lock keeps
+    /// it shrunk.
+    @MainActor
+    func testTheNavigationBarShrinksToOneButtonAndExpandsAgain() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        let home = app.buttons["shellHome"]
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+
+        app.buttons["shellBarCollapse"].tap()
+        let expand = app.buttons["shellBarExpand"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5), "Shrunk to one button")
+        XCTAssertFalse(home.exists, "The bar's buttons are gone while it is shrunk")
+        XCTAssertGreaterThan(expand.frame.minX, app.frame.midX, "The round button sits on the right")
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(expand.waitForExistence(timeout: 10), "A lock keeps it shrunk")
+
+        expand.tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 5), "Expanding brings the bar back")
+        XCTAssertFalse(expand.exists)
+        XCTAssertTrue(app.buttons["shellBarCollapse"].exists, "The full bar offers to shrink again")
+    }
+
     // MARK: The navigation bar, Back and edge swipes (ISA-86)
 
     /// A swipe from the left or right edge of the screen, the way a finger does it: from the very edge, quickly.
@@ -455,8 +480,7 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(new.exists, "and keeps New note")
         editor.tap()
         editor.typeText("Saved by Back")
-        // Dismissing a software keyboard brings the bar back; with a hardware keyboard it never left.
-        if !app.buttons["shellBack"].isHittable { app.swipeDown() }
+        // The bar rides on a software keyboard, so Back stays in reach while typing.
         XCTAssertTrue(waitForHittable(app.buttons["shellBack"]))
 
         app.buttons["shellBack"].tap()
@@ -501,8 +525,7 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
         editor.typeText("Kept under the dialog")
-        // Dismissing a software keyboard brings the bar back; with a hardware keyboard it never left.
-        if !app.buttons["notesDelete"].isHittable { app.swipeDown() }
+        // The bar rides on a software keyboard, so Delete stays in reach while typing.
         XCTAssertTrue(waitForHittable(app.buttons["notesDelete"]))
         app.buttons["notesDelete"].tap()
         let confirm = app.buttons["notesConfirmDelete"]
@@ -1128,9 +1151,8 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["recentTitle.core.notes"].exists, "Back at the list, the title is cleared")
     }
 
-    /// ISA-70, seen on the simulator: the shell bar rode up on the keyboard and covered the line being typed, and with no
-    /// keyboard a long note's last lines stayed under the bar. Now the editor ends above the bar, the bar steps aside for
-    /// the keyboard, and a swipe down puts the keyboard away and the bar back.
+    /// ISA-70, seen on the simulator: the bar covered the line being typed and a long note's last lines. Now the floating
+    /// bar rides on top of the keyboard (ISA-86), and the editor always ends above the bar (Sifatul: no typing behind it).
     @MainActor
     func testTheShellBarNeverCoversTheNoteEditor() throws {
         let app = XCUIApplication()
@@ -1150,20 +1172,12 @@ final class IOSSuperAppUITests: XCTestCase {
         editor.typeText("Under the keyboard")
         let keyboard = app.keyboards.firstMatch
         // `xcodebuild test` runs on a cloned simulator with a hardware keyboard connected, which keeps the software
-        // keyboard below the screen (seen at y = 1000). Then the bar must stay: hiding it would take Home and Recents
-        // away for as long as the editor has focus. The hands-on check covered the on-screen keyboard.
-        guard keyboard.exists, keyboard.frame.minY < app.frame.maxY else {
-            XCTAssertTrue(home.exists, "A hardware keyboard keeps the bar")
-            XCTAssertLessThanOrEqual(editor.frame.maxY, home.frame.minY)
-            return
+        // keyboard below the screen (seen at y = 1000); the on-screen keyboard is checked by hand.
+        XCTAssertTrue(home.exists, "The bar stays while typing")
+        XCTAssertLessThanOrEqual(editor.frame.maxY, home.frame.minY, "The editor still ends above the bar")
+        if keyboard.exists, keyboard.frame.minY < app.frame.maxY {
+            XCTAssertLessThanOrEqual(home.frame.maxY, keyboard.frame.minY, "The bar rides on top of the keyboard")
         }
-        XCTAssertTrue(home.waitForNonExistence(timeout: 5), "The bar steps aside for the keyboard")
-        XCTAssertLessThanOrEqual(editor.frame.maxY, app.keyboards.firstMatch.frame.minY, "The editor ends above the keyboard")
-
-        // A drag from the text down into the keyboard, as a person would.
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.3))
-        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.8)))
-        XCTAssertTrue(home.waitForExistence(timeout: 5), "Putting the keyboard away brings the bar back")
     }
 
     /// ISA-71: Settings > Notes changes the list. The sort and the preview line are shell-owned settings; the open list
@@ -1260,7 +1274,7 @@ final class IOSSuperAppUITests: XCTestCase {
         let field = app.textFields["fixtureNote"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
-        // Return ends editing, so a software keyboard goes away and the shell bar is back for Home.
+        // Return ends editing, so a software keyboard goes away.
         field.typeText("Saved from Fixture\n")
         app.buttons["fixtureSaveToNotes"].tap()
 
@@ -1375,7 +1389,7 @@ final class IOSSuperAppUITests: XCTestCase {
 
         browse(app, to: server.url("/one"))
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5), "Go put the keyboard away, so the shell bar is back")
+        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5), "The navigation bar is there")
         let link = app.webViews.links["Go to page two"]
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         link.tap()
@@ -1432,7 +1446,8 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["browserFailure"].exists)
     }
 
-    /// The shell bar hides while the keyboard is up (ISA-70), so the address bar's keyboard must be easy to put away.
+    /// A module with text input must let the user put the keyboard away (AUTHORING), and the navigation bar rides on top of
+    /// a software keyboard rather than leaving (ISA-86).
     @MainActor
     func testTheBrowserAddressBarKeyboardCanBeDismissed() throws {
         let app = XCUIApplication()
@@ -1445,17 +1460,16 @@ final class IOSSuperAppUITests: XCTestCase {
         let cancel = app.buttons["browserCancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Editing the address offers Cancel")
         // `xcodebuild test` runs on a cloned simulator with a hardware keyboard connected, which keeps the software
-        // keyboard below the screen; then the bar stays (see `testTheShellBarNeverCoversTheNoteEditor`).
+        // keyboard below the screen (see `testTheShellBarNeverCoversTheNoteEditor`).
         let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(home.exists, "The bar stays while typing")
         if keyboard.exists, keyboard.frame.minY < app.frame.maxY {
-            XCTAssertTrue(home.waitForNonExistence(timeout: 5), "The bar steps aside for the keyboard")
-        } else {
-            XCTAssertTrue(home.exists, "A hardware keyboard keeps the bar")
+            XCTAssertLessThanOrEqual(home.frame.maxY, keyboard.frame.minY, "The bar rides on top of the keyboard")
         }
 
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), "Cancel ends editing")
-        XCTAssertTrue(home.waitForExistence(timeout: 5), "Putting the keyboard away brings the bar back")
+        XCTAssertTrue(home.exists, "The bar is still there")
         XCTAssertTrue(waitForValue(address, "Search or enter address"), "Cancel puts back the page's (empty) address: \(String(describing: address.value))")
 
         // Focus leaving the bar without Go or Cancel (a tap on the page) also puts the page's address back.
