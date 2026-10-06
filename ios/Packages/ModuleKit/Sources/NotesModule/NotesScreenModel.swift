@@ -10,8 +10,8 @@ import ModuleKit
 /// an older draft never lands on top of a newer one. After `close()` nothing is written.
 ///
 /// The shell: while a note is open, the session's Recents title is "Editing: <its first line>"; at the list it is cleared.
-/// Full screen is the shell's, read through `shell.isFullScreen`, never copied here; leaving the editor turns it off.
-/// After `close()` the model never calls the shell again, since its session may have been replaced.
+/// After `close()` the model never calls the shell again, since its session may have been replaced. The shell's Back
+/// (ISA-86) is Notes' own while a note is open: it saves the note and shows the list (`goBack()`).
 ///
 /// Settings (ISA-71): the sort order and the preview line come from `NotesSettings`. `followSettings()` reads them and
 /// then applies every later save, from Settings > Notes or from this list's own sort control (`chooseSort`), which saves
@@ -40,7 +40,7 @@ import ModuleKit
             guard editingID != oldValue else { return }
             // Another note, or none: the last save's failure belonged to the note that was open.
             saveFailed = false
-            refreshShellPresence(leftEditor: editingID == nil)
+            refreshShellPresence()
         }
     }
     /// The open note's text as typed. Change it through `edit(_:)`, which schedules the save.
@@ -98,22 +98,12 @@ import ModuleKit
         return String(kept.reversed().drop(while: \.isWhitespace).reversed()) + "…"
     }
 
-    /// Whether the shell is in full screen for this screen now. Read from the shell every time: the shell leaves full
-    /// screen on its own (its handle, the screen closing), and this model outlives the screen.
-    var isFullScreen: Bool { shell.isFullScreen }
-
-    func toggleFullScreen() {
+    /// The one place the model tells the shell about itself: the Recents title for the open note (nothing at the list).
+    /// Runs whenever the open note or its text changes (their `didSet`), and from `refresh()`. The shell ignores a title
+    /// equal to the one it has, so it is cheap on every keystroke. Never after `close()`: the session may belong to another
+    /// model by then.
+    private func refreshShellPresence() {
         guard !closed else { return }
-        shell.requestFullScreen(!shell.isFullScreen)
-    }
-
-    /// The one place the model tells the shell about itself: the Recents title for the open note (nothing at the list),
-    /// and, on leaving the editor, the end of full screen. Runs whenever the open note or its text changes (their
-    /// `didSet`), and from `refresh()`. The shell ignores a title equal to the one it has, so it is cheap on every
-    /// keystroke. Never after `close()`: the session may belong to another model by then.
-    private func refreshShellPresence(leftEditor: Bool = false) {
-        guard !closed else { return }
-        if leftEditor { shell.requestFullScreen(false) }
         shell.setActivityTitle(editingID == nil ? nil : Self.activityTitle(editing: draft))
     }
 
@@ -224,7 +214,7 @@ import ModuleKit
     /// Checked before and after each wait, since the user can type while one runs.
     private var canReplaceEditor: Bool { !closed && !hasUnsavedChanges }
 
-    /// Back to the list, with nothing open. `editingID`'s `didSet` ends full screen and clears the Recents title.
+    /// Back to the list, with nothing open. `editingID`'s `didSet` clears the Recents title.
     private func leaveEditor() {
         editingID = nil
         draft = ""
@@ -309,6 +299,12 @@ import ModuleKit
         guard id != editingID else { return }
         await open(id)
     }
+
+    /// Whether the shell's Back is Notes' own: only while a note is open. At the list, Back goes to the shell's Home.
+    var canGoBack: Bool { editingID != nil }
+
+    /// The shell's Back in the editor: `closeEditor()`.
+    func goBack() async { await closeEditor() }
 
     /// Back to the list, after saving. A draft that couldn't be saved keeps the editor open, so it isn't lost.
     func closeEditor() async {

@@ -401,8 +401,8 @@ import ModuleHost
         await host.stopAll()
     }
 
-    /// ISA-70: the module's own model (no test `makeModel`) reaches the context's shell, so the Recents title and full
-    /// screen work in the app.
+    /// ISA-70: the module's own model (no test `makeModel`) reaches the context's shell, so the Recents title works in the
+    /// app.
     @Test(.timeLimit(.minutes(1))) func theScreenModelUsesTheModulesShell() async throws {
         let services = try TestServices()
         let shell = RecordingShell()
@@ -411,11 +411,8 @@ import ModuleHost
         let model = module.screen.model(for: ModuleSession(id: "s1"))
 
         await model.create()
-        model.toggleFullScreen()
 
         #expect(shell.title == "Editing: \(Note.untitled)")
-        #expect(shell.isFullScreen)
-        #expect(model.isFullScreen)
         await module.stop()
     }
 
@@ -438,11 +435,9 @@ import ModuleHost
         await module.stop()
         #expect(await repository.writes == ["Old session words"], "The old model saved as it went")
         old.edit("After it was let go")
-        old.toggleFullScreen()
         await old.closeEditor()
 
         #expect(shell.titleCalls.last == .some(nil), "The new session, at the list, has no title")
-        #expect(!shell.isFullScreen)
     }
 
     // MARK: Accounts and Clear Data
