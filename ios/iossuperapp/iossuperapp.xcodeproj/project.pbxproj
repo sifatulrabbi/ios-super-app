@@ -41,6 +41,11 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		A17000000000000000000031 /* iossuperappTestSupport */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = iossuperappTestSupport;
+			sourceTree = "<group>";
+		};
 		DC7C40983067A33D00FBD935 /* iossuperapp */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = iossuperapp;
@@ -54,11 +59,6 @@
 		DC7C40B03067A33E00FBD935 /* iossuperappUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = iossuperappUITests;
-			sourceTree = "<group>";
-		};
-		A17000000000000000000031 /* iossuperappTestSupport */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = iossuperappTestSupport;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -155,8 +155,8 @@
 				DC7C40A53067A33E00FBD935 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				DC7C40A63067A33E00FBD935 /* iossuperappTests */,
 				A17000000000000000000031 /* iossuperappTestSupport */,
+				DC7C40A63067A33E00FBD935 /* iossuperappTests */,
 			);
 			name = iossuperappTests;
 			productName = iossuperappTests;
@@ -177,8 +177,8 @@
 				DC7C40AF3067A33E00FBD935 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				DC7C40B03067A33E00FBD935 /* iossuperappUITests */,
 				A17000000000000000000031 /* iossuperappTestSupport */,
+				DC7C40B03067A33E00FBD935 /* iossuperappUITests */,
 			);
 			name = iossuperappUITests;
 			productName = iossuperappUITests;

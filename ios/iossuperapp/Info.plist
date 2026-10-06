@@ -4,11 +4,6 @@
 <dict>
 	<key>APIHostname</key>
 	<string>$(API_HOSTNAME)</string>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsArbitraryLoadsInWebContent</key>
-		<true/>
-	</dict>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -18,6 +13,11 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
 	<key>WorkOSClientID</key>
 	<string>$(WORKOS_CLIENT_ID)</string>
 </dict>
