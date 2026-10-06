@@ -143,6 +143,9 @@ struct NotesEditorView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .accessibilityLabel("Note text")
                 .accessibilityIdentifier("notesEditor")
+                // The editor spans the whole screen, behind the shell's floating bar (Sifatul, ISA-86); the text view
+                // keeps its own text clear of the home indicator. `testTheNoteEditorSpansTheScreenBehindTheShellBar`.
+                .ignoresSafeArea(.container, edges: .bottom)
             // The offer follows the unsaved draft (`canDiscardChanges`), not the message: another problem can replace
             // "Could not save this note." while the draft still can't be saved.
             if model.problem != nil || model.canDiscardChanges {
@@ -159,10 +162,6 @@ struct NotesEditorView: View {
                 .padding(8)
             }
         }
-        // The editor ends above the shell's floating bar: no typing behind it (Sifatul, ISA-86). A text view that touches
-        // the bottom safe-area edge is laid out behind the bar with no bottom space for its text (ISA-70); one point keeps
-        // it off that edge. `testTheShellBarNeverCoversTheNoteEditor` checks it.
-        .padding(.bottom, 1)
         .shellBarButtons([
             NotesBarButtons.newNote(model),
             // Asks first; the dialog below does the delete.
