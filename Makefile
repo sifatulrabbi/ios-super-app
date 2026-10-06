@@ -57,7 +57,7 @@ SWAP_IN = set -e; new=/data/.restore-new; old=/data/.restore-old; rm -rf $$new $
 	find $$new -mindepth 1 -maxdepth 1 -exec mv -t /data {} +; \
 	rm -rf $$old
 
-.PHONY: deploy up build backup promote migrate start rollback restore down logs status health need-repo recovery-pending recovery-code
+.PHONY: deploy up build backup promote migrate start rollback restore down logs status health need-repo recovery-pending recovery-code verify verify-go verify-modulekit
 
 need-repo:
 	@test -n "$(IMAGE_REPO)" || { echo "Could not read the image name from compose; does .env set WORKOS_CLIENT_ID and WORKOS_API_KEY?" >&2; exit 1; }
@@ -215,3 +215,18 @@ recovery-pending:
 
 recovery-code:
 	docker compose run --rm admin recovery issue $(if $(filter command line,$(origin USER)),--user '$(USER)') $(if $(INSTALLATION),--installation '$(INSTALLATION)')
+
+# The checks GitHub CI used to run, run locally before every PR and again on main after every merge: the Go
+# API (race tests, vet, build, and an image that carries CA certificates) and the ModuleKit package tests.
+# DEVELOPER_DIR picks the full Xcode, since the package tests need its macOS 26 SDK.
+verify: verify-go verify-modulekit
+
+verify-go:
+	go test -race ./...
+	go vet ./...
+	go build ./...
+	docker build -t ios-super-app-api:verify .
+	docker run --rm --entrypoint /bin/sh ios-super-app-api:verify -c 'test -s /etc/ssl/certs/ca-certificates.crt'
+
+verify-modulekit:
+	cd ios/Packages/ModuleKit && DEVELOPER_DIR=$${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} swift test

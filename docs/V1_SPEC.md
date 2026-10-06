@@ -172,7 +172,7 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 - Test module migration at each journal/crash boundary, including copy, transform, validation, switch, initialization, cleanup, unsupported source version, and re-enable after several skipped releases. Prove preservation of a valid source and recovery after restart.
 - Test shell database migration against a real SQLite database, including a WAL-active case and failed migration recovery. A failed shell migration must offer diagnostics rather than erase a workspace.
 - Test notification persistence, read/unread state, denied iOS permission, stale routes, and account-scoped pending work. Test diagnostic export for bounded size and absence of representative secrets and private module content.
-- Run Go unit/integration tests and iOS package/app tests in CI once the toolchain is configured. Before declaring V1 complete, run a real WorkOS test-environment sign-in, a real Forgot PIN recovery with a code the operator issued through the admin CLI, and a manual iPhone journey. Mocks alone do not prove those integrations.
+- Run Go unit/integration tests and iOS package/app tests locally (`make verify`, plus the app's tests) before every PR and again on `main` after every merge; there is no hosted CI. Before declaring V1 complete, run a real WorkOS test-environment sign-in, a real Forgot PIN recovery with a code the operator issued through the admin CLI, and a manual iPhone journey. Mocks alone do not prove those integrations.
 - The V1 release gate is the behavior in this specification, not completion of every future-facing idea in the detailed design record. Record test commands and results for each delivered workstream.
 
 ## Out of Scope
