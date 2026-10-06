@@ -1329,6 +1329,155 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(webText(app, "Cookie: none").waitForExistence(timeout: 15), "The cookie went with the store")
     }
 
+    // MARK: Browser tabs (ISA-75)
+
+    /// Opens the tab switcher and waits for its rows.
+    @MainActor
+    private func openTabSwitcher(_ app: XCUIApplication) {
+        app.buttons["browserTabs"].tap()
+        XCTAssertTrue(app.buttons["browserTabsDone"].waitForExistence(timeout: 5), "The switcher shows")
+    }
+
+    @MainActor
+    private func waitForLabelPrefix(_ element: XCUIElement, _ prefix: String, timeout: TimeInterval = 10) -> Bool {
+        let predicate = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
+    }
+
+    /// From the switcher: a new tab, which closes the switcher and puts the keyboard in the address bar.
+    @MainActor
+    private func openNewTab(_ app: XCUIApplication) {
+        openTabSwitcher(app)
+        app.buttons["browserNewTab"].tap()
+        XCTAssertTrue(app.buttons["browserTabsDone"].waitForNonExistence(timeout: 5), "New Tab closes the switcher")
+    }
+
+    /// Two tabs: page one in the first, then page two in a new second tab, which is selected.
+    @MainActor
+    private func openTwoTabs(_ app: XCUIApplication, _ server: LocalPageServer) {
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        openNewTab(app)
+        browse(app, to: server.url("/two"))
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15))
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
+    }
+
+    @MainActor
+    func testTheBrowserOpensSwitchesAndClosesTabs() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "1 tab"))
+        openTwoTabs(app, server)
+
+        openTabSwitcher(app)
+        XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page one"))
+        XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.1"], "Page two"))
+        XCTAssertTrue(app.buttons["browserTab.1"].isSelected, "The new tab is the selected one")
+        app.buttons["browserTab.0"].tap()
+        XCTAssertTrue(app.buttons["browserTabsDone"].waitForNonExistence(timeout: 5), "Choosing a tab closes the switcher")
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/one").absoluteString))
+
+        openTabSwitcher(app)
+        app.buttons["browserTabClose.0"].tap()
+        XCTAssertTrue(app.buttons["browserTab.1"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page two"))
+        app.buttons["browserTabsDone"].tap()
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "Closing the selected tab shows its neighbor")
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "1 tab"))
+
+        openTabSwitcher(app)
+        app.buttons["browserTabClose.0"].tap()
+        XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "New Tab"), "Closing the last tab leaves a blank one")
+        app.buttons["browserTabsDone"].tap()
+        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], "Search or enter address"))
+    }
+
+    /// The module instance holds every tab and its live page, so a lock's rebuild finds them with their history.
+    @MainActor
+    func testTheBrowserKeepsItsTabsAndPagesAcrossALock() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        app.webViews.links["Go to page two"].tap()
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15))
+        openNewTab(app)
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "The selected tab after unlock")
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
+        openTabSwitcher(app)
+        app.buttons["browserTab.0"].tap()
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The other tab's page")
+        app.buttons["browserBack"].tap()
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "And its history")
+    }
+
+    /// The tabs are saved: after the app is ended, they come back with the same one selected, which loads its page, and
+    /// Recents shows that tab's title.
+    @MainActor
+    func testTheBrowserRestoresItsTabsAfterARelaunch() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        openTwoTabs(app, server)
+        // The trip to the background writes the tabs and the Recents title; the gate on return says it went.
+        lockAndReturn(app)
+
+        app.terminate()
+        app.launchArguments = ["-ui-test-pin-flow", "-ui-test-offline"]
+        app.launch()
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.browser"], "Ready"))
+        app.buttons["shellRecents"].tap()
+        let recentTitle = app.staticTexts["recentTitle.core.browser"]
+        XCTAssertTrue(waitForLabel(recentTitle, "Page two"), "Recents shows: \(recentTitle.exists ? recentTitle.label : "no title")")
+        app.buttons["recentOpen.core.browser"].tap()
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The selected tab loads its saved page")
+        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/two").absoluteString))
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
+        openTabSwitcher(app)
+        XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page one"))
+        app.buttons["browserTab.0"].tap()
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "The other tab loads when shown")
+    }
+
+    /// Closing the Browser in Recents frees its pages but keeps its tabs: opening it again shows them.
+    @MainActor
+    func testClosingTheBrowserInRecentsKeepsItsTabs() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        openTwoTabs(app, server)
+
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["recentTitle.core.browser"], "Page two"))
+        app.buttons["recentClose.core.browser"].tap()
+        XCTAssertTrue(app.staticTexts["recentTitle.core.browser"].waitForNonExistence(timeout: 5))
+        app.buttons["shellHome"].tap()
+        openBrowser(app)
+
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The selected tab, loaded again")
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
+        openTabSwitcher(app)
+        XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page one"))
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {

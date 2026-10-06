@@ -17,22 +17,12 @@ import ModuleKit
 
     /// Waits until the page shows `url` and has stopped loading.
     private func waitForLoad(_ page: any BrowserPage, _ url: URL) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while ContinuousClock.now < deadline {
-            if page.state.url == url, !page.state.isLoading { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return false
+        await browserWait { page.state.url == url && !page.state.isLoading }
     }
 
     /// Waits until the page's title is `title` (it can arrive just after the load finishes).
     private func waitForTitle(_ page: any BrowserPage, _ title: String) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while ContinuousClock.now < deadline {
-            if page.state.title == title { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return false
+        await browserWait(upTo: .seconds(10)) { page.state.title == title }
     }
 
     /// The store opens when the first page needs it: a new account's store isn't in WebKit's list after the engine is
@@ -189,6 +179,45 @@ import ModuleKit
             #expect(webView.navigationDelegate === delegate)
         }
         try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa74", workspaceID: workspaceID))
+    }
+
+    /// ISA-75: a tab whose web view a memory warning let go comes back with WebKit's own history (`interactionState`): the
+    /// page it showed, and Back to the one before.
+    @Test(.timeLimit(.minutes(1))) func aTabLetGoComesBackWithItsHistory() async throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("isa75-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repository = SQLiteBrowserTabRepository(directory: folder)
+        try await repository.open()
+        let workspaceID = try ULID.new()
+        let engine = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID))
+        let model = BrowserScreenModel(engine: engine, writer: BrowserTabWriter(repository: repository), shell: ShellInteraction(setBadge: { _ in }, returnHome: {}))
+        await model.load()
+        model.preparePage()
+        let first = try #require(model.selectedTabID)
+        for path in ["/one", "/two"] {
+            model.addressDraft = server.url(path).absoluteString
+            model.submitAddress()
+            #expect(await waitForLoad(try #require(model.page), server.url(path)))
+        }
+        model.openTab()
+        model.releaseHiddenPages()
+        #expect(model.tabs.first { $0.id == first }?.page == nil, "The hidden tab's web view went")
+
+        model.selectTab(id: first)
+        let restored = try #require(model.page)
+        #expect(await waitForLoad(restored, server.url("/two")))
+        #expect(restored.state.canGoBack)
+        model.goBack()
+        #expect(await waitForLoad(restored, server.url("/one")))
+
+        await model.flush()
+        model.close()
+        engine.shutDown()
+        await repository.close()
+        try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa75", workspaceID: workspaceID))
     }
 
     /// Found by a simulator probe: when the page let go of its delegate in `close()`, a web view whose `about:blank` load
