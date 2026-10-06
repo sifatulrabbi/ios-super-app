@@ -119,6 +119,56 @@ import ModuleHost
         #expect(workspace.sessionStore.titleWriteCount == 1)
     }
 
+    /// ISA-75, found by the Browser's relaunch UI test: a title set while an earlier one was still being written was kept
+    /// in memory and shown in Recents, but never written, so a relaunch brought back the earlier title (the page's host
+    /// instead of its title).
+    @Test(.timeLimit(.minutes(1))) func aTitleSetWhileAnotherIsBeingWrittenIsWrittenToo() async throws {
+        let (host, workspace) = try await readyHost()
+        await host.open(ModuleID("dev.one"))
+        let shell = try #require(log.context("dev.one")).shell
+        let gate = Gate()
+        workspace.sessionStore.holdNextTitleWrite(until: gate)
+
+        shell.setActivityTitle("127.0.0.1")
+        await eventually { workspace.sessionStore.titleWriteCount == 1 }
+        shell.setActivityTitle("Page two")
+        gate.open()
+        await eventually { workspace.sessionStore.storedTitle(for: ModuleID("dev.one")) == "Page two" }
+
+        #expect(workspace.sessionStore.storedTitle(for: ModuleID("dev.one")) == "Page two")
+        #expect(host.recents.first?.activityTitle == "Page two")
+    }
+
+    /// The title writer runs in the shell's session chain. A page whose title keeps changing must not keep it there: a
+    /// session operation queued behind a title write runs once that write is done, before titles set meanwhile, which are
+    /// written after it.
+    @Test(.timeLimit(.minutes(1))) func titlesThatKeepArrivingDontHoldBackASessionOperationQueuedBehindTheirWrite() async throws {
+        let (host, workspace) = try await readyHost()
+        await host.open(ModuleID("dev.one"))
+        let session = try #require(host.session(for: ModuleID("dev.one")))
+        let shell = try #require(log.context("dev.one")).shell
+        let first = Gate()
+        workspace.sessionStore.holdNextTitleWrite(until: first)
+        shell.setActivityTitle("one")
+        await eventually { workspace.sessionStore.titleWriteCount == 1 }
+
+        var closed = false
+        let closing = Task {
+            await host.closeSession(session.id)
+            closed = true
+        }
+        shell.setActivityTitle("two") // waits while "one" is written
+        let second = Gate()
+        workspace.sessionStore.holdNextTitleWrite(until: second)
+        first.open()
+        await eventually { closed }
+
+        #expect(closed, "The close ran after the first write, not behind the titles set meanwhile")
+        #expect(host.recents.isEmpty)
+        second.open()
+        await closing.value
+    }
+
     @Test func titlesQueuedBeforeStopAllAreDropped() async throws {
         let (host, workspace) = try await readyHost()
         await host.open(ModuleID("dev.one"))
