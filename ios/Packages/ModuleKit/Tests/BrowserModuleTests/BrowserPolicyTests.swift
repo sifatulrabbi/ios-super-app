@@ -3,8 +3,8 @@ import Testing
 import WebKit
 @testable import BrowserModule
 
-/// The decisions the WebKit delegates forward to. The delegates themselves only pass these on; the simulator tests in the
-/// app cover that wiring.
+/// The decisions the web view's configuration and its WebKit delegates take from here. They only pass these on; the
+/// simulator tests in the app cover that wiring.
 struct BrowserPolicyTests {
     /// Every kind of request (camera, microphone, both) gets this one answer.
     @Test func cameraAndMicrophoneAreDenied() {
@@ -13,6 +13,13 @@ struct BrowserPolicyTests {
 
     @Test func motionAndOrientationAreDenied() {
         #expect(BrowserPolicy.motionAndOrientation == .deny)
+    }
+
+    /// ISA-89: videos play inside the page, and only sound needs a tap to start, as in Safari, so a feed's muted videos
+    /// play in place instead of each opening the full-screen player.
+    @Test func videosPlayInThePageAndOnlySoundNeedsATap() {
+        #expect(BrowserPolicy.playsVideoInline)
+        #expect(BrowserPolicy.mediaRequiringUserAction == .audio)
     }
 
     /// `URLCredentialStorage` is shared by the whole app, not kept per data store, so the Browser never answers a challenge
