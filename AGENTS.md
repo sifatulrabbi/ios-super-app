@@ -3,6 +3,16 @@
 - Follow conventional git commits and instead of committing huge diff in one single line commit use multiple commits with explanations of that the commit truly contains.
 - When opening PRs ensure the PR's description is simple and explains the PR's intent, risk level, anything else worth noting. PR description is not a dump yard to dump every single changes the PR contains. Keep the words in the PR's description under 300 words.
 
+## Testing
+
+- There is no hosted CI. Run `make verify` (Go checks and the ModuleKit package tests, no simulator) before every PR and again on `main` after every merge.
+- Simulator tests are heavy. Run only the ones that make sense for the change, and never go wild:
+  - The app's own tests (`iossuperappTests`) only when the change touches the app or iOS code, once per PR.
+  - Automated UI tests (XCUITest) only for what the PR could break: pick the tests that touch the code you changed and list them in the PR. A Browser change runs the Browser's UI tests, not sign-in or PIN tests. Never run the full UI suite by default.
+  - When a test fails, read why, fix it, and rerun only that test, once. No repeated runs (`-test-iterations`) and no reruns just to watch a test fail.
+- One `xcodebuild test` at a time, and never while Sifatul is testing on the simulator: a test run clones the iPhone 17 Pro Max and shuts the original down.
+- Sifatul does the live and end-to-end testing by hand. No screenshots or hands-on simulator checks from agents; finish every simulator run first, then hand over a short checklist of what to test.
+
 ## Identifiers
 
 - Use canonical, uppercase, 26-character ULIDs for new app installation IDs and Go-generated device and request IDs; use the same format when the Swift client is built. Store them in SQLite `TEXT` columns so the schema stays compatible with 128-bit identifiers.
