@@ -138,8 +138,8 @@ extension FixtureModule: ShellModuleRouting {
 }
 
 extension FixtureModule: ShellModuleSettingsUI {
-    /// A fresh model each time is fine here, unlike `makeRootView`: the shell pushes this screen below its Settings, and a
-    /// lock closes pushed screens, so it never comes back to be rebuilt. Its state is the saved setting, read on appear.
+    /// A fresh model each time is fine here, unlike `makeRootView`: its only state is the saved setting, saved on every
+    /// change and read again on appear, so the screen the shell builds again after a lock shows the same setting.
     @MainActor public func makeSettingsView() -> AnyView {
         AnyView(FixtureSettingsView(model: FixtureSettingsModel(context: context)))
     }
