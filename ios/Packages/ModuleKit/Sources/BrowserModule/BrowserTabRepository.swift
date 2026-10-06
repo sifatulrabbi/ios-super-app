@@ -33,7 +33,7 @@ struct SavedTab: Equatable, Sendable {
     }
 }
 
-/// Every tab, in the switcher's order, and which one is selected.
+/// Every tab, in the tabs window's order, and which one is selected.
 struct SavedTabs: Equatable, Sendable {
     var tabs: [SavedTab]
     /// nil when there are no tabs, or the saved selection names no tab.

@@ -250,6 +250,7 @@ import ModuleHost
         let model = try await shownModel(module)
         let gate = Gate()
         repository.holdNextSave(until: gate)
+        search(model, for: one)
         engine.pages[0].send(.stateChanged(BrowserPageState(url: one, title: "One")))
         let background = Task { await module.appDidEnterBackground() }
         #expect(await eventually { repository.savesStarted >= 1 })
@@ -267,10 +268,11 @@ import ModuleHost
         let services = try TestServices()
         let (module, engine, repository) = makeModule(services)
         try await module.start()
-        _ = try await shownModel(module)
+        let model = try await shownModel(module)
         await module.appDidEnterBackground()
         let gate = Gate()
         repository.holdNextSave(until: gate)
+        search(model, for: two)
         engine.pages[0].send(.stateChanged(BrowserPageState(url: two, title: "Two")))
         let background = Task { await module.appDidEnterBackground() }
         #expect(await eventually { repository.savesStarted >= 2 })
@@ -320,6 +322,7 @@ import ModuleHost
         await model.load()
         model.preparePage()
         model.openTab()
+        search(model, for: one)
         engine.pages[1].send(.stateChanged(BrowserPageState(url: one, title: "One")))
 
         await host.closeSession(session.id)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A search engine: where words typed in the address bar go. B1 has one, fixed; B3 makes it a setting.
+/// A search engine: where words typed in the search field or the "i" sheet's address go. B1 has one, fixed; B3 makes it a setting.
 struct SearchEngine: Equatable, Sendable {
     /// The query is appended, percent-encoded.
     let queryPrefix: String
@@ -16,7 +16,7 @@ struct SearchEngine: Equatable, Sendable {
     }
 }
 
-/// What the address bar does with what was typed.
+/// What the Browser does with what was typed in its address fields.
 enum BrowserAddress {
     enum Resolution: Equatable {
         /// Nothing but whitespace: nothing happens.
