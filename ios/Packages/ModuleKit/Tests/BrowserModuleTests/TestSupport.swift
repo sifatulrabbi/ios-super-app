@@ -251,6 +251,13 @@ func openRepository(_ stored: SavedTabs = .empty) async throws -> InMemoryBrowse
     return model
 }
 
+/// Opens `url` from the selected tab's field, the way the user does; from the home screen this shows the page. A fresh
+/// tab is at home, and only a search (or forward) leaves it, so a test sending page events to a fresh tab searches first.
+@MainActor func search(_ model: BrowserScreenModel, for url: URL) {
+    model.addressDraft = url.absoluteString
+    model.submitAddress()
+}
+
 /// The smallest workspace a real `ModuleHost` can start modules in.
 final class TemporaryWorkspace: ModuleWorkspace {
     let account: AccountContext
@@ -305,9 +312,12 @@ struct NoSessions: ModuleSessionStore {
     var state = BrowserPageState()
     var onEvent: ((BrowserPageEvent) -> Void)?
     private(set) var isClosed = false
+    /// The last bottom cover set; not a call, so `calls` stays about navigation.
+    private(set) var bottomCover: CGFloat?
     private let view = PlatformView()
     var hostView: PlatformView? { isClosed ? nil : view }
 
+    func setBottomCover(_ height: CGFloat) { bottomCover = height }
     func load(_ url: URL) { calls.append(.load(url)) }
     func goBack() { calls.append(.goBack) }
     func goForward() { calls.append(.goForward) }
@@ -362,7 +372,7 @@ struct NoSessions: ModuleSessionStore {
 /// A web view under the real `WebKitBrowserPage`, recording calls in order.
 @MainActor final class FakeWebView: BrowserWebView {
     enum Call: Equatable {
-        case open(URL), back, forward, reloadPage, stop, pauseMedia, clear, detach
+        case open(URL), back, forward, reloadPage, stop, pauseMedia, bottomCover(CGFloat), clear, detach
     }
 
     private(set) var calls: [Call] = []
@@ -376,6 +386,7 @@ struct NoSessions: ModuleSessionStore {
     func reloadPage() { calls.append(.reloadPage) }
     func stop() { calls.append(.stop) }
     func pauseMedia() { calls.append(.pauseMedia) }
+    func setBottomCover(_ height: CGFloat) { calls.append(.bottomCover(height)) }
     func clear() { calls.append(.clear) }
     func detach() { calls.append(.detach) }
 }
