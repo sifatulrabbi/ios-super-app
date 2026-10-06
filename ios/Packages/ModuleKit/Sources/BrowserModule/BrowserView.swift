@@ -83,7 +83,7 @@ struct BrowserView: View {
                     .accessibilityIdentifier("browserClearAddress")
                 }
                 if addressFocused {
-                    // The shell bar hides while the keyboard is up, so the keyboard must be easy to put away (ISA-70).
+                    // Text input must let the user put the keyboard away (AUTHORING).
                     Button("Cancel") {
                         model.cancelEditingAddress()
                         addressFocused = false
