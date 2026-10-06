@@ -1158,10 +1158,10 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["recentTitle.core.notes"].exists, "Back at the list, the title is cleared")
     }
 
-    /// ISA-70, seen on the simulator: the bar covered the line being typed and a long note's last lines. Now the floating
-    /// bar rides on top of the keyboard (ISA-86), and the editor always ends above the bar (Sifatul: no typing behind it).
+    /// ISA-86: the navigation bar is only a floating window. The editor spans the whole screen and runs behind it, and the
+    /// bar rides on top of the keyboard while typing.
     @MainActor
-    func testTheShellBarNeverCoversTheNoteEditor() throws {
+    func testTheNoteEditorSpansTheScreenBehindTheShellBar() throws {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
@@ -1171,10 +1171,9 @@ final class IOSSuperAppUITests: XCTestCase {
         new.tap()
         let editor = app.textViews["notesEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        // The floating pill itself, not a button inside it: its top edge is where the editor must stop.
         let bar = app.otherElements["shellNavigationBar"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
-        XCTAssertLessThanOrEqual(editor.frame.maxY, bar.frame.minY, "The editor ends above the bar, so nothing is under it")
+        XCTAssertGreaterThanOrEqual(editor.frame.maxY, app.frame.maxY - 1, "The editor reaches the screen's bottom edge, behind the bar")
 
         editor.tap()
         editor.typeText("Under the keyboard")
@@ -1182,7 +1181,6 @@ final class IOSSuperAppUITests: XCTestCase {
         // `xcodebuild test` runs on a cloned simulator with a hardware keyboard connected, which keeps the software
         // keyboard below the screen (seen at y = 1000); the on-screen keyboard is checked by hand.
         XCTAssertTrue(bar.exists, "The bar stays while typing")
-        XCTAssertLessThanOrEqual(editor.frame.maxY, bar.frame.minY, "The editor still ends above the bar")
         if keyboard.exists, keyboard.frame.minY < app.frame.maxY {
             XCTAssertLessThanOrEqual(bar.frame.maxY, keyboard.frame.minY, "The bar rides on top of the keyboard")
         }
@@ -1512,7 +1510,7 @@ final class IOSSuperAppUITests: XCTestCase {
         let cancel = app.buttons["browserSearchCancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Searching offers Cancel")
         // `xcodebuild test` runs on a cloned simulator with a hardware keyboard connected, which keeps the software
-        // keyboard below the screen (see `testTheShellBarNeverCoversTheNoteEditor`).
+        // keyboard below the screen (see `testTheNoteEditorSpansTheScreenBehindTheShellBar`).
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(home.exists, "The bar stays while typing")
         if keyboard.exists, keyboard.frame.minY < app.frame.maxY {
@@ -1720,7 +1718,7 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "The edited address loaded in the same tab")
     }
 
-    /// ISA-86: while the page loads, a progress line sits on top of the navigation bar and Reload becomes Stop.
+    /// ISA-86: while the page loads, a progress line sits at the very top of the page and Reload becomes Stop.
     @MainActor
     func testTheProgressLineAndStopShowWhileLoading() throws {
         let server = try LocalPageServer()
@@ -1734,18 +1732,16 @@ final class IOSSuperAppUITests: XCTestCase {
         let stop = app.buttons["browserStop"]
         XCTAssertTrue(progress.waitForExistence(timeout: 10), "The progress line shows")
         XCTAssertTrue(stop.exists, "Stop replaces Reload")
-        let bar = app.otherElements["shellNavigationBar"]
-        XCTAssertTrue(bar.exists)
-        XCTAssertLessThanOrEqual(progress.frame.maxY, bar.frame.minY + 1, "The line is above the bar")
-        XCTAssertGreaterThan(progress.frame.maxY, bar.frame.minY - 12, "right on top of it")
+        let webView = app.webViews.firstMatch
+        XCTAssertLessThanOrEqual(abs(progress.frame.minY - webView.frame.minY), 2, "The line is at the page's very top")
 
         stop.tap()
         XCTAssertTrue(progress.waitForNonExistence(timeout: 10), "Stop ends the load")
         XCTAssertTrue(app.buttons["browserReload"].waitForExistence(timeout: 5))
     }
 
-    /// ISA-86: the page runs behind the floating navigation bar down to the screen's bottom edge, yet its end scrolls clear
-    /// of the bar and its fixed footer sits on top of the bar, not under it.
+    /// ISA-86: the navigation bar only floats over the page, so the page's viewport is the whole screen down to its bottom
+    /// edge: a fixed footer sits at the bottom of the screen, behind the bar, not on top of it.
     @MainActor
     func testThePageRunsBehindTheNavigationBar() throws {
         let server = try LocalPageServer()
@@ -1759,17 +1755,10 @@ final class IOSSuperAppUITests: XCTestCase {
         let bar = app.otherElements["shellNavigationBar"]
         let webView = app.webViews.firstMatch
         XCTAssertTrue(bar.exists)
-        XCTAssertGreaterThanOrEqual(webView.frame.maxY, bar.frame.maxY, "The page reaches under the bar")
+        XCTAssertGreaterThanOrEqual(webView.frame.maxY, app.frame.maxY - 1, "The page reaches the screen's bottom edge")
         let footer = webText(app, "Fixed footer")
         XCTAssertTrue(footer.waitForExistence(timeout: 5))
-        XCTAssertLessThanOrEqual(footer.frame.maxY, bar.frame.minY + 1, "The fixed footer sits above the bar")
-        XCTAssertGreaterThan(footer.frame.maxY, bar.frame.minY - 40, "right on top of it, not far above")
-
-        let end = webText(app, "End of page")
-        for _ in 0..<20 where !(end.exists && end.frame.maxY < bar.frame.minY) { webView.swipeUp() }
-        for _ in 0..<3 { webView.swipeUp() }
-        XCTAssertTrue(end.exists)
-        XCTAssertLessThanOrEqual(end.frame.maxY, bar.frame.minY, "Scrolled to the end, the last line is clear of the bar")
+        XCTAssertGreaterThan(footer.frame.maxY, bar.frame.minY, "The viewport doesn't end at the bar: the footer is behind it")
     }
 
     /// The module instance holds every tab and its live page, so a lock's rebuild finds them with their history.
