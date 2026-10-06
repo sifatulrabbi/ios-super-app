@@ -62,13 +62,13 @@ struct ShellKeyboardTests {
         let keyboard = FakeKeyboardEvents()
         let bar = ShellBarState()
         let following = Task { await bar.follow(keyboard) }
-        #expect(bar.barShows(fullScreen: false))
+        #expect(bar.barShows)
 
         keyboard.send(.willMove(frame: ShellKeyboardTests.softwareKeyboard, screen: ShellKeyboardTests.screen))
-        #expect(await waitUntil { !bar.barShows(fullScreen: false) }, "The bar steps aside for the keyboard")
+        #expect(await waitUntil { !bar.barShows }, "The bar steps aside for the keyboard")
 
         keyboard.send(.willHide)
-        #expect(await waitUntil { bar.barShows(fullScreen: false) }, "Putting the keyboard away brings it back")
+        #expect(await waitUntil { bar.barShows }, "Putting the keyboard away brings it back")
 
         keyboard.finish()
         await following.value
@@ -88,11 +88,10 @@ struct ShellKeyboardTests {
         await following.value
     }
 
-    @Test func aHardwareKeyboardKeepsTheBarAndFullScreenAlwaysHidesIt() {
+    @Test func aHardwareKeyboardKeepsTheBar() {
         let bar = ShellBarState()
         bar.handle(.willMove(frame: ShellKeyboardTests.shortcutBar, screen: ShellKeyboardTests.screen))
-        #expect(bar.barShows(fullScreen: false))
-        #expect(!bar.barShows(fullScreen: true))
+        #expect(bar.barShows)
     }
 
     /// Cancelling the follower (the view went away) ends it, and it removes its observers.

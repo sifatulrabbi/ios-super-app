@@ -266,10 +266,6 @@ actor FixtureCounter {
         do { step = try await value.step } catch { problem = "Could not read settings." }
     }
 
-    /// Read from the shell, never kept here: the shell leaves full screen on its own (its handle, or the screen closing),
-    /// and this model outlives the screen, so a copy would go stale.
-    var fullScreen: Bool { context.shell.isFullScreen }
-
     /// Each Add's save is in order on the counter actor, so the file is always right. Two Adds that finish close together
     /// may come back to the main actor in either order, so the screen can show the older count for a moment, until the
     /// next Add or the next time the screen is built.
@@ -282,10 +278,6 @@ actor FixtureCounter {
         } catch {
             problem = "Could not save the count."
         }
-    }
-
-    func toggleFullScreen() {
-        context.shell.requestFullScreen(!fullScreen)
     }
 
     func ping() async {
@@ -407,8 +399,6 @@ struct FixtureView: View {
             }
             Button("Back to Home") { model.returnHome() }
                 .accessibilityIdentifier("fixtureHome")
-            Button(model.fullScreen ? "Leave full screen" : "Full screen") { model.toggleFullScreen() }
-                .accessibilityIdentifier("fixtureFullScreen")
             if let problem = model.problem { Text(problem).foregroundStyle(.red) }
             HStack(spacing: 12) {
                 Text("Background: \(lifecycle.backgrounds)").accessibilityIdentifier("fixtureBackgroundCount")
@@ -457,11 +447,14 @@ struct FixtureSettingsView: View {
 
     var body: some View {
         Form {
-            Toggle("Count by 10", isOn: Binding(get: { model.step == 10 }, set: { on in Task { await model.setCountsByTen(on) } }))
-                .accessibilityIdentifier("fixtureCountByTen")
-            if let problem = model.problem { Text(problem).foregroundStyle(.red) }
+            Section {
+                Toggle("Count by 10", isOn: Binding(get: { model.step == 10 }, set: { on in Task { await model.setCountsByTen(on) } }))
+                    .accessibilityIdentifier("fixtureCountByTen")
+                if let problem = model.problem { Text(problem).foregroundStyle(.red) }
+            } header: {
+                ScreenTitle("Fixture")
+            }
         }
-        .navigationTitle("Fixture")
         .task { await model.load() }
     }
 }

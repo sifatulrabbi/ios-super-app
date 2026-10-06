@@ -29,13 +29,14 @@ enum ShellKeyboard {
     }
 }
 
-/// Whether the shell bar shows, given full screen and the keyboard. `ShellView` holds one and has it follow a
-/// `KeyboardEventSource`. Transient on purpose: a lock dismisses the keyboard and builds the shell again.
+/// Whether the shell's navigation bar shows: always, except while a software keyboard covers the bottom of the screen.
+/// No module can hide it (ISA-86). `ShellView` holds one and has it follow a `KeyboardEventSource`. Transient on purpose:
+/// a lock dismisses the keyboard and builds the shell again.
 @Observable final class ShellBarState {
     /// Whether a software keyboard covers the bottom of the screen now.
     private(set) var keyboardCoversBar = false
 
-    func barShows(fullScreen: Bool) -> Bool { !fullScreen && !keyboardCoversBar }
+    var barShows: Bool { !keyboardCoversBar }
 
     func handle(_ event: KeyboardEvent) {
         switch event {

@@ -181,11 +181,9 @@ import ModuleHost
         #expect(workspace.sessionStore.storedTitle(for: ModuleID("dev.one")) == nil)
     }
 
-    @Test func stopAllClearsRecentsTheOpenScreenAndFullScreen() async throws {
+    @Test func stopAllClearsRecentsAndTheOpenScreen() async throws {
         let (host, _) = try await readyHost()
         await host.open(ModuleID("dev.one"))
-        try #require(log.context("dev.one")).shell.requestFullScreen(true)
-        #expect(host.isFullScreen)
 
         let stopping = Task { await host.stopAll() }
         timer.fire()
@@ -193,7 +191,6 @@ import ModuleHost
 
         #expect(host.recents.isEmpty)
         #expect(host.openModule == nil)
-        #expect(!host.isFullScreen)
     }
 
     @Test func aFailedRestoreReadSaysSoAndOpeningStillWorks() async throws {
@@ -234,17 +231,6 @@ import ModuleHost
         #expect(host.sessionProblem == "That module isn't ready yet.")
     }
 
-    @Test func switchingTheOpenModuleEndsFullScreen() async throws {
-        let (host, _) = try await readyHost(["dev.alpha", "dev.beta"])
-        await host.open(ModuleID("dev.alpha"))
-        try #require(log.context("dev.alpha")).shell.requestFullScreen(true)
-        #expect(host.isFullScreen)
-
-        await host.open(ModuleID("dev.beta"))
-
-        #expect(!host.isFullScreen)
-    }
-
     @Test func openingIsIgnoredUnlessTheModuleIsReady() async throws {
         let gate = Gate()
         let host = try host([.scripted(id: "dev.slow", name: "Slow", log: log) { .waitFor(gate) }])
@@ -267,7 +253,7 @@ import ModuleHost
         await eventually { host.recents.first?.activityTitle == "Counting sheep" }
     }
 
-    @Test func aClosedRunCannotChangeTheActivityTitleOrAskForFullScreen() async throws {
+    @Test func aClosedRunCannotChangeTheActivityTitle() async throws {
         let attempts = Mutex(0)
         let host = try host([.scripted(id: "dev.flaky", name: "Flaky", log: log) {
             attempts.withLock { $0 += 1; return $0 } == 1 ? .fail : .succeed
@@ -281,73 +267,9 @@ import ModuleHost
         await host.open(id)
 
         oldShell.setActivityTitle("stale")
-        oldShell.requestFullScreen(true)
         try await Task.sleep(for: .milliseconds(20))
 
         #expect(host.recents.first?.activityTitle == nil)
-        #expect(!host.isFullScreen)
-    }
-
-    @Test func fullScreenIsOnlyForTheOpenModuleAndEndsWhenItCloses() async throws {
-        let (host, _) = try await readyHost()
-        let id = ModuleID("dev.one")
-        let shell = try #require(log.context("dev.one")).shell
-
-        shell.requestFullScreen(true)
-        #expect(!host.isFullScreen, "Not open, so no full screen")
-
-        await host.open(id)
-        shell.requestFullScreen(true)
-        #expect(host.isFullScreen)
-
-        host.exitFullScreen()
-        #expect(!host.isFullScreen, "The shell can always take its controls back")
-
-        shell.requestFullScreen(true)
-        host.closeScreen()
-        #expect(!host.isFullScreen)
-    }
-
-    /// ISA-67: a module reads full screen from the shell rather than keeping a copy that the shell's own changes leave stale.
-    @Test func aModuleReadsFullScreenForItsOwnOpenScreenOnly() async throws {
-        let (host, _) = try await readyHost(["dev.alpha", "dev.beta"])
-        let alpha = try #require(log.context("dev.alpha")).shell
-        let beta = try #require(log.context("dev.beta")).shell
-        await host.open(ModuleID("dev.alpha"))
-        alpha.requestFullScreen(true)
-
-        #expect(alpha.isFullScreen)
-        #expect(!beta.isFullScreen, "Full screen belongs to the open module")
-
-        host.exitFullScreen()
-        #expect(!alpha.isFullScreen)
-
-        alpha.requestFullScreen(true)
-        await host.open(ModuleID("dev.beta"))
-        #expect(!alpha.isFullScreen)
-        #expect(!beta.isFullScreen)
-    }
-
-    /// An instance from a failed run never sees the full screen its successor asked for.
-    @Test(.timeLimit(.minutes(1))) func aClosedRunReadsNoFullScreen() async throws {
-        let attempts = Mutex(0)
-        let host = try host([.scripted(id: "dev.flaky", name: "Flaky", log: log) {
-            attempts.withLock { $0 += 1; return $0 } == 1 ? .fail : .succeed
-        }])
-        let id = ModuleID("dev.flaky")
-        await host.start(in: FakeWorkspace(enabled: ["dev.flaky"]))
-        await eventually { host.health(id) == .failed(ModuleFailure(.startupFailed)) }
-        let oldShell = try #require(log.context("dev.flaky")).shell
-        host.retry(id)
-        await eventually { host.health(id) == .ready }
-        await host.open(id)
-        let newShell = try #require(log.context("dev.flaky")).shell
-
-        newShell.requestFullScreen(true)
-
-        #expect(host.isFullScreen)
-        #expect(newShell.isFullScreen)
-        #expect(!oldShell.isFullScreen)
     }
 
     @Test func aSessionStoreFailureLeavesTheModuleClosedAndReportsNothingOpen() async throws {
