@@ -47,8 +47,8 @@ enum BrowserPolicy {
         return ["http", "https", "about", "data", "blob"].contains(scheme)
     }
 
-    /// B1 has one tab, so a request for a new window (`target=_blank`, `window.open`) loads in the same one, when its
-    /// address may load at all.
+    /// A request for a new window (`target=_blank`, `window.open`) loads in the same tab, when its address may load at all.
+    /// Opening it as a new tab needs WebKit's own configuration for the new web view (popups, `window.opener`): later.
     static func loadsNewWindowInPlace(_ url: URL?) -> Bool {
         allowsNavigation(to: url)
     }

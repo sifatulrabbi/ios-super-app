@@ -71,6 +71,23 @@ import Testing
         #expect(webView.calls == [.open(one), .back, .forward, .reloadPage, .stop, .pauseMedia])
     }
 
+    /// ISA-75: a tab's history is WebKit's `interactionState`, taken from one web view and given to another; once the page
+    /// closed there is none to take.
+    @Test func theHistoryIsTheWebViewsInteractionStateAndGoesBackToANewOne() {
+        let (page, webView, _) = page()
+        webView.interactionState = "state of one"
+        let history = page.history()
+        #expect(history?.value as? String == "state of one")
+
+        let (next, nextWebView, _) = self.page()
+        next.restore(history!)
+        #expect(nextWebView.interactionState as? String == "state of one")
+
+        page.close()
+        #expect(page.history() == nil)
+        page.restore(history!) // closed: reaches no web view
+    }
+
     /// iOS may end a page's web content process (memory pressure, a crash), leaving a blank view: the page reloads.
     @Test func theContentProcessEndingReloadsThePage() {
         let (page, webView, recorder) = page()
