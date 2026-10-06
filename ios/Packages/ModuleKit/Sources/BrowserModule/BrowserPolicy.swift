@@ -26,7 +26,8 @@ enum BrowserLoadFailure: Equatable, Sendable {
     }
 }
 
-/// The decisions the WebKit delegates forward to, kept apart so they can be tested without a web view.
+/// The decisions the web view's configuration and its WebKit delegates take from here, kept apart so they can be
+/// tested without a web view.
 enum BrowserPolicy {
     /// The Browser never uses the camera or microphone in B1, and the app has no usage descriptions for them. A delegate
     /// must answer: without one WebKit's default is to prompt, and capturing without a usage description ends the app.
@@ -34,6 +35,15 @@ enum BrowserPolicy {
 
     /// Device motion and orientation are denied too, so a page never prompts for them.
     static let motionAndOrientation = WKPermissionDecision.deny
+
+    /// Videos play inside the page, as in Safari, instead of WebKit's iPhone default of opening every video in the
+    /// full-screen player (ISA-89: an Instagram feed took over the screen with each video). Inline only covers a page's
+    /// `playsinline` videos; WebKit still opens its player for a full-screen tap or request.
+    static let playsVideoInline = true
+
+    /// What a page can't start playing without a tap. Sound needs one, as in Safari; a muted video, like a feed's, may
+    /// start on its own. WebKit's iPhone default (`.all`) keeps even muted feed videos still until tapped.
+    static let mediaRequiringUserAction: WKAudiovisualMediaTypes = .audio
 
     /// `URLCredentialStorage` is shared by the whole app, not kept per data store, so the Browser never answers a
     /// challenge with a credential of its own, and never saves one with `.permanent` persistence (which every account

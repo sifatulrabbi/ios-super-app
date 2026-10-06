@@ -239,9 +239,12 @@ import ModuleKit
 }
 
 extension BrowserWebKitStoreTests {
-    /// ISA-86: the shell owns the edge swipes (left is Back, right is forward), so the web view's own back and forward
-    /// swipes stay off and never compete with them for the same swipe.
-    @Test(.timeLimit(.minutes(1))) func theWebViewLeavesItsOwnBackAndForwardSwipesOff() async throws {
+    /// The settings every web view the engine makes carries.
+    /// - ISA-86: the shell owns the edge swipes (left is Back, right is forward), so the web view's own back and forward
+    ///   swipes stay off and never compete with them for the same swipe.
+    /// - ISA-89: videos play inside the page (the iPhone default opens every one full screen), and a muted video may
+    ///   start on its own, from `BrowserPolicy`.
+    @Test(.timeLimit(.minutes(1))) func theWebViewLeavesItsOwnSwipesOffAndPlaysVideosInThePage() async throws {
         let workspaceID = try ULID.new()
         let engine = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID))
         // In a block of its own, so nothing here still holds the web view (and with it the store) at the cleanup below.
@@ -249,6 +252,8 @@ extension BrowserWebKitStoreTests {
             let page = try engine.makePage()
             let webView = try #require(page.hostView as? WKWebView)
             #expect(!webView.allowsBackForwardNavigationGestures)
+            #expect(webView.configuration.allowsInlineMediaPlayback)
+            #expect(webView.configuration.mediaTypesRequiringUserActionForPlayback == .audio)
         }
 
         engine.shutDown()

@@ -22,6 +22,10 @@ import WebKit
         self.store = store
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
+        #if os(iOS)
+        configuration.allowsInlineMediaPlayback = BrowserPolicy.playsVideoInline
+        #endif
+        configuration.mediaTypesRequiringUserActionForPlayback = BrowserPolicy.mediaRequiringUserAction
         let page = WebKitBrowserPage.make(configuration: configuration)
         pages.removeAll { $0.page == nil }
         pages.append(WeakPage(page: page))
