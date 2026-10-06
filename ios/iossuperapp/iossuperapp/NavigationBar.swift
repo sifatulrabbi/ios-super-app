@@ -28,7 +28,7 @@ struct NavigationBar: View {
     var body: some View {
         Group {
             if isCollapsed {
-                barButton(systemImage: "arrow.up.left.and.arrow.down.right", label: "Show navigation bar", identifier: "shellBarExpand") {
+                barButton(systemImage: "arrow.up.left.and.arrow.down.right", label: "Expand navigation bar", identifier: "shellBarExpand") {
                     isCollapsed = false
                 }
                 .padding(4)
@@ -36,13 +36,16 @@ struct NavigationBar: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, Self.sideInset)
             } else {
-                // Roomy spacing when the row fits; tighter when it doesn't (a full row on a narrow iPhone), never cut off.
+                // Roomy spacing when the row fits; tighter when it doesn't (a full row on a narrow iPhone).
                 ViewThatFits(in: .horizontal) {
                     row(spacing: 14)
                     row(spacing: 6)
                 }
                 .padding(4)
                 .glassEffect(.regular, in: .capsule)
+                // The pill as one element, so a UI test can measure its edges.
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("shellNavigationBar")
                 .frame(maxWidth: .infinity)
             }
         }

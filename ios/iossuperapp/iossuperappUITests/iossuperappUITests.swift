@@ -376,23 +376,30 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     /// ISA-86: the floating bar shrinks to one round button in the bottom-right corner and expands again; a lock keeps
-    /// it shrunk.
+    /// it shrunk, and edge swipes still go Back while it is shrunk.
     @MainActor
     func testTheNavigationBarShrinksToOneButtonAndExpandsAgain() throws {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
         let home = app.buttons["shellHome"]
         XCTAssertTrue(home.waitForExistence(timeout: 10))
+        // Start on Settings, so a Back while shrunk has somewhere to go.
+        app.buttons["shellSettings"].tap()
+        XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 5))
 
         app.buttons["shellBarCollapse"].tap()
         let expand = app.buttons["shellBarExpand"]
         XCTAssertTrue(expand.waitForExistence(timeout: 5), "Shrunk to one button")
         XCTAssertFalse(home.exists, "The bar's buttons are gone while it is shrunk")
         XCTAssertGreaterThan(expand.frame.minX, app.frame.midX, "The round button sits on the right")
+        XCTAssertGreaterThan(expand.frame.minY, app.frame.height * 0.8, "and at the bottom")
 
         lockAndReturn(app)
         enterUnlockPIN(app, "004286")
         XCTAssertTrue(expand.waitForExistence(timeout: 10), "A lock keeps it shrunk")
+        swipeFromEdge(app, left: true)
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "A left-edge swipe still goes Back while shrunk")
+        XCTAssertTrue(expand.exists, "and the bar stays shrunk")
 
         expand.tap()
         XCTAssertTrue(home.waitForExistence(timeout: 5), "Expanding brings the bar back")
@@ -1164,19 +1171,20 @@ final class IOSSuperAppUITests: XCTestCase {
         new.tap()
         let editor = app.textViews["notesEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        let home = app.buttons["shellHome"]
-        XCTAssertTrue(home.waitForExistence(timeout: 5))
-        XCTAssertLessThanOrEqual(editor.frame.maxY, home.frame.minY, "The editor ends above the bar, so nothing is under it")
+        // The floating pill itself, not a button inside it: its top edge is where the editor must stop.
+        let bar = app.otherElements["shellNavigationBar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(editor.frame.maxY, bar.frame.minY, "The editor ends above the bar, so nothing is under it")
 
         editor.tap()
         editor.typeText("Under the keyboard")
         let keyboard = app.keyboards.firstMatch
         // `xcodebuild test` runs on a cloned simulator with a hardware keyboard connected, which keeps the software
         // keyboard below the screen (seen at y = 1000); the on-screen keyboard is checked by hand.
-        XCTAssertTrue(home.exists, "The bar stays while typing")
-        XCTAssertLessThanOrEqual(editor.frame.maxY, home.frame.minY, "The editor still ends above the bar")
+        XCTAssertTrue(bar.exists, "The bar stays while typing")
+        XCTAssertLessThanOrEqual(editor.frame.maxY, bar.frame.minY, "The editor still ends above the bar")
         if keyboard.exists, keyboard.frame.minY < app.frame.maxY {
-            XCTAssertLessThanOrEqual(home.frame.maxY, keyboard.frame.minY, "The bar rides on top of the keyboard")
+            XCTAssertLessThanOrEqual(bar.frame.maxY, keyboard.frame.minY, "The bar rides on top of the keyboard")
         }
     }
 
