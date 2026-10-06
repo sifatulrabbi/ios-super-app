@@ -52,7 +52,8 @@ struct ShellView: View {
                 .transition(.asymmetric(insertion: .move(edge: navigation.lastMove == .forward ? .trailing : .leading), removal: .opacity))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
+        // No clip here: this frame ends where the bar's inset begins, and lists and the Browser's page draw past it, behind
+        // the floating bar. A clip cut every screen off in a straight line at the bar's top edge (found live, ISA-86).
         .animation(.easeOut(duration: 0.2), value: screenKey)
         // Read once, for the whole stack: a reader inside each screen got the Notes editor's buttons again right after
         // its list had replaced it, so Delete stayed in the bar (found by the Notes bar UI test).
