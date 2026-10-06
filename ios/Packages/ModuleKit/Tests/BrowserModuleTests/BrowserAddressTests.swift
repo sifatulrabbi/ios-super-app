@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import BrowserModule
 
-/// What the address bar does with what was typed. Searching uses the fixed default engine until B3 makes it a setting.
+/// What the Browser does with what was typed in its address fields. Searching uses the fixed default engine until B3 makes it a setting.
 struct BrowserAddressTests {
     private func load(_ string: String) -> BrowserAddress.Resolution { .load(URL(string: string)!) }
 

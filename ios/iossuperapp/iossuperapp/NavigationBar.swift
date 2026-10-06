@@ -63,9 +63,10 @@ struct NavigationBar: View {
             if !moduleButtons.isEmpty {
                 Divider().frame(height: 24).padding(.horizontal, 4)
             }
-            barButton(systemImage: "chevron.backward", label: "Back", identifier: "shellBack", isEnabled: canGoBack, action: onBack)
-            barButton(systemImage: "house", label: "Home", identifier: "shellHome", selected: selected == .home, action: onHome)
-            barButton(systemImage: "clock", label: "Recents", identifier: "shellRecents", selected: selected == .recents, action: onRecents)
+            // Android's three system buttons (Sifatul): a triangle for Back, a circle for Home, a square for Recents.
+            barButton(systemImage: "arrowtriangle.backward", label: "Back", identifier: "shellBack", isEnabled: canGoBack, action: onBack)
+            barButton(systemImage: "circle", label: "Home", identifier: "shellHome", selected: selected == .home, action: onHome)
+            barButton(systemImage: "square", label: "Recents", identifier: "shellRecents", selected: selected == .recents, action: onRecents)
             barButton(systemImage: "arrow.down.right.and.arrow.up.left", label: "Shrink navigation bar", identifier: "shellBarCollapse") {
                 isCollapsed = true
             }

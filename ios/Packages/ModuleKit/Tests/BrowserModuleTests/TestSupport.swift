@@ -251,6 +251,13 @@ func openRepository(_ stored: SavedTabs = .empty) async throws -> InMemoryBrowse
     return model
 }
 
+/// Opens `url` from the selected tab's field, the way the user does; from the home screen this shows the page. A fresh
+/// tab is at home, and only a search (or forward) leaves it, so a test sending page events to a fresh tab searches first.
+@MainActor func search(_ model: BrowserScreenModel, for url: URL) {
+    model.addressDraft = url.absoluteString
+    model.submitAddress()
+}
+
 /// The smallest workspace a real `ModuleHost` can start modules in.
 final class TemporaryWorkspace: ModuleWorkspace {
     let account: AccountContext

@@ -7,9 +7,17 @@ import Observation
 /// The page is made only when the tab is shown (`makePage(using:)`), so tabs restored after a relaunch open no web view
 /// until they are looked at. `release()` lets the page go to free memory but keeps the history in memory, so showing the
 /// tab again brings back the same pages; `close()` lets it go for good.
+///
+/// **Home:** a tab can show the Browser's home screen (a search field) instead of its page. Home is a step before the
+/// page's first history entry, not a page of its own: Back from the first page goes home, forward from home shows the
+/// page again, and the page with its history stays alive meanwhile. A tab at home is saved with no address and called
+/// "New Tab", so it comes back at home after a relaunch.
 @MainActor @Observable final class BrowserTab: Identifiable {
     /// A canonical ULID.
     let id: String
+    /// The tab shows the home screen. True for a tab with no address; set by Back past the first page; cleared by a
+    /// search or forward.
+    private(set) var isAtHome: Bool
     private(set) var page: (any BrowserPage)?
     /// What the page shows, or last showed before it was let go. Restored tabs start with their saved address and title.
     private(set) var state: BrowserPageState
@@ -30,6 +38,7 @@ import Observation
 
     init(id: String, url: URL? = nil, title: String = "") {
         self.id = id
+        isAtHome = url == nil
         state = BrowserPageState(url: url, title: title)
         savedURL = url
         savedTitle = title
@@ -37,12 +46,33 @@ import Observation
 
     var failure: BrowserLoadFailure? { shownFailure?.reason }
 
-    /// What is saved of the tab.
-    var saved: SavedTab { SavedTab(id: id, url: savedURL, title: savedTitle) }
+    /// What is saved of the tab: no address while at home.
+    var saved: SavedTab { isAtHome ? SavedTab(id: id, url: nil, title: "") : SavedTab(id: id, url: savedURL, title: savedTitle) }
 
-    /// What the switcher and Recents call the tab: its page's title, else the saved one, else the host of its address,
-    /// else "New Tab".
+    /// The page has something to show again (an address, not a blank page), so forward can leave home.
+    var hasPageToShow: Bool {
+        guard let url = state.url else { return false }
+        return url.absoluteString != "about:blank"
+    }
+
+    /// Shows the home screen; the page keeps its history. A load still running stops (Back before a first page committed,
+    /// say), and audio and video pause, so nothing keeps loading or playing behind the home screen.
+    func goHome() {
+        guard !isAtHome else { return }
+        isAtHome = true
+        if let page, page.state.isLoading { page.stopLoading() }
+        page?.pauseMedia()
+    }
+
+    /// Shows the page again.
+    func leaveHome() {
+        isAtHome = false
+    }
+
+    /// What the tabs window and Recents call the tab: "New Tab" at home; else its page's title, else the saved one, else
+    /// the host of its address, else "New Tab".
     var displayTitle: String {
+        if isAtHome { return Self.newTabTitle }
         for title in [state.title, savedTitle] {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }

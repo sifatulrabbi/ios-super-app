@@ -52,16 +52,17 @@ struct ShellView: View {
                 .transition(.asymmetric(insertion: .move(edge: navigation.lastMove == .forward ? .trailing : .leading), removal: .opacity))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .animation(.easeOut(duration: 0.2), value: screenKey)
         // Read once, for the whole stack: a reader inside each screen got the Notes editor's buttons again right after
         // its list had replaced it, so Delete stayed in the bar (found by the Notes bar UI test).
         .onPreferenceChange(ShellControlsKey.self) { value in
             MainActor.assumeIsolated { reported = value }
         }
-        // A bottom safe-area inset: lists and pages scroll behind the floating bar and can still scroll their last rows
-        // clear of it, content that doesn't scroll ends above it, and the bar rides on top of the keyboard while one is up.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // A floating window over the screen and nothing more (Sifatul, ISA-86): it changes no screen's layout, so every
+        // screen uses the whole viewport and runs behind it. Nothing clips a screen either: an inset plus a clip once cut
+        // every screen off at the bar's top edge. Laid out in the safe area, it floats above the home indicator and rides
+        // on top of a software keyboard while one is up.
+        .overlay(alignment: .bottom) {
             NavigationBar(
                 moduleButtons: controls.visibleButtons,
                 canGoBack: navigation.canGoBack(moduleOpen: host.openModule != nil),
@@ -436,7 +437,7 @@ struct RecentsView: View {
         List {
             Section {
                 if host.recents.isEmpty {
-                    ContentUnavailableView("Nothing open", systemImage: "clock", description: Text("Modules you open will appear here."))
+                    ContentUnavailableView("Nothing open", systemImage: "square", description: Text("Modules you open will appear here."))
                         .listRowBackground(Color.clear)
                 } else {
                     ForEach(host.recents) { record in row(record) }

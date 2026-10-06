@@ -483,6 +483,29 @@ import ModuleKit
         #expect(recorder.titles == titles, "The old page's title isn't the session's")
     }
 
+    /// ISA-86: the same with the old model's tab sent home late (its Back after the new model loaded): no save of the old
+    /// list, and no "New Tab" title for the session.
+    @Test(.timeLimit(.minutes(1))) func aRetiredModelsTabSentHomeDoesNotOverwriteTheNewModelsTabs() async throws {
+        let repository = try await openRepository(threeTabs)
+        let writer = BrowserTabWriter(repository: repository)
+        let recorder = TitleRecorder()
+        let engine = FakeBrowserEngine()
+        let old = await loadedModel(engine: engine, repository: repository, writer: writer, shell: recorder.shell)
+        old.preparePage()
+
+        let new = await loadedModel(engine: engine, repository: repository, writer: writer, shell: recorder.shell)
+        new.openTab()
+        await new.flush()
+        let titles = recorder.titles
+        old.goBack()
+        await old.flush()
+
+        #expect(old.isAtHome)
+        #expect(repository.stored == SavedTabs(tabs: new.tabs.map(\.saved), selectedID: new.selectedTabID))
+        #expect(repository.stored.tabs[1] == SavedTab(id: b, url: two, title: "Two"), "The old model's home tab isn't saved")
+        #expect(recorder.titles == titles)
+    }
+
     // MARK: Closing
 
     @Test(.timeLimit(.minutes(1))) func closeLetsEveryPageGoAndKeepsTheSavedTabs() async throws {

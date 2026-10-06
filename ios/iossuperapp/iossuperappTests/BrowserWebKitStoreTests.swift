@@ -254,4 +254,44 @@ extension BrowserWebKitStoreTests {
         engine.shutDown()
         try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa86", workspaceID: workspaceID))
     }
+
+    /// ISA-86: Back from a tab's first page shows its home screen and keeps the real page alive with what it showed;
+    /// forward shows that same page again without loading anything.
+    @Test(.timeLimit(.minutes(1))) func aTabSentHomeKeepsItsPageAndForwardShowsItAgain() async throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("isa86-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repository = SQLiteBrowserTabRepository(directory: folder)
+        try await repository.open()
+        let workspaceID = try ULID.new()
+        let engine = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID))
+        let model = BrowserScreenModel(engine: engine, writer: BrowserTabWriter(repository: repository), shell: ShellInteraction(setBadge: { _ in }, returnHome: {}))
+        await model.load()
+        model.preparePage()
+        #expect(model.isAtHome)
+        model.addressDraft = server.url("/one").absoluteString
+        model.submitAddress()
+        let page = try #require(model.page)
+        #expect(await waitForLoad(page, server.url("/one")))
+
+        model.goBack()
+        #expect(model.isAtHome)
+        #expect(model.page === page, "The page stays alive at home")
+        #expect(model.canGoForward)
+
+        model.goForward()
+        #expect(!model.isAtHome)
+        #expect(model.page === page)
+        #expect(!page.state.isLoading, "Nothing loads: the page was there all along")
+        #expect(page.state.url == server.url("/one"))
+        #expect(!page.state.canGoForward)
+
+        await model.flush()
+        model.close()
+        engine.shutDown()
+        await repository.close()
+        try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa86", workspaceID: workspaceID))
+    }
 }

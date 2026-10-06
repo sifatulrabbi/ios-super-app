@@ -2,9 +2,16 @@ import Foundation
 import Observation
 import ModuleKit
 
-/// The Browser screen's state for its one shell session: every tab, which one is selected, and the address bar. The shell
-/// knows nothing about tabs; they all live here. The module holds the model (`BrowserModule.screen`), so a PIN lock, which
-/// builds the screen again, finds the same tabs, the same live pages with their history, and the same address being typed.
+/// The Browser screen's state for its one shell session: every tab, which one is selected, the address being typed, and
+/// whether the tabs window shows. The shell knows nothing about tabs; they all live here. The module holds the model
+/// (`BrowserModule.screen`), so a PIN lock, which builds the screen again, finds the same tabs, the same live pages with
+/// their history, the same address being typed, and the tabs window if it showed.
+///
+/// - **Back** (the shell's Back and a left-edge swipe): the tabs window closes; else the page goes back; else, at the
+///   page's first entry, the tab goes home (`BrowserTab.isAtHome`); at home `canGoBack` is false, so the shell goes to
+///   its Home. **Forward** (a right-edge swipe) leaves home for the page, else the page goes forward.
+/// - **The address:** one draft serves whichever field shows, the home screen's search field or the "i" sheet's address
+///   (never both). A search from home loads into the tab's page, so Back revisits the page left behind, then home.
 ///
 /// - **Loading** (`load()`): the tabs come from the module's `BrowserTabWriter` once per model. No page is made until a
 ///   tab is shown. A first run, or a file with no tabs, starts with one blank tab.
@@ -42,13 +49,18 @@ import ModuleKit
     private(set) var loadState = LoadState.loading
     /// There is no engine, or it couldn't make a page (the module stopped, say).
     private(set) var pageUnavailable = false
-    /// What the address bar holds. While the user edits it, page changes leave it alone.
+    /// What the address field holds. While the user edits it, page changes leave it alone.
     var addressDraft = ""
     private(set) var isEditingAddress = false
     /// The last address typed was one the Browser doesn't open.
     private(set) var refusedAddress = false
-    /// A new tab asks for the address bar's focus; the view gives it and sets this back.
+    /// A new tab asks for the home screen's search field; the view gives it focus and sets this back.
     var wantsAddressFocus = false
+    /// The tabs window shows instead of the page. Kept here, not in the view, so it survives a lock.
+    private(set) var showingTabs = false
+    /// The "i" sheet shows. Here, not in the view, because the bar's "i" button may only call the model (AUTHORING's
+    /// action rule); leaving the screen (a lock, Home) closes it, as a lock closes any sheet.
+    var showingInfo = false
     private(set) var isClosed = false
 
     /// The load, made once and kept by the model rather than run in the view's `.task`. SwiftUI cancels that task when the
@@ -85,6 +97,24 @@ import ModuleKit
     var state: BrowserPageState { selectedTab?.state ?? BrowserPageState() }
     var failure: BrowserLoadFailure? { selectedTab?.failure }
     var canOpenTab: Bool { loadState == .ready && !isClosed && tabs.count < tabLimit }
+    /// The selected tab shows the home screen.
+    var isAtHome: Bool { selectedTab?.isAtHome ?? false }
+    /// The selected tab shows its page rather than home.
+    private var isOffHome: Bool { selectedTab.map { !$0.isAtHome } ?? false }
+    /// The page shows: not at home, not in the tabs window.
+    private var isShowingPage: Bool { !isClosed && !showingTabs && isOffHome }
+    /// The "i" button: the page's address to copy or edit.
+    var canShowInfo: Bool { isShowingPage }
+    var canReload: Bool { isShowingPage && state.url != nil }
+    /// Stop instead of Reload, and the progress line, while the page on show loads.
+    var showsLoading: Bool { isShowingPage && state.isLoading }
+    var canShowTabs: Bool { loadState == .ready && !isClosed }
+    var canGoBack: Bool { !isClosed && (showingTabs || isOffHome) }
+    /// Off home, only the live page's own forward entry counts: with no page (none could be made), forward does nothing.
+    var canGoForward: Bool {
+        guard !isClosed, !showingTabs, let tab = selectedTab else { return false }
+        return tab.isAtHome ? tab.hasPageToShow : tab.page?.state.canGoForward == true
+    }
 
     // MARK: Loading
 
@@ -128,20 +158,25 @@ import ModuleKit
 
     // MARK: Tabs
 
-    /// A new blank tab after the last one, selected, with the address bar asking for focus. Does nothing at `tabLimit`.
+    /// A new tab after the last one, on the home screen, selected, with the search field asking for focus. Closes the
+    /// tabs window. Does nothing at `tabLimit`.
     func openTab() {
         guard canOpenTab, let tab = makeBlankTab() else { return }
         selectedTab?.page?.pauseMedia()
         tabs.append(tab)
         selectedTabID = tab.id
+        showingTabs = false
         endEditing()
         wantsAddressFocus = true
         show(tab)
         tabsChanged()
     }
 
+    /// Selects the tab and closes the tabs window.
     func selectTab(id: String) {
-        guard !isClosed, id != selectedTabID, let tab = tabs.first(where: { $0.id == id }) else { return }
+        guard !isClosed, let tab = tabs.first(where: { $0.id == id }) else { return }
+        showingTabs = false
+        guard id != selectedTabID else { return }
         selectedTab?.page?.pauseMedia()
         selectedTabID = id
         endEditing()
@@ -149,9 +184,39 @@ import ModuleKit
         tabsChanged()
     }
 
+    func showTabs() {
+        guard canShowTabs else { return }
+        endEditing()
+        showingTabs = true
+    }
+
+    /// The "i" sheet, with the page's address in its field.
+    func showInfo() {
+        guard canShowInfo else { return }
+        endEditing()
+        showingInfo = true
+    }
+
+    func hideTabs() {
+        showingTabs = false
+    }
+
+    /// Closes every tab and leaves one on the home screen, selected, with the tabs window closed. That tab is made first:
+    /// if it can't be (no ID could be made), nothing closes.
+    func closeAllTabs() {
+        guard canShowTabs, let blank = makeBlankTab() else { return }
+        for tab in tabs { tab.close() }
+        tabs = [blank]
+        selectedTabID = blank.id
+        showingTabs = false
+        endEditing()
+        show(blank)
+        tabsChanged()
+    }
+
     /// Closes the tab and lets its page go. Closing the selected tab selects the one to its right, or to its left when it
-    /// was the last; closing the only tab leaves a fresh blank one, so there is always a tab to show. That blank tab is
-    /// made first: if it can't be (no ID could be made), the last tab stays open.
+    /// was the last; closing the only tab leaves a fresh one on the home screen, so there is always a tab to show. That
+    /// tab is made first: if it can't be (no ID could be made), the last tab stays open.
     func closeTab(id: String) {
         guard !isClosed, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         var replacement: BrowserTab?
@@ -212,15 +277,16 @@ import ModuleKit
         }
     }
 
-    // MARK: The address bar
+    // MARK: The address
 
     func beginEditingAddress() {
         guard !isClosed else { return }
         isEditingAddress = true
     }
 
-    /// Opens what was typed in the selected tab: a web address, or a search. A refused scheme leaves the page as it is and
-    /// says why.
+    /// Opens what was typed in the selected tab: a web address, or a search. From home it loads into the tab's page, so
+    /// WebKit drops the page's forward list and Back revisits the page left behind. A refused scheme leaves the page as it
+    /// is and says why.
     func submitAddress() {
         guard !isClosed, let tab = selectedTab else { return }
         switch BrowserAddress.resolve(addressDraft) {
@@ -232,22 +298,28 @@ import ModuleKit
             refusedAddress = false
             isEditingAddress = false
             addressDraft = Self.display(url)
+            let wasAtHome = tab.isAtHome
+            tab.leaveHome()
             show(tab)
             tab.load(url)
+            if wasAtHome { tabsChanged() }
         }
     }
 
-    /// The bar gaining focus starts an edit. Focus leaving while still editing (a tap on the page, say, not Go) works like
-    /// Cancel: the page's address comes back. Go and Cancel end the edit first, so their own focus change does nothing.
+    /// The field gaining focus starts an edit. Focus leaving the "i" sheet's address while still editing (a tap elsewhere,
+    /// say, not Go) works like Cancel: the page's address comes back. Go and Cancel end the edit first, so their own focus
+    /// change does nothing. Two things outlive focus leaving: a search being typed at home (only Cancel empties it, so a
+    /// drag that puts the keyboard away keeps it, and so does a lock), and a refused address with its reason, to be fixed
+    /// (Return itself can take the focus away).
     func addressFocusChanged(_ focused: Bool) {
         if focused {
             beginEditingAddress()
-        } else if isEditingAddress {
+        } else if isEditingAddress, !refusedAddress, !isAtHome {
             cancelEditingAddress()
         }
     }
 
-    /// Puts the page's address back in the bar.
+    /// Puts the page's address back in the field.
     func cancelEditingAddress() {
         endEditing()
     }
@@ -258,19 +330,48 @@ import ModuleKit
         syncAddressBar()
     }
 
-    /// Puts the selected tab's address in the bar, unless the user is editing it.
+    /// Puts the selected tab's address in the field, unless the user is editing it.
     private func syncAddressBar() {
         guard !isEditingAddress else { return }
-        addressDraft = displayedAddress
+        addressDraft = pageAddress
     }
 
-    func goBack() { page?.goBack() }
-    func goForward() { page?.goForward() }
+    /// The shell's Back; see the type's notes.
+    func goBack() {
+        guard !isClosed else { return }
+        if showingTabs {
+            hideTabs()
+            return
+        }
+        guard let tab = selectedTab, !tab.isAtHome else { return }
+        // The live page's own history; with no page (none could be made), Back still reaches home and leaves.
+        if let page = tab.page, page.state.canGoBack {
+            page.goBack()
+        } else {
+            tab.goHome()
+            endEditing()
+            tabsChanged()
+        }
+    }
+
+    /// A right-edge swipe; see the type's notes.
+    func goForward() {
+        guard canGoForward, let tab = selectedTab else { return }
+        if tab.isAtHome {
+            tab.leaveHome()
+            endEditing()
+            tabsChanged()
+        } else {
+            tab.page?.goForward()
+        }
+    }
+
     func reload() { page?.reload() }
     func stopLoading() { page?.stopLoading() }
     /// The screen went away (Home, Recents, a lock): its audio and video pause, so a page nobody sees doesn't keep playing.
     func screenDisappeared() {
         guard !isClosed else { return }
+        showingInfo = false
         page?.pauseMedia()
     }
 
@@ -328,10 +429,12 @@ import ModuleKit
         shell.setActivityTitle(title)
     }
 
-    /// While a failure shows, the bar keeps the address that failed (WebKit's own address goes back to the last page).
-    private var displayedAddress: String {
-        if let failingURL = selectedTab?.shownFailure?.url { return Self.display(failingURL) }
-        return state.url.map(Self.display) ?? ""
+    /// The address the "i" sheet shows and copies: empty at home; while a failure shows, the address that failed (WebKit's
+    /// own address goes back to the last page).
+    var pageAddress: String {
+        guard let tab = selectedTab, !tab.isAtHome else { return "" }
+        if let failingURL = tab.shownFailure?.url { return Self.display(failingURL) }
+        return tab.state.url.map(Self.display) ?? ""
     }
 
     private static func display(_ url: URL) -> String {

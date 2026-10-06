@@ -1,111 +1,93 @@
 import SwiftUI
 import ModuleKit
 
-/// The Browser screen: the address bar, the selected tab's page, and back, forward, reload and the tab switcher below it.
-/// Everything that must survive a lock is in the model; only whether the address bar has focus and whether the switcher
-/// shows start over (a lock closes sheets on purpose).
+/// The Browser screen: the selected tab's page, its home screen (a search field), or the tabs window, with the Browser's
+/// buttons in the shell's navigation bar: "i" (the address to copy or edit), Reload or Stop, Tabs, and New Tab. The page
+/// uses the whole viewport, behind the floating bar, with a progress line at its very top while loading.
+///
+/// Everything that must survive a lock is in the model, the tabs window and a search being typed included; the "i" sheet
+/// closes when the screen goes away (a lock closes sheets on purpose), and the search field's focus starts over.
 struct BrowserView: View {
     /// Owned by the module instance, so a plain property, never `@State`.
     @Bindable var model: BrowserScreenModel
-    @FocusState private var addressFocused: Bool
-    @State private var showingTabs = false
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            addressBar
-            if model.state.isLoading {
+        content
+            .shellBarButtons(barButtons)
+            // Back closes the tabs window, goes back a page, then to the tab's home screen, then (at home) to the shell's
+            // Home. A right-edge swipe goes forward, from home back to the page.
+            .shellBack(canGoBack: model.canGoBack) { model.goBack() }
+            .shellForward(canGoForward: model.canGoForward) { model.goForward() }
+            .sheet(isPresented: $model.showingInfo) { BrowserInfoSheet(model: model) }
+            // Runs again after every unlock: the load happens once per model, and showing the selected tab is safe to repeat.
+            .task(id: ObjectIdentifier(model)) {
+                await model.load()
+                model.preparePage()
+            }
+            .onDisappear { model.screenDisappeared() }
+    }
+
+    @ViewBuilder private var content: some View {
+        if model.showingTabs {
+            BrowserTabsWindow(model: model)
+        } else if model.isAtHome {
+            homeScreen
+        } else {
+            pageScreen
+        }
+    }
+
+    /// In the tabs window only New Tab (D16); elsewhere "i", Reload or Stop, Tabs and New Tab.
+    private var barButtons: [ShellBarButton] {
+        let model = model
+        let newTab = ShellBarButton(id: "browserNewTab", systemImage: "plus", label: "New Tab", isEnabled: model.canOpenTab) { model.openTab() }
+        if model.showingTabs { return [newTab] }
+        let count = model.tabs.count
+        return [
+            ShellBarButton(id: "browserInfo", systemImage: "info.circle", label: "Page address", isEnabled: model.canShowInfo) { model.showInfo() },
+            model.showsLoading
+                ? ShellBarButton(id: "browserStop", systemImage: "xmark", label: "Stop") { model.stopLoading() }
+                : ShellBarButton(id: "browserReload", systemImage: "arrow.clockwise", label: "Reload", isEnabled: model.canReload) { model.reload() },
+            ShellBarButton(
+                id: "browserTabs", systemImage: "square.on.square", label: "Tabs", isEnabled: model.canShowTabs,
+                count: count, accessibilityValue: count == 1 ? "1 tab" : "\(count) tabs"
+            ) { model.showTabs() },
+            newTab,
+        ]
+    }
+
+    // MARK: The page
+
+    /// The page uses the whole viewport down to the screen's bottom edge (or the keyboard's top); the shell's bar only
+    /// floats over it (Sifatul, ISA-86). The progress line sits at the very top of the page.
+    private var pageScreen: some View {
+        ZStack(alignment: .top) {
+            if let page = model.page {
+                WebPageHost(page: page)
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
+            if let failure = model.failure {
+                failureView(failure)
+            } else if model.loadState == .unreadable {
+                message("Your tabs couldn't be opened.", identifier: "browserTabsUnreadable")
+            } else if model.pageUnavailable {
+                message("The browser isn't available right now.", identifier: "browserUnavailable")
+            }
+            if model.showsLoading {
                 ProgressView(value: model.state.progress)
                     .progressViewStyle(.linear)
                     .accessibilityLabel("Loading")
                     .accessibilityIdentifier("browserProgress")
             }
-            ZStack {
-                if let page = model.page {
-                    WebPageHost(page: page)
-                }
-                if let failure = model.failure {
-                    failureView(failure)
-                } else if model.loadState == .unreadable {
-                    Text("Your tabs couldn't be opened.")
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("browserTabsUnreadable")
-                } else if model.pageUnavailable {
-                    Text("The browser isn't available right now.")
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("browserUnavailable")
-                }
-            }
+        }
+    }
+
+    private func message(_ text: String, identifier: String) -> some View {
+        Text(text)
+            .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            navigationBar
-        }
-        // The shell's Back and a left-edge swipe go back a page; at the first page, Back goes to the shell's Home. A
-        // right-edge swipe goes forward.
-        .shellBack(canGoBack: model.state.canGoBack) { model.goBack() }
-        .shellForward(canGoForward: model.state.canGoForward) { model.goForward() }
-        .sheet(isPresented: $showingTabs, onDismiss: focusAddressIfAsked) {
-            BrowserTabSwitcher(model: model) { showingTabs = false }
-        }
-        // A new tab asks for the address bar. From the switcher the focus waits for the sheet to go (`onDismiss`).
-        .onChange(of: model.wantsAddressFocus) { _, wants in
-            if wants, !showingTabs { focusAddressIfAsked() }
-        }
-        // Runs again after every unlock: the load happens once per model, and showing the selected tab is safe to repeat.
-        .task(id: ObjectIdentifier(model)) {
-            await model.load()
-            model.preparePage()
-        }
-        .onDisappear { model.screenDisappeared() }
-        .onChange(of: addressFocused) { _, focused in model.addressFocusChanged(focused) }
-    }
-
-    private var addressBar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                TextField("Search or enter address", text: $model.addressDraft)
-                    .addressInput()
-                    .focused($addressFocused)
-                    .onSubmit {
-                        model.submitAddress()
-                        if !model.refusedAddress { addressFocused = false }
-                    }
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("Address")
-                    .accessibilityIdentifier("browserAddress")
-                if addressFocused, !model.addressDraft.isEmpty {
-                    Button {
-                        model.addressDraft = ""
-                    } label: {
-                        Label("Clear address", systemImage: "xmark.circle.fill")
-                            .labelStyle(.iconOnly)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("browserClearAddress")
-                }
-                if addressFocused {
-                    // Text input must let the user put the keyboard away (AUTHORING).
-                    Button("Cancel") {
-                        model.cancelEditingAddress()
-                        addressFocused = false
-                    }
-                    .accessibilityIdentifier("browserCancel")
-                }
-            }
-            if model.refusedAddress {
-                Text("Only web addresses can be opened.")
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .accessibilityIdentifier("browserRefused")
-            }
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-    }
-
-    private func focusAddressIfAsked() {
-        guard model.wantsAddressFocus else { return }
-        model.wantsAddressFocus = false
-        addressFocused = true
+            .accessibilityIdentifier(identifier)
     }
 
     private func failureView(_ failure: BrowserLoadFailure) -> some View {
@@ -122,114 +104,181 @@ struct BrowserView: View {
         .background(.background)
     }
 
-    private var navigationBar: some View {
-        HStack {
-            Button { model.goBack() } label: { Label("Back", systemImage: "chevron.backward") }
-                .disabled(!model.state.canGoBack)
-                .accessibilityIdentifier("browserBack")
-            Spacer()
-            Button { model.goForward() } label: { Label("Forward", systemImage: "chevron.forward") }
-                .disabled(!model.state.canGoForward)
-                .accessibilityIdentifier("browserForward")
-            Spacer()
-            if model.state.isLoading {
-                Button { model.stopLoading() } label: { Label("Stop", systemImage: "xmark") }
-                    .accessibilityIdentifier("browserStop")
-            } else {
-                Button { model.reload() } label: { Label("Reload", systemImage: "arrow.clockwise") }
-                    .disabled(model.state.url == nil)
-                    .accessibilityIdentifier("browserReload")
-            }
-            Spacer()
-            Button { showingTabs = true } label: {
-                Label("Tabs", systemImage: "square.on.square")
-                    .overlay(alignment: .bottomTrailing) {
-                        Text("\(model.tabs.count)")
-                            .font(.caption2.bold())
-                            .offset(x: 6, y: 6)
+    // MARK: The home screen
+
+    /// A search field and nothing else. Go submits; Cancel (while it has focus) puts the keyboard away and empties it;
+    /// dragging the screen puts the keyboard away and keeps what was typed (AUTHORING: text input must let the user
+    /// dismiss the keyboard). A new tab asks for its focus (`wantsAddressFocus`).
+    private var homeScreen: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    TextField("Search or enter address", text: $model.addressDraft)
+                        .addressInput()
+                        .focused($searchFocused)
+                        .onSubmit {
+                            model.submitAddress()
+                            // A refused address keeps the keyboard, to be fixed.
+                            searchFocused = model.refusedAddress
+                        }
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Search or address")
+                        .accessibilityIdentifier("browserSearch")
+                    if searchFocused {
+                        Button("Cancel") {
+                            model.cancelEditingAddress()
+                            searchFocused = false
+                        }
+                        .accessibilityIdentifier("browserSearchCancel")
                     }
+                }
+                if model.refusedAddress { refusedLine }
             }
-            .disabled(model.loadState != .ready)
-            .accessibilityValue(model.tabs.count == 1 ? "1 tab" : "\(model.tabs.count) tabs")
-            .accessibilityIdentifier("browserTabs")
+            .padding()
+            .containerRelativeFrame(.vertical)
         }
-        .labelStyle(.iconOnly)
-        .font(.title3)
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: searchFocused) { _, focused in model.addressFocusChanged(focused) }
+        // On appear (a new tab from the page or the tabs window) and on a new tab opened while home already shows.
+        .task(id: model.wantsAddressFocus) {
+            guard model.wantsAddressFocus else { return }
+            model.wantsAddressFocus = false
+            searchFocused = true
+        }
     }
 }
 
-/// The tab switcher: every tab in order, the selected one checked. A tap selects a tab and closes the switcher; each row
-/// has a close button and swipes to close. Rows are named by position (`browserTab.0`, `browserTabClose.0`), since UI tests
-/// can't know the tabs' IDs.
-struct BrowserTabSwitcher: View {
-    let model: BrowserScreenModel
-    let done: () -> Void
+/// "Only web addresses can be opened.", under a field whose address was refused.
+private var refusedLine: some View {
+    Text("Only web addresses can be opened.")
+        .font(.footnote)
+        .foregroundStyle(.red)
+        .accessibilityIdentifier("browserRefused")
+}
+
+/// The "i" sheet: the page's full address, to copy or to edit and open. Go opens what was typed and closes the sheet; a
+/// refused address keeps it open with the reason. Done, or dragging the sheet down, closes it and puts the page's address
+/// back. The bar is under the sheet, so the sheet carries its own buttons.
+struct BrowserInfoSheet: View {
+    @Bindable var model: BrowserScreenModel
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var copied = false
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(Array(model.tabs.enumerated()), id: \.element.id) { index, tab in
-                        row(tab, at: index)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Page address")
+                    .font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .accessibilityIdentifier("browserInfoDone")
+            }
+            HStack {
+                TextField("Search or enter address", text: $model.addressDraft)
+                    .addressInput()
+                    .focused($focused)
+                    .onSubmit {
+                        model.submitAddress()
+                        if model.refusedAddress { focused = true } else { dismiss() }
                     }
-                    .onDelete { offsets in
-                        for id in offsets.map({ model.tabs[$0].id }) { model.closeTab(id: id) }
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Address")
+                    .accessibilityIdentifier("browserInfoURL")
+                if focused, !model.addressDraft.isEmpty {
+                    Button {
+                        model.addressDraft = ""
+                    } label: {
+                        Label("Clear address", systemImage: "xmark.circle.fill")
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.secondary)
                     }
-                } footer: {
-                    if !model.canOpenTab, model.loadState == .ready {
-                        Text("Close a tab to open another.")
-                            .accessibilityIdentifier("browserTabLimit")
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("browserInfoClear")
                 }
             }
-            .navigationTitle("Tabs")
-            .inlineTitle()
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        model.openTab()
-                        done()
-                    } label: {
-                        Label("New Tab", systemImage: "plus")
-                    }
-                    .disabled(!model.canOpenTab)
-                    .accessibilityIdentifier("browserNewTab")
+            if model.refusedAddress { refusedLine }
+            Button {
+                copyAddress()
+            } label: {
+                Label(copied ? "Copied" : "Copy address", systemImage: copied ? "checkmark" : "doc.on.doc")
+            }
+            .disabled(model.pageAddress.isEmpty)
+            .accessibilityIdentifier("browserInfoCopy")
+            Spacer()
+        }
+        .padding()
+        .presentationDetents([.medium])
+        .onAppear { model.cancelEditingAddress() }
+        .onDisappear { model.cancelEditingAddress() }
+        .onChange(of: focused) { _, focused in model.addressFocusChanged(focused) }
+    }
+
+    private func copyAddress() {
+        #if os(iOS)
+        UIPasteboard.general.string = model.pageAddress
+        #endif
+        copied = true
+    }
+}
+
+/// The tabs window: a Browser screen in place of the page, not a sheet. Every tab in order, each row its title and full
+/// address with a close button at the far end; the selected row has the selected trait. A tap selects the tab and goes
+/// back to it. "Close all tabs" asks first. Rows are named by position (`browserTab.0`, `browserTabClose.0`), since UI
+/// tests can't know the tabs' IDs. No swipe-to-close and no reordering (D16).
+struct BrowserTabsWindow: View {
+    let model: BrowserScreenModel
+    @State private var confirmingCloseAll = false
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(Array(model.tabs.enumerated()), id: \.element.id) { index, tab in
+                    row(tab, at: index)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: done)
-                        .accessibilityIdentifier("browserTabsDone")
+            } header: {
+                ScreenTitle("Tabs")
+            } footer: {
+                if !model.canOpenTab, model.loadState == .ready {
+                    Text("Close a tab to open another.")
+                        .accessibilityIdentifier("browserTabLimit")
                 }
+            }
+            Section {
+                Button("Close all tabs", role: .destructive) { confirmingCloseAll = true }
+                    .accessibilityIdentifier("browserCloseAll")
             }
         }
+        .confirmationDialog(closeAllTitle, isPresented: $confirmingCloseAll, titleVisibility: .visible) {
+            Button("Close all tabs", role: .destructive) { model.closeAllTabs() }
+                .accessibilityIdentifier("browserConfirmCloseAll")
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var closeAllTitle: String {
+        model.tabs.count == 1 ? "Close 1 tab?" : "Close all \(model.tabs.count) tabs?"
     }
 
     private func row(_ tab: BrowserTab, at index: Int) -> some View {
         let selected = tab.id == model.selectedTabID
+        let address = tab.isAtHome ? nil : (tab.state.url ?? tab.saved.url)
         return HStack {
             Button {
                 model.selectTab(id: tab.id)
-                done()
             } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(tab.displayTitle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.displayTitle)
+                        .lineLimit(1)
+                    if let address {
+                        Text(address.absoluteString)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if let host = tab.state.url?.host(), !host.isEmpty {
-                            Text(host)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    if selected {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(.tint)
-                            .accessibilityHidden(true)
+                            .truncationMode(.middle)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -238,13 +287,14 @@ struct BrowserTabSwitcher: View {
             Button {
                 model.closeTab(id: tab.id)
             } label: {
-                Label("Close \(tab.displayTitle)", systemImage: "xmark.circle.fill")
+                Label("Close \(tab.displayTitle)", systemImage: "xmark")
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
             .accessibilityIdentifier("browserTabClose.\(index)")
         }
+        .listRowBackground(selected ? Color.accentColor.opacity(0.12) : nil)
     }
 }
 
@@ -255,9 +305,7 @@ struct WebPageHost: UIViewRepresentable {
     let page: any BrowserPage
 
     func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        container.clipsToBounds = true
-        return container
+        UIView()
     }
 
     func updateUIView(_ container: UIView, context: Context) {
@@ -285,14 +333,6 @@ private extension View {
             .submitLabel(.go)
         #else
         autocorrectionDisabled()
-        #endif
-    }
-
-    func inlineTitle() -> some View {
-        #if os(iOS)
-        navigationBarTitleDisplayMode(.inline)
-        #else
-        self
         #endif
     }
 }
