@@ -437,7 +437,7 @@ struct RecentsView: View {
         List {
             Section {
                 if host.recents.isEmpty {
-                    ContentUnavailableView("Nothing open", systemImage: "clock", description: Text("Modules you open will appear here."))
+                    ContentUnavailableView("Nothing open", systemImage: "square", description: Text("Modules you open will appear here."))
                         .listRowBackground(Color.clear)
                 } else {
                     ForEach(host.recents) { record in row(record) }
