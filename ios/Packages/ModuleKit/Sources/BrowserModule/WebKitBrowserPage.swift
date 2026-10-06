@@ -14,6 +14,8 @@ import WebKit
     func pauseMedia()
     /// Loads `about:blank`, so nothing on the old page keeps running.
     func clear()
+    /// WebKit's opaque back and forward history (`WKWebView.interactionState`). Setting it loads its current entry.
+    var interactionState: Any? { get set }
     /// Takes the view out of whatever shows it.
     func detach()
 }
@@ -75,6 +77,10 @@ import WebKit
     func reload() { webView?.reloadPage() }
     func stopLoading() { webView?.stop() }
     func pauseMedia() { webView?.pauseMedia() }
+
+    /// Taken before `close()`, which loads `about:blank` and so changes the history.
+    func history() -> BrowserHistory? { webView?.interactionState.map(BrowserHistory.init) }
+    func restore(_ history: BrowserHistory) { webView?.interactionState = history.value }
 
     /// Stops loading, loads `about:blank` so no script or media on the page keeps running, then lets the web view (and
     /// with it its delegate and its hold on the data store) go. Releasing it, not only taking it off screen, is what lets

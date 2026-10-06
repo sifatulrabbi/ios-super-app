@@ -2,26 +2,29 @@ import Foundation
 import Testing
 @testable import BrowserModule
 
-/// The screen's state with a fake page: the address bar, back and forward, failures and Retry, and closing.
+/// The screen's state with a fake page, on the selected (here the only) tab: the address bar, back and forward, failures
+/// and Retry, and closing. Tabs themselves are in `BrowserTabsTests`.
 @MainActor struct BrowserScreenModelTests {
     private let one = URL(string: "http://127.0.0.1:8080/one")!
     private let two = URL(string: "http://127.0.0.1:8080/two")!
 
-    private func model() -> (BrowserScreenModel, FakeBrowserEngine) {
+    /// A model that has loaded an empty tabs file, so it has one blank tab and no page yet.
+    private func model() async -> (BrowserScreenModel, FakeBrowserEngine) {
         let engine = FakeBrowserEngine()
-        return (BrowserScreenModel(engine: engine), engine)
+        let model = await loadedModel(engine: engine)
+        return (model, engine)
     }
 
-    @Test func preparingThePageIsSafeToRepeat() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func preparingThePageIsSafeToRepeat() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         model.preparePage()
         #expect(engine.pages.count == 1)
         #expect(model.page === engine.pages.first)
     }
 
-    @Test func submittingAnAddressLoadsIt() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func submittingAnAddressLoadsIt() async throws {
+        let (model, engine) = await model()
         model.beginEditingAddress()
         model.addressDraft = "  http://127.0.0.1:8080/one "
         model.submitAddress()
@@ -31,8 +34,8 @@ import Testing
         #expect(!model.isEditingAddress)
     }
 
-    @Test func aBareHostOpensOverHTTPSAndWordsAreSearched() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func aBareHostOpensOverHTTPSAndWordsAreSearched() async throws {
+        let (model, engine) = await model()
         model.addressDraft = "example.com"
         model.submitAddress()
         model.addressDraft = "swift testing"
@@ -40,8 +43,8 @@ import Testing
         #expect(try #require(engine.pages.first).calls == [.load(URL(string: "https://example.com")!), .load(URL(string: "https://duckduckgo.com/?q=swift%20testing")!)])
     }
 
-    @Test func aRefusedAddressSaysSoAndLoadsNothing() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func aRefusedAddressSaysSoAndLoadsNothing() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         model.beginEditingAddress()
         model.addressDraft = "javascript:alert(1)"
@@ -55,16 +58,16 @@ import Testing
         #expect(!model.refusedAddress)
     }
 
-    @Test func blankInputDoesNothing() {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func blankInputDoesNothing() async {
+        let (model, engine) = await model()
         model.addressDraft = "   "
         model.submitAddress()
         #expect(engine.pages.isEmpty)
         #expect(!model.refusedAddress)
     }
 
-    @Test func thePagesStateReachesTheScreenAndTheBar() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func thePagesStateReachesTheScreenAndTheBar() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         let page = try #require(engine.pages.first)
         page.send(.stateChanged(BrowserPageState(url: two, title: "Two", canGoBack: true)))
@@ -73,8 +76,8 @@ import Testing
         #expect(model.addressDraft == two.absoluteString)
     }
 
-    @Test func backAndForwardGoToThePage() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func backAndForwardGoToThePage() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         model.goBack()
         model.goForward()
@@ -84,8 +87,8 @@ import Testing
     }
 
     /// While the user edits the address, the page's changes (a title arriving, a redirect) don't overwrite it.
-    @Test func editingTheBarLeavesWhatWasTypedAlone() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func editingTheBarLeavesWhatWasTypedAlone() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         let page = try #require(engine.pages.first)
         model.beginEditingAddress()
@@ -94,8 +97,8 @@ import Testing
         #expect(model.addressDraft == "exam")
     }
 
-    @Test func cancelPutsThePagesAddressBack() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func cancelPutsThePagesAddressBack() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         try #require(engine.pages.first).send(.stateChanged(BrowserPageState(url: one)))
         model.beginEditingAddress()
@@ -108,8 +111,8 @@ import Testing
     }
 
     /// Focus leaving the bar without Go (a tap on the page, say) works like Cancel: the page's address comes back.
-    @Test func losingFocusWithoutGoPutsThePagesAddressBack() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func losingFocusWithoutGoPutsThePagesAddressBack() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         try #require(engine.pages.first).send(.stateChanged(BrowserPageState(url: one)))
         model.addressFocusChanged(true)
@@ -121,8 +124,8 @@ import Testing
     }
 
     /// Go ends editing before the view drops focus, so the focus change leaves the new address and its load alone.
-    @Test func losingFocusAfterGoKeepsTheNewAddress() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func losingFocusAfterGoKeepsTheNewAddress() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         let page = try #require(engine.pages.first)
         page.send(.stateChanged(BrowserPageState(url: one)))
@@ -135,8 +138,8 @@ import Testing
     }
 
     /// A refused address keeps focus so it can be fixed; if focus then leaves, the refusal goes with the edit.
-    @Test func losingFocusAfterARefusedAddressClearsTheRefusal() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func losingFocusAfterARefusedAddressClearsTheRefusal() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         try #require(engine.pages.first).send(.stateChanged(BrowserPageState(url: one)))
         model.addressFocusChanged(true)
@@ -148,16 +151,16 @@ import Testing
         #expect(model.addressDraft == one.absoluteString)
     }
 
-    @Test func aBlankPageShowsAnEmptyBar() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func aBlankPageShowsAnEmptyBar() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         try #require(engine.pages.first).send(.stateChanged(BrowserPageState(url: URL(string: "about:blank"))))
         #expect(model.addressDraft == "")
     }
 
     /// A failure shows with the address that failed; Retry loads that address (WebKit's own goes back to the last page).
-    @Test func aFailureShowsAndRetryLoadsTheAddressThatFailed() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func aFailureShowsAndRetryLoadsTheAddressThatFailed() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         let page = try #require(engine.pages.first)
         page.send(.stateChanged(BrowserPageState(url: one)))
@@ -170,8 +173,8 @@ import Testing
         #expect(page.calls == [.load(two)])
     }
 
-    @Test func retryWithoutAnAddressReloads() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func retryWithoutAnAddressReloads() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         let page = try #require(engine.pages.first)
         page.send(.failed(.pageCrashed, failingURL: nil))
@@ -179,15 +182,15 @@ import Testing
         #expect(page.calls == [.reload])
     }
 
-    @Test func retryWithNoFailureDoesNothing() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func retryWithNoFailureDoesNothing() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         model.retry()
         #expect(try #require(engine.pages.first).calls.isEmpty)
     }
 
-    @Test func theNextNavigationClearsTheFailure() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func theNextNavigationClearsTheFailure() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         let page = try #require(engine.pages.first)
         page.send(.failed(.offline, failingURL: one))
@@ -195,8 +198,8 @@ import Testing
         #expect(model.failure == nil)
     }
 
-    @Test func submittingAnAddressClearsTheFailure() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func submittingAnAddressClearsTheFailure() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         try #require(engine.pages.first).send(.failed(.offline, failingURL: one))
         model.addressDraft = two.absoluteString
@@ -205,8 +208,8 @@ import Testing
     }
 
     /// Leaving the screen (Home, Recents, a lock) pauses the page's audio and video; before there's a page, nothing happens.
-    @Test func leavingTheScreenPausesItsMedia() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func leavingTheScreenPausesItsMedia() async throws {
+        let (model, engine) = await model()
         model.screenDisappeared()
         #expect(engine.pages.isEmpty, "Leaving makes no page")
         model.preparePage()
@@ -214,16 +217,16 @@ import Testing
         #expect(try #require(engine.pages.first).calls == [.pauseMedia])
     }
 
-    @Test func leavingAfterCloseTouchesNothing() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func leavingAfterCloseTouchesNothing() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         model.close()
         model.screenDisappeared()
         #expect(try #require(engine.pages.first).calls == [.close])
     }
 
-    @Test func anEngineThatCantMakeAPageIsShownAsUnavailable() {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func anEngineThatCantMakeAPageIsShownAsUnavailable() async {
+        let (model, engine) = await model()
         engine.failMakingPages = true
         model.preparePage()
         #expect(model.pageUnavailable)
@@ -235,8 +238,8 @@ import Testing
 
     /// A workspace ID that names no store gives the module no engine. Its start fails first, so the screen isn't built;
     /// should it be, it says the browser isn't available rather than crash.
-    @Test func noEngineIsShownAsUnavailable() {
-        let model = BrowserScreenModel(engine: nil)
+    @Test(.timeLimit(.minutes(1))) func noEngineIsShownAsUnavailable() async {
+        let model = await loadedModel(engine: nil)
         model.preparePage()
         #expect(model.pageUnavailable)
         #expect(model.page == nil)
@@ -245,8 +248,8 @@ import Testing
         #expect(model.page == nil)
     }
 
-    @Test func closeClosesThePageAndLaterCallsDoNothing() throws {
-        let (model, engine) = model()
+    @Test(.timeLimit(.minutes(1))) func closeClosesThePageAndLaterCallsDoNothing() async throws {
+        let (model, engine) = await model()
         model.preparePage()
         let page = try #require(engine.pages.first)
         model.close()

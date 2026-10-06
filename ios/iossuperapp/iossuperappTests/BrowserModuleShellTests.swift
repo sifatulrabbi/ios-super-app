@@ -61,6 +61,60 @@ import ModuleHost
         await host.stopAll()
     }
 
+    /// The open session's model, loaded and showing its selected tab.
+    private func shownModel(_ host: ModuleHost) async throws -> BrowserScreenModel {
+        let module = try #require(host.module(id) as? BrowserModule)
+        await host.open(id)
+        let session = try #require(host.session(for: id))
+        let model = module.screen.model(for: session)
+        await model.load()
+        model.preparePage()
+        return model
+    }
+
+    /// Types `url` into the bar of the selected tab and waits until it has loaded.
+    private func browse(_ model: BrowserScreenModel, to url: URL) async -> Bool {
+        model.addressDraft = url.absoluteString
+        model.submitAddress()
+        return await browserWait { model.state.url == url && !model.state.isLoading }
+    }
+
+    /// ISA-75: Clear Data stops the Browser, then removes its store. With three tabs (two of them let go by a memory
+    /// warning, one live), the stop must release every tab's web view, or WebKit keeps the store "in use" and the removal
+    /// fails. The restarted Browser starts from one blank tab, since its folder went too.
+    @Test(.timeLimit(.minutes(1))) func clearDataWithSeveralTabsRemovesTheStoreAndTheTabs() async throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("isa75-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspaceID = try ULID.new()
+        let storeID = try BrowserStoreID.uuid(forWorkspaceID: workspaceID)
+        let account = try await workspace(root, accountID: "user_a", workspaceID: workspaceID)
+        let host = try host()
+        await host.start(in: account)
+        #expect(await waitForReady(host))
+        let model = try await shownModel(host)
+        #expect(await browse(model, to: server.url("/one")))
+        model.openTab()
+        #expect(await browse(model, to: server.url("/two")))
+        model.openTab()
+        #expect(model.tabs.count == 3)
+        #expect(await identifiers().contains(storeID))
+
+        await host.deliver(.didReceiveMemoryWarning)
+        #expect(model.tabs.filter { $0.page != nil }.count == 1, "Only the selected tab keeps its web view")
+        try await host.clearData(for: id)
+
+        #expect(await !identifiers().contains(storeID), "Every web view was let go, so the store could be removed")
+        #expect(model.isClosed)
+        #expect(await waitForReady(host), "The Browser runs again after Clear Data")
+        let fresh = try await shownModel(host)
+        #expect(fresh.tabs.count == 1)
+        #expect(fresh.state.url == nil, "One blank tab")
+        await host.stopAll()
+        try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_a", workspaceID: workspaceID))
+    }
+
     /// The erase runs every cleanup for one account: its store goes, another account's stays.
     @Test(.timeLimit(.minutes(1))) func erasingAnAccountRemovesItsStoreOnly() async throws {
         let workspaceA = try ULID.new()

@@ -350,13 +350,21 @@ public enum AppLifecycleEvent: Sendable, Hashable {
         sessionsByModule[id]?.activityTitle = title
         publishRecents()
         pendingTitles[record.id] = .some(title)
+        startTitleWriter(for: workspace)
+    }
+
+    /// Writes the pending titles as one batch, in the session chain. Titles set while the batch is written wait in
+    /// `pendingTitles` (this writer is still set, so none starts for them); when the batch is done a new writer for them
+    /// joins the back of the chain, so the last title shown is saved (ISA-75), and a page whose title keeps changing never
+    /// holds a lock, a sign-out or an `open` behind its writes.
+    private func startTitleWriter(for workspace: any ModuleWorkspace) {
         guard titleWriter == nil else { return }
         titleWriter = Task {
             await session(cancelledByStopAll: false) { host in
-                defer { host.titleWriter = nil }
                 // Only for the workspace the titles came from; after a lock or account switch they are dropped.
                 guard host.workspace?.account == workspace.account else {
                     host.pendingTitles = [:]
+                    host.titleWriter = nil
                     return
                 }
                 let titles = host.pendingTitles
@@ -365,6 +373,8 @@ public enum AppLifecycleEvent: Sendable, Hashable {
                     // Recents already shows the new title; a failed save only means it won't survive a restart.
                     _ = try? await host.bounded { try await workspace.sessions.setActivityTitle(title, for: sessionID) }
                 }
+                host.titleWriter = nil
+                if !host.pendingTitles.isEmpty { host.startTitleWriter(for: workspace) }
             }
         }
     }

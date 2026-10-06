@@ -68,7 +68,7 @@ final class TestServices {
 
     deinit { try? FileManager.default.removeItem(at: root) }
 
-    func context(workspaceID: String = BrowserStoreIDTests.workspaceA) -> ModuleContext {
+    func context(workspaceID: String = BrowserStoreIDTests.workspaceA, shell: ShellInteraction = ShellInteraction(setBadge: { _ in }, returnHome: {})) -> ModuleContext {
         let id = BrowserModule.descriptor.id
         return ModuleContext(
             moduleID: id,
@@ -77,11 +77,178 @@ final class TestServices {
             logger: ModuleLogger(subsystem: "tests", moduleID: id),
             settings: ModuleSettings(storage: MemorySettingsStorage()),
             capabilities: capabilities,
-            shell: ShellInteraction(setBadge: { _ in }, returnHome: {}),
+            shell: shell,
             notifications: notifications,
             permissions: permissions
         )
     }
+}
+
+/// A folder of its own for one test, removed when the test lets go of it.
+final class TemporaryFolder: Sendable {
+    let url: URL
+    init() throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("browser-tabs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    var tabsFile: URL { url.appendingPathComponent(BrowserSchema.fileName) }
+}
+
+/// A one-shot latch that tests open by hand.
+final class Gate: Sendable {
+    private let state = Mutex<(open: Bool, waiters: [CheckedContinuation<Void, Never>])>((false, []))
+
+    func open() {
+        let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+            s.open = true
+            defer { s.waiters = [] }
+            return s.waiters
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let resumeNow = state.withLock { s -> Bool in
+                if s.open { return true }
+                s.waiters.append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+}
+
+/// The tabs in memory, with the repository's errors, a record of every save in order, and switches to make calls fail
+/// or hold a save until a test lets it go.
+final class InMemoryBrowserTabRepository: BrowserTabRepository {
+    private struct State {
+        var isOpen = false
+        var isClosed = false
+        var stored = SavedTabs.empty
+        var saves: [SavedTabs] = []
+        var loads = 0
+        var failNextSave = false
+        var failLoads = false
+        var failOpen = false
+        var holdNextSave: Gate?
+        var holdNextLoad: Gate?
+        var savesStarted = 0
+        var loadsStarted = 0
+        var closes = 0
+    }
+
+    private let state = Mutex(State())
+
+    init(_ stored: SavedTabs = .empty) {
+        state.withLock { $0.stored = stored }
+    }
+
+    struct Failure: Error {}
+
+    var stored: SavedTabs { state.withLock { $0.stored } }
+    var saves: [SavedTabs] { state.withLock { $0.saves } }
+    var loads: Int { state.withLock { $0.loads } }
+    var savesStarted: Int { state.withLock { $0.savesStarted } }
+    var isOpen: Bool { state.withLock { $0.isOpen } }
+    var isClosed: Bool { state.withLock { $0.isClosed } }
+    var closes: Int { state.withLock { $0.closes } }
+    func failNextSave() { state.withLock { $0.failNextSave = true } }
+    func failLoads() { state.withLock { $0.failLoads = true } }
+    func failOpen() { state.withLock { $0.failOpen = true } }
+    var loadsStarted: Int { state.withLock { $0.loadsStarted } }
+    /// The next save waits for `gate` before it stores anything.
+    func holdNextSave(until gate: Gate) { state.withLock { $0.holdNextSave = gate } }
+    /// The next load waits for `gate` before it reads anything.
+    func holdNextLoad(until gate: Gate) { state.withLock { $0.holdNextLoad = gate } }
+
+    func open() async throws {
+        try state.withLock { s in
+            if s.isClosed { throw BrowserTabRepositoryError.closed }
+            if s.failOpen { throw BrowserTabRepositoryError.unsupportedSchema(found: 9) }
+            s.isOpen = true
+        }
+    }
+
+    func close() async {
+        state.withLock { s in
+            s.isClosed = true
+            s.closes += 1
+        }
+    }
+
+    private func check() throws {
+        try state.withLock { s in
+            if s.isClosed { throw BrowserTabRepositoryError.closed }
+            if !s.isOpen { throw BrowserTabRepositoryError.notOpen }
+        }
+    }
+
+    func load() async throws -> SavedTabs {
+        try check()
+        let gate = state.withLock { s in
+            s.loadsStarted += 1
+            defer { s.holdNextLoad = nil }
+            return s.holdNextLoad
+        }
+        await gate?.wait()
+        return try state.withLock { s in
+            s.loads += 1
+            if s.failLoads { throw Failure() }
+            return s.stored
+        }
+    }
+
+    func save(_ tabs: SavedTabs) async throws {
+        try check()
+        let gate = state.withLock { s in
+            s.savesStarted += 1
+            defer { s.holdNextSave = nil }
+            return s.holdNextSave
+        }
+        await gate?.wait()
+        try check()
+        try state.withLock { s in
+            if s.failNextSave {
+                s.failNextSave = false
+                throw Failure()
+            }
+            s.stored = tabs
+            s.saves.append(tabs)
+        }
+    }
+}
+
+/// Recents titles a model set, in order.
+@MainActor final class TitleRecorder {
+    private(set) var titles: [String?] = []
+    var shell: ShellInteraction {
+        ShellInteraction(setBadge: { _ in }, returnHome: {}, setActivityTitle: { [weak self] title in self?.titles.append(title) })
+    }
+}
+
+/// An open in-memory repository holding `stored`.
+func openRepository(_ stored: SavedTabs = .empty) async throws -> InMemoryBrowserTabRepository {
+    let repository = InMemoryBrowserTabRepository(stored)
+    try await repository.open()
+    return repository
+}
+
+/// A screen model that has loaded what `repository` holds (an empty, open one when not given).
+@MainActor func loadedModel(
+    engine: (any BrowserEngine)?,
+    repository: InMemoryBrowserTabRepository? = nil,
+    writer: BrowserTabWriter? = nil,
+    shell: ShellInteraction = ShellInteraction(setBadge: { _ in }, returnHome: {}),
+    liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
+    tabLimit: Int = BrowserScreenModel.defaultTabLimit
+) async -> BrowserScreenModel {
+    let repository = if let repository { repository } else { try! await openRepository() }
+    let model = BrowserScreenModel(engine: engine, writer: writer ?? BrowserTabWriter(repository: repository), shell: shell, liveLimit: liveLimit, tabLimit: tabLimit)
+    await model.load()
+    return model
 }
 
 /// The smallest workspace a real `ModuleHost` can start modules in.
@@ -131,7 +298,7 @@ struct NoSessions: ModuleSessionStore {
 /// A page that records what it was asked to do. A test drives its events with `send(_:)`.
 @MainActor final class FakeBrowserPage: BrowserPage {
     enum Call: Equatable {
-        case load(URL), goBack, goForward, reload, stopLoading, pauseMedia, close
+        case load(URL), goBack, goForward, reload, stopLoading, pauseMedia, close, restore(String)
     }
 
     private(set) var calls: [Call] = []
@@ -147,6 +314,12 @@ struct NoSessions: ModuleSessionStore {
     func reload() { calls.append(.reload) }
     func stopLoading() { calls.append(.stopLoading) }
     func pauseMedia() { calls.append(.pauseMedia) }
+    /// "history of <address>" while open and showing an address, so a test can see which page's history came back.
+    func history() -> BrowserHistory? {
+        guard !isClosed, let url = state.url else { return nil }
+        return BrowserHistory(value: "history of \(url.absoluteString)")
+    }
+    func restore(_ history: BrowserHistory) { calls.append(.restore(history.value as? String ?? "?")) }
     func close() {
         calls.append(.close)
         isClosed = true
@@ -163,6 +336,10 @@ struct NoSessions: ModuleSessionStore {
 @MainActor final class FakeBrowserEngine: BrowserEngine {
     private(set) var pages: [FakeBrowserPage] = []
     private(set) var shutDownCount = 0
+    /// How many pages were still open when `shutDown()` was first called.
+    private(set) var pagesOpenAtShutDown: Int?
+    /// The most pages open at the same moment, counted as each page is made.
+    private(set) var mostOpenAtOnce = 0
     var failMakingPages = false
 
     nonisolated init() {}
@@ -171,10 +348,12 @@ struct NoSessions: ModuleSessionStore {
         if failMakingPages || shutDownCount > 0 { throw BrowserEngineError.shutDown }
         let page = FakeBrowserPage()
         pages.append(page)
+        mostOpenAtOnce = max(mostOpenAtOnce, pages.filter { !$0.isClosed }.count)
         return page
     }
 
     func shutDown() {
+        if pagesOpenAtShutDown == nil { pagesOpenAtShutDown = pages.filter { !$0.isClosed }.count }
         shutDownCount += 1
         for page in pages where !page.isClosed { page.close() }
     }
@@ -189,6 +368,7 @@ struct NoSessions: ModuleSessionStore {
     private(set) var calls: [Call] = []
     var pageState = BrowserPageState()
     let view = PlatformView()
+    var interactionState: Any?
 
     func open(_ url: URL) { calls.append(.open(url)) }
     func back() { calls.append(.back) }

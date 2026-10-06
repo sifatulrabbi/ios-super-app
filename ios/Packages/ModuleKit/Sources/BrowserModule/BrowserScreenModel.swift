@@ -1,54 +1,228 @@
 import Foundation
 import Observation
+import ModuleKit
 
-/// The Browser screen's state for one session: its one page, the address bar, and the last failure. The module holds it
-/// (`BrowserModule.screen`), so a PIN lock, which builds the screen again, finds the same page with its history and the
-/// same address being typed. `close()` lets the page go; after it nothing reaches the page again.
+/// The Browser screen's state for its one shell session: every tab, which one is selected, and the address bar. The shell
+/// knows nothing about tabs; they all live here. The module holds the model (`BrowserModule.screen`), so a PIN lock, which
+/// builds the screen again, finds the same tabs, the same live pages with their history, and the same address being typed.
+///
+/// - **Loading** (`load()`): the tabs come from the module's `BrowserTabWriter` once per model. No page is made until a
+///   tab is shown. A first run, or a file with no tabs, starts with one blank tab.
+/// - **Saving**: every change to the list (open, close, select) and every new address or title of a tab hands the whole
+///   list to the writer, which writes it off the main actor. What is saved of a tab is its last page that loaded for
+///   sure (`BrowserTab.saved`), never a blank or failed state. Nothing is saved until a load succeeded.
+/// - **Memory**: at most `liveLimit` tabs keep a page; showing another lets the least recently shown one go, and a memory
+///   warning lets every page go but the selected tab's. A tab let go keeps its history in memory and gets it back when
+///   shown again.
+/// - **Recents**: the selected tab's title (else its host, else "New Tab") is the session's activity title.
+/// - `close()` lets every page go and ignores everything after; the saved tabs stay.
 @MainActor @Observable final class BrowserScreenModel {
+    enum LoadState: Equatable {
+        case loading
+        case ready
+        /// The tabs couldn't be read. Nothing is shown or saved, so the file is left for a later fix to read.
+        case unreadable
+    }
+
+    /// Each web view has a web content process of its own, often 50 to 150 MB, so only a few stay live.
+    nonisolated static let defaultLiveLimit = 3
+    nonisolated static let defaultTabLimit = 50
+    /// The longest Recents title; a longer one is cut.
+    nonisolated static let maxActivityTitleLength = 120
+
     /// nil when the workspace ID names no store; the module's start fails first, so this screen isn't normally built.
     @ObservationIgnored private let engine: (any BrowserEngine)?
-    /// Made the first time it is needed (the screen appears, or an address is opened).
-    private(set) var page: (any BrowserPage)?
-    private(set) var state = BrowserPageState()
-    /// The last navigation's failure and the address that failed (what Retry loads), shown over the page until the next
-    /// navigation starts. One value, so the two always change together.
-    private var shownFailure: (reason: BrowserLoadFailure, url: URL?)?
-    var failure: BrowserLoadFailure? { shownFailure?.reason }
-    /// The last address typed was one the Browser doesn't open.
-    private(set) var refusedAddress = false
+    @ObservationIgnored private let writer: BrowserTabWriter
+    @ObservationIgnored private let shell: ShellInteraction
+    @ObservationIgnored let liveLimit: Int
+    @ObservationIgnored let tabLimit: Int
+
+    private(set) var tabs: [BrowserTab] = []
+    private(set) var selectedTabID: String?
+    private(set) var loadState = LoadState.loading
     /// There is no engine, or it couldn't make a page (the module stopped, say).
     private(set) var pageUnavailable = false
     /// What the address bar holds. While the user edits it, page changes leave it alone.
     var addressDraft = ""
     private(set) var isEditingAddress = false
+    /// The last address typed was one the Browser doesn't open.
+    private(set) var refusedAddress = false
+    /// A new tab asks for the address bar's focus; the view gives it and sets this back.
+    var wantsAddressFocus = false
     private(set) var isClosed = false
 
-    init(engine: (any BrowserEngine)?) {
+    /// The load, made once and kept by the model rather than run in the view's `.task`. SwiftUI cancels that task when the
+    /// screen goes away (a lock, Home); a load run there could stop partway and leave the model loading for good, with
+    /// every later call returning at once. Here a cancelled view only stops waiting. `close()` cancels it.
+    @ObservationIgnored private(set) var loading: Task<Void, Never>?
+    /// `ULID.new` in the app; tests make it fail.
+    @ObservationIgnored private let makeTabID: () throws -> String
+    @ObservationIgnored private var owner: BrowserTabWriter.Owner?
+    @ObservationIgnored private var lastSaved: SavedTabs?
+    @ObservationIgnored private var lastActivityTitle: String?
+    @ObservationIgnored private var showCounter = 0
+
+    init(
+        engine: (any BrowserEngine)?,
+        writer: BrowserTabWriter,
+        shell: ShellInteraction,
+        liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
+        tabLimit: Int = BrowserScreenModel.defaultTabLimit,
+        makeTabID: @escaping () throws -> String = ULID.new
+    ) {
+        self.makeTabID = makeTabID
         self.engine = engine
+        self.writer = writer
+        self.shell = shell
+        self.liveLimit = max(1, liveLimit)
+        self.tabLimit = max(1, tabLimit)
     }
 
-    /// Makes the page if there is none yet. Safe to repeat.
+    // MARK: The selected tab
+
+    var selectedTab: BrowserTab? { tabs.first { $0.id == selectedTabID } }
+    var page: (any BrowserPage)? { selectedTab?.page }
+    var state: BrowserPageState { selectedTab?.state ?? BrowserPageState() }
+    var failure: BrowserLoadFailure? { selectedTab?.failure }
+    var canOpenTab: Bool { loadState == .ready && !isClosed && tabs.count < tabLimit }
+
+    // MARK: Loading
+
+    /// Reads the tabs, once per model. Every call waits for the one load; a call from a view task that was cancelled stops
+    /// waiting, but the load goes on. A load that failed isn't tried again by a later call (the screen says so instead).
+    func load() async {
+        if loading == nil {
+            loading = Task { await self.performLoad() }
+        }
+        await loading?.value
+    }
+
+    private func performLoad() async {
+        guard !isClosed else { return }
+        let loaded: (tabs: SavedTabs, owner: BrowserTabWriter.Owner)
+        do {
+            loaded = try await writer.load()
+        } catch {
+            loadState = .unreadable
+            return
+        }
+        guard !isClosed else { return }
+        owner = loaded.owner
+        lastSaved = loaded.tabs
+        tabs = loaded.tabs.tabs.map { saved in track(BrowserTab(id: saved.id, url: saved.url, title: saved.title)) }
+        selectedTabID = tabs.first { $0.id == loaded.tabs.selectedID }?.id ?? tabs.first?.id
+        loadState = .ready
+        if tabs.isEmpty, let tab = makeBlankTab() {
+            tabs.append(tab)
+            selectedTabID = tab.id
+        }
+        syncAddressBar()
+        tabsChanged()
+    }
+
+    /// Shows the selected tab, making its page if it has none. Safe to repeat; does nothing before the load.
     func preparePage() {
-        guard page == nil, !isClosed, !pageUnavailable else { return }
+        guard let tab = selectedTab else { return }
+        show(tab)
+    }
+
+    // MARK: Tabs
+
+    /// A new blank tab after the last one, selected, with the address bar asking for focus. Does nothing at `tabLimit`.
+    func openTab() {
+        guard canOpenTab, let tab = makeBlankTab() else { return }
+        selectedTab?.page?.pauseMedia()
+        tabs.append(tab)
+        selectedTabID = tab.id
+        endEditing()
+        wantsAddressFocus = true
+        show(tab)
+        tabsChanged()
+    }
+
+    func selectTab(id: String) {
+        guard !isClosed, id != selectedTabID, let tab = tabs.first(where: { $0.id == id }) else { return }
+        selectedTab?.page?.pauseMedia()
+        selectedTabID = id
+        endEditing()
+        show(tab)
+        tabsChanged()
+    }
+
+    /// Closes the tab and lets its page go. Closing the selected tab selects the one to its right, or to its left when it
+    /// was the last; closing the only tab leaves a fresh blank one, so there is always a tab to show. That blank tab is
+    /// made first: if it can't be (no ID could be made), the last tab stays open.
+    func closeTab(id: String) {
+        guard !isClosed, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        var replacement: BrowserTab?
+        if tabs.count == 1 {
+            guard let blank = makeBlankTab() else { return }
+            replacement = blank
+        }
+        let wasSelected = id == selectedTabID
+        tabs[index].close()
+        tabs.remove(at: index)
+        if let replacement {
+            tabs.append(replacement)
+            selectedTabID = replacement.id
+        } else if wasSelected {
+            selectedTabID = tabs[min(index, tabs.count - 1)].id
+        }
+        if wasSelected {
+            endEditing()
+            if let tab = selectedTab { show(tab) }
+        }
+        tabsChanged()
+    }
+
+    /// The memory warning: every page but the selected tab's is let go, keeping its history.
+    func releaseHiddenPages() {
+        guard !isClosed else { return }
+        for tab in tabs where tab.id != selectedTabID { tab.release() }
+    }
+
+    /// A new blank tab, not yet in the list; nil when no ID can be made.
+    private func makeBlankTab() -> BrowserTab? {
+        guard let id = try? makeTabID() else { return nil }
+        return track(BrowserTab(id: id))
+    }
+
+    private func track(_ tab: BrowserTab) -> BrowserTab {
+        tab.onPageEvent = { [weak self] tab in self?.pageEvent(on: tab) }
+        return tab
+    }
+
+    /// Marks the tab the most recently shown, lets the least recently shown other pages go until there is room for its
+    /// page within `liveLimit`, then makes its page if it has none. Letting go comes first, so there are never more than
+    /// `liveLimit` web views, not even while the new one is made.
+    private func show(_ tab: BrowserTab) {
+        guard !isClosed, !pageUnavailable else { return }
+        showCounter += 1
+        tab.lastShown = showCounter
+        var others = tabs.filter { $0.page != nil && $0.id != tab.id }.sorted { $0.lastShown < $1.lastShown }
+        while others.count + 1 > liveLimit, !others.isEmpty {
+            others.removeFirst().release()
+        }
+        guard tab.page == nil else { return }
         do {
             guard let engine else { throw BrowserStoreIDError.invalidWorkspaceID }
-            let page = try engine.makePage()
-            page.onEvent = { [weak self] event in self?.handle(event) }
-            self.page = page
-            state = page.state
+            try tab.makePage(using: engine)
         } catch {
             pageUnavailable = true
         }
     }
+
+    // MARK: The address bar
 
     func beginEditingAddress() {
         guard !isClosed else { return }
         isEditingAddress = true
     }
 
-    /// Opens what was typed: a web address, or a search. A refused scheme leaves the page as it is and says why.
+    /// Opens what was typed in the selected tab: a web address, or a search. A refused scheme leaves the page as it is and
+    /// says why.
     func submitAddress() {
-        guard !isClosed else { return }
+        guard !isClosed, let tab = selectedTab else { return }
         switch BrowserAddress.resolve(addressDraft) {
         case .empty:
             return
@@ -57,10 +231,9 @@ import Observation
         case let .load(url):
             refusedAddress = false
             isEditingAddress = false
-            shownFailure = nil
             addressDraft = Self.display(url)
-            preparePage()
-            page?.load(url)
+            show(tab)
+            tab.load(url)
         }
     }
 
@@ -76,8 +249,18 @@ import Observation
 
     /// Puts the page's address back in the bar.
     func cancelEditingAddress() {
+        endEditing()
+    }
+
+    private func endEditing() {
         isEditingAddress = false
         refusedAddress = false
+        syncAddressBar()
+    }
+
+    /// Puts the selected tab's address in the bar, unless the user is editing it.
+    private func syncAddressBar() {
+        guard !isEditingAddress else { return }
         addressDraft = displayedAddress
     }
 
@@ -86,39 +269,68 @@ import Observation
     func reload() { page?.reload() }
     func stopLoading() { page?.stopLoading() }
     /// The screen went away (Home, Recents, a lock): its audio and video pause, so a page nobody sees doesn't keep playing.
-    func screenDisappeared() { page?.pauseMedia() }
+    func screenDisappeared() {
+        guard !isClosed else { return }
+        page?.pauseMedia()
+    }
 
     /// Loads the address that failed, or reloads when the failure didn't name one.
     func retry() {
-        guard !isClosed, let url = shownFailure.map(\.url) else { return }
-        shownFailure = nil
-        if let url { page?.load(url) } else { page?.reload() }
+        guard !isClosed else { return }
+        selectedTab?.retry()
+        syncAddressBar()
     }
 
-    /// Closes the page (which lets its web view go) and ignores everything after. Safe to repeat.
+    // MARK: Saving and closing
+
+    /// Hands the tabs to the writer and waits until they are written. For `willDrop` and the trip to the background.
+    func flush() async {
+        saveIfChanged()
+        await writer.flush()
+    }
+
+    /// Lets every page go, cancels a load still running (so no task of the model outlives a stop), and ignores everything
+    /// after. The saved tabs stay. Safe to repeat.
     func close() {
         guard !isClosed else { return }
         isClosed = true
-        page?.close()
-        page = nil
+        loading?.cancel()
+        for tab in tabs { tab.close() }
     }
 
-    private func handle(_ event: BrowserPageEvent) {
+    private func pageEvent(on tab: BrowserTab) {
         guard !isClosed else { return }
-        switch event {
-        case let .stateChanged(newState):
-            state = newState
-        case .started:
-            shownFailure = nil
-        case let .failed(reason, url):
-            shownFailure = (reason, url)
-        }
-        if !isEditingAddress { addressDraft = displayedAddress }
+        if tab.id == selectedTabID { syncAddressBar() }
+        tabsChanged()
+    }
+
+    /// Saves the list if what is saved of it changed, and updates the Recents title.
+    private func tabsChanged() {
+        saveIfChanged()
+        updateActivityTitle()
+    }
+
+    private func saveIfChanged() {
+        guard !isClosed, loadState == .ready, let owner else { return }
+        let snapshot = SavedTabs(tabs: tabs.map(\.saved), selectedID: selectedTabID)
+        guard snapshot != lastSaved else { return }
+        lastSaved = snapshot
+        writer.save(snapshot, from: owner)
+    }
+
+    /// Only the model that loaded last sets the title: a model a new session replaced keeps its pages until its
+    /// `willDrop` runs, and a late title on one of them must not become the new session's Recents title.
+    private func updateActivityTitle() {
+        guard !isClosed, let owner, writer.isOwner(owner), let tab = selectedTab else { return }
+        let title = String(tab.displayTitle.prefix(Self.maxActivityTitleLength))
+        guard title != lastActivityTitle else { return }
+        lastActivityTitle = title
+        shell.setActivityTitle(title)
     }
 
     /// While a failure shows, the bar keeps the address that failed (WebKit's own address goes back to the last page).
     private var displayedAddress: String {
-        if let failingURL = shownFailure?.url { return Self.display(failingURL) }
+        if let failingURL = selectedTab?.shownFailure?.url { return Self.display(failingURL) }
         return state.url.map(Self.display) ?? ""
     }
 

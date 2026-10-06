@@ -397,11 +397,19 @@ final class MemorySessionStore: ModuleSessionStore {
     }
 
     private let titleWrites = Mutex(0)
+    private let titleHold = Mutex<Gate?>(nil)
     var titleWriteCount: Int { titleWrites.withLock { $0 } }
     func storedTitle(for moduleID: ModuleID) -> String? { state.withLock { $0.open[moduleID]?.activityTitle } }
+    /// The next title write waits for `gate` before it stores anything.
+    func holdNextTitleWrite(until gate: Gate) { titleHold.withLock { $0 = gate } }
 
     func setActivityTitle(_ title: String?, for sessionID: String) async throws {
         titleWrites.withLock { $0 += 1 }
+        let gate = titleHold.withLock { held in
+            defer { held = nil }
+            return held
+        }
+        await gate?.waitIgnoringCancellation()
         try state.withLock { s in
             if s.failing { throw ScriptError() }
             for (id, record) in s.open where record.id == sessionID {

@@ -28,6 +28,13 @@ enum BrowserPageEvent: Equatable, Sendable {
     case failed(BrowserLoadFailure, failingURL: URL?)
 }
 
+/// A page's back and forward history, as WebKit hands it out (`WKWebView.interactionState`), so a tab whose web view was
+/// let go comes back with its history. Opaque, kept in memory only, never saved: WebKit's format has no version and holds
+/// every address in the history.
+struct BrowserHistory {
+    let value: Any
+}
+
 /// One tab's web content. The real one wraps a `WKWebView` (`WebKitBrowserPage`); tests use a fake, so the screen and the
 /// module are tested without WebKit.
 @MainActor protocol BrowserPage: AnyObject {
@@ -42,6 +49,10 @@ enum BrowserPageEvent: Equatable, Sendable {
     func stopLoading()
     /// Pauses audio and video, for when the screen goes away (Home, Recents, a lock).
     func pauseMedia()
+    /// The page's history, to give a new page with `restore(_:)`; nil once closed, or when WebKit has none.
+    func history() -> BrowserHistory?
+    /// Puts back a history taken from another page and loads its current entry.
+    func restore(_ history: BrowserHistory)
     /// Stops the page for good and lets its web view go, so the data store can be removed. Safe to repeat.
     func close()
 }

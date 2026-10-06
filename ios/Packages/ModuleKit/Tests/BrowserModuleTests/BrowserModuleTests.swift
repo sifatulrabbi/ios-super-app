@@ -4,13 +4,29 @@ import ModuleKit
 import ModuleHost
 @testable import BrowserModule
 
-/// What every module proves before it is registered, with a fake engine so no WebKit view is made.
+/// What every module proves before it is registered, with a fake engine so no WebKit view is made, and (ISA-75) the tabs
+/// file's place in start, stop and the lifecycle hooks.
 @MainActor struct BrowserModuleTests {
     private let entry = ModuleEntry(descriptor: BrowserModule.descriptor, cleanupExternalData: BrowserModule.cleanupExternalData) { BrowserModule(context: $0) }
+    private let one = URL(string: "http://127.0.0.1:8080/one")!
+    private let two = URL(string: "http://127.0.0.1:8080/two")!
 
-    private func makeModule(_ services: TestServices, workspaceID: String = BrowserStoreIDTests.workspaceA) -> (BrowserModule, FakeBrowserEngine) {
+    private func makeModule(
+        _ services: TestServices,
+        workspaceID: String = BrowserStoreIDTests.workspaceA,
+        repository: InMemoryBrowserTabRepository = InMemoryBrowserTabRepository()
+    ) -> (BrowserModule, FakeBrowserEngine, InMemoryBrowserTabRepository) {
         let engine = FakeBrowserEngine()
-        return (BrowserModule(context: services.context(workspaceID: workspaceID), engine: engine), engine)
+        return (BrowserModule(context: services.context(workspaceID: workspaceID), engine: engine, repository: repository), engine, repository)
+    }
+
+    /// The module's model for session S1, loaded and showing its selected tab.
+    private func shownModel(_ module: BrowserModule) async throws -> BrowserScreenModel {
+        _ = module.makeRootView(session: ModuleSession(id: "S1"))
+        let model = try #require(module.screen.current)
+        await model.load()
+        model.preparePage()
+        return model
     }
 
     @Test func descriptorPassesTheRegistry() throws {
@@ -21,7 +37,8 @@ import ModuleHost
         #expect(BrowserModule.descriptor.enabledByDefault)
     }
 
-    /// The real module, with its real (WebKit) engine: starting opens no store, so this runs without WebKit doing anything.
+    /// The real module, with its real (WebKit) engine and tabs file: starting opens no WebKit store, so this runs without
+    /// WebKit doing anything.
     @Test(.timeLimit(.minutes(1))) func aRealHostStartsItToReady() async throws {
         let host = ModuleHost(registry: try ModuleRegistry([entry]))
         await host.start(in: TemporaryWorkspace())
@@ -56,92 +73,278 @@ import ModuleHost
         #expect(engine.storeID == UUID(uuidString: "D1D34229-EEEB-B778-6776-E76FF20FDF64"))
     }
 
-    @Test(.timeLimit(.minutes(1))) func startWritesNothingRegistersNothingAndPromptsForNothing() async throws {
+    /// The real module: its start makes the tabs file and nothing else, registers nothing, and prompts for nothing.
+    @Test(.timeLimit(.minutes(1))) func startMakesOnlyTheTabsFileRegistersNothingAndPromptsForNothing() async throws {
         let services = try TestServices()
-        let (module, engine) = makeModule(services)
+        let module = BrowserModule(context: services.context())
+        #expect(try FileManager.default.contentsOfDirectory(atPath: services.root.path).isEmpty, "init touches no files")
         try await module.start()
-        #expect(try FileManager.default.contentsOfDirectory(atPath: services.root.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: services.root.path) == [BrowserSchema.fileName])
         #expect(services.capabilities.registered.isEmpty)
         #expect(services.permissions.promptCount == 0)
         #expect(services.notifications.posted == 0)
+        await module.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func startMakesNoPageUntilTheScreenNeedsOne() async throws {
+        let services = try TestServices()
+        let (module, engine, repository) = makeModule(services)
+        try await module.start()
+        #expect(repository.isOpen)
         #expect(engine.pages.isEmpty, "No page (and so no store) until the screen needs one")
         await module.stop()
+    }
+
+    /// A tabs file this build can't read (a newer build's, or bytes that aren't SQLite) fails the start, on Home with
+    /// Retry and Clear Data, and is left exactly as it was.
+    @Test(.timeLimit(.minutes(1))) func anUnreadableTabsFileFailsTheStartAndIsLeftAsItWas() async throws {
+        let services = try TestServices()
+        let file = services.root.appendingPathComponent(BrowserSchema.fileName)
+        let garbage = Data(String(repeating: "not a database ", count: 100).utf8)
+        try garbage.write(to: file)
+        let module = BrowserModule(context: services.context())
+
+        await #expect(throws: (any Error).self) { try await module.start() }
+        await module.stop()
+
+        #expect(try Data(contentsOf: file) == garbage)
     }
 
     /// The host calls `stop()` after a start that threw, timed out, or was cancelled, and it must be safe to repeat.
     @Test(.timeLimit(.minutes(1))) func stopIsSafeWithoutAStartAfterAFailedStartAndWhenRepeated() async throws {
         let services = try TestServices()
-        let (module, engine) = makeModule(services)
+        let (module, engine, repository) = makeModule(services)
         await module.stop()
         await module.stop()
         #expect(engine.shutDownCount == 2)
+        #expect(repository.isClosed)
 
         let failed = BrowserModule(context: services.context(workspaceID: "nope"))
         await #expect(throws: BrowserStoreIDError.invalidWorkspaceID) { try await failed.start() }
         await failed.stop()
         await failed.stop()
+
+        let unreadable = InMemoryBrowserTabRepository()
+        unreadable.failOpen()
+        let (failedOpen, _, _) = makeModule(services, repository: unreadable)
+        await #expect(throws: BrowserTabRepositoryError.unsupportedSchema(found: 9)) { try await failedOpen.start() }
+        await failedOpen.stop()
+        await failedOpen.stop()
     }
 
-    @Test(.timeLimit(.minutes(1))) func stopClosesTheOpenPageAndShutsDownTheEngine() async throws {
+    /// Stop saves the tabs, then closes every tab's page through the model, then shuts the engine down (so nothing holds
+    /// the WebKit store the cleanup may remove next), then closes the tabs file.
+    @Test(.timeLimit(.minutes(1))) func stopSavesClosesEveryPageThenShutsDownTheEngineThenClosesTheFile() async throws {
         let services = try TestServices()
-        let (module, engine) = makeModule(services)
+        let saved = SavedTabs(tabs: [SavedTab(id: "01J9ZQ3M6V8X0B2C4D5E6F7G8A", url: one, title: "One"), SavedTab(id: "01J9ZQ3M6V8X0B2C4D5E6F7G8B", url: two, title: "Two")], selectedID: "01J9ZQ3M6V8X0B2C4D5E6F7G8A")
+        let (module, engine, repository) = makeModule(services, repository: InMemoryBrowserTabRepository(saved))
         try await module.start()
-        _ = module.makeRootView(session: ModuleSession(id: "S1"))
-        let model = try #require(module.screen.current)
-        model.preparePage()
-        let page = try #require(engine.pages.first)
+        let model = try await shownModel(module)
+        model.selectTab(id: "01J9ZQ3M6V8X0B2C4D5E6F7G8B")
+        let pages = engine.pages
+        #expect(pages.count == 2)
+        pages[1].send(.stateChanged(BrowserPageState(url: two, title: "Two, just before the stop")))
 
         await module.stop()
 
-        #expect(page.calls == [.close], "The page closes once, through the model, before the engine shuts down")
+        #expect(pages.allSatisfy { $0.calls.filter { $0 == .close }.count == 1 }, "Each page closes once, through the model")
+        #expect(engine.pagesOpenAtShutDown == 0, "Every page was closed before the engine shut down")
         #expect(engine.shutDownCount == 1)
+        #expect(repository.stored.tabs[1].title == "Two, just before the stop", "The last change was saved before the file closed")
+        #expect(repository.isClosed)
         #expect(module.screen.current == nil)
         #expect(model.isClosed)
     }
 
-    /// A lock builds the screen again: the same model, and so the same page with its history, comes back.
+    /// A lock builds the screen again: the same model, and so the same tabs and pages with their history, comes back.
     @Test(.timeLimit(.minutes(1))) func rebuildingTheScreenHandsTheSameModelAndPage() async throws {
         let services = try TestServices()
-        let (module, engine) = makeModule(services)
+        let (module, engine, repository) = makeModule(services)
         try await module.start()
-        _ = module.makeRootView(session: ModuleSession(id: "S1"))
-        let model = try #require(module.screen.current)
-        model.preparePage()
+        let model = try await shownModel(module)
         _ = module.makeRootView(session: ModuleSession(id: "S1"))
         #expect(module.screen.current === model)
+        await model.load()
         model.preparePage()
         #expect(engine.pages.count == 1)
         #expect(engine.pages[0].calls.isEmpty, "Nothing reloads on a rebuild")
+        #expect(repository.loads == 1, "The tabs are read once per model")
         await module.stop()
     }
 
-    /// A session closed in Recents and opened again is a new session: its old page is closed, a new one made.
-    @Test(.timeLimit(.minutes(1))) func aNewSessionClosesTheOldPage() async throws {
+    /// A session closed in Recents and opened again is a new session: its old pages are closed and new ones made, and the
+    /// new model reads the tabs the old one saved.
+    @Test(.timeLimit(.minutes(1))) func aNewSessionClosesTheOldPagesAndKeepsTheTabs() async throws {
         let services = try TestServices()
-        let (module, engine) = makeModule(services)
+        let (module, engine, _) = makeModule(services)
         try await module.start()
-        _ = module.makeRootView(session: ModuleSession(id: "S1"))
-        let first = try #require(module.screen.current)
-        first.preparePage()
+        let first = try await shownModel(module)
+        first.openTab()
+        let firstTabs = first.tabs.map(\.id)
         _ = module.makeRootView(session: ModuleSession(id: "S2"))
         let second = try #require(module.screen.current)
         #expect(second !== first)
+        await second.load()
         #expect(await eventually { first.isClosed })
-        #expect(engine.pages[0].calls == [.close])
+        #expect(engine.pages.allSatisfy { $0.isClosed })
+        #expect(second.tabs.map(\.id) == firstTabs)
         second.preparePage()
-        #expect(engine.pages.count == 2)
+        #expect(engine.pages.count == 3)
         await module.stop()
     }
 
     /// After `stop()` the engine refuses to make a page, so nothing reopens the store the cleanup is about to remove.
     @Test(.timeLimit(.minutes(1))) func noPageIsMadeAfterStop() async throws {
         let services = try TestServices()
-        let (module, engine) = makeModule(services)
+        let (module, engine, _) = makeModule(services)
         try await module.start()
         await module.stop()
-        let model = BrowserScreenModel(engine: engine)
+        let model = await loadedModel(engine: engine)
         model.preparePage()
         #expect(model.pageUnavailable)
         #expect(engine.pages.isEmpty)
+    }
+
+    // MARK: Lifecycle hooks
+
+    @Test(.timeLimit(.minutes(1))) func everyHookIsSafeInAnyOrderRepeatedAndBeforeAStart() async throws {
+        let services = try TestServices()
+        let (module, engine, repository) = makeModule(services)
+        await module.didReceiveMemoryWarning()
+        await module.appDidEnterBackground()
+        await module.sessionDidClose("never-opened")
+        await module.appWillEnterForeground()
+        try await module.start()
+        await module.sessionDidClose("never-opened")
+        await module.appDidEnterBackground()
+        await module.appDidEnterBackground()
+        await module.didReceiveMemoryWarning()
+        await module.didReceiveMemoryWarning()
+        #expect(engine.pages.isEmpty)
+        #expect(repository.saves.isEmpty)
+        await module.stop()
+        await module.appDidEnterBackground()
+        await module.didReceiveMemoryWarning()
+        await module.sessionDidClose("S1")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSessionCloseForAnotherIDChangesNothing() async throws {
+        let services = try TestServices()
+        let (module, engine, _) = makeModule(services)
+        try await module.start()
+        let model = try await shownModel(module)
+
+        await module.sessionDidClose("S-other")
+
+        #expect(module.screen.current === model)
+        #expect(!model.isClosed)
+        #expect(engine.pages.allSatisfy { !$0.isClosed })
+        await module.stop()
+    }
+
+    /// The trip to the background writes every change still waiting.
+    @Test(.timeLimit(.minutes(1))) func goingToTheBackgroundSavesTheTabs() async throws {
+        let services = try TestServices()
+        let (module, engine, repository) = makeModule(services)
+        try await module.start()
+        let model = try await shownModel(module)
+        let gate = Gate()
+        repository.holdNextSave(until: gate)
+        engine.pages[0].send(.stateChanged(BrowserPageState(url: one, title: "One")))
+        let background = Task { await module.appDidEnterBackground() }
+        #expect(await eventually { repository.savesStarted >= 1 })
+        gate.open()
+        await background.value
+
+        #expect(repository.stored.tabs.map(\.title) == ["One"])
+        #expect(repository.stored.selectedID == model.selectedTabID)
+        await module.stop()
+    }
+
+    /// A stop cancels a background hook still waiting for its write; the stop's own save waits for that write before the
+    /// file closes, so the change isn't lost.
+    @Test(.timeLimit(.minutes(1))) func aBackgroundSaveCutShortByAStopStillLandsBeforeTheFileCloses() async throws {
+        let services = try TestServices()
+        let (module, engine, repository) = makeModule(services)
+        try await module.start()
+        _ = try await shownModel(module)
+        await module.appDidEnterBackground()
+        let gate = Gate()
+        repository.holdNextSave(until: gate)
+        engine.pages[0].send(.stateChanged(BrowserPageState(url: two, title: "Two")))
+        let background = Task { await module.appDidEnterBackground() }
+        #expect(await eventually { repository.savesStarted >= 2 })
+
+        background.cancel()
+        let stopping = Task { await module.stop() }
+        gate.open()
+        await stopping.value
+        await background.value
+
+        #expect(repository.stored.tabs.map(\.title) == ["Two"])
+        #expect(repository.isClosed)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aMemoryWarningLetsHiddenPagesGo() async throws {
+        let services = try TestServices()
+        let (module, engine, _) = makeModule(services)
+        try await module.start()
+        let model = try await shownModel(module)
+        model.openTab()
+
+        await module.didReceiveMemoryWarning()
+
+        #expect(engine.pages.count == 2)
+        #expect(engine.pages[0].isClosed, "The hidden tab's page went")
+        #expect(!engine.pages[1].isClosed, "The selected tab's stays")
+        #expect(model.tabs.count == 2, "No tab is lost")
+        await module.stop()
+    }
+
+    /// ISA-84's hook, adopted: a session closed from Recents through a real host lets every page go right then, after
+    /// the tabs are saved; the tabs themselves stay saved, and the module keeps running.
+    @Test(.timeLimit(.minutes(1))) func aSessionClosedFromRecentsReleasesEveryPageAndKeepsTheTabs() async throws {
+        let repository = InMemoryBrowserTabRepository()
+        let engine = FakeBrowserEngine()
+        let entry = ModuleEntry(descriptor: BrowserModule.descriptor, cleanupExternalData: nil) {
+            BrowserModule(context: $0, engine: engine, repository: repository)
+        }
+        let id = BrowserModule.descriptor.id
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        await host.start(in: TemporaryWorkspace())
+        #expect(await eventually { host.health(id) == .ready })
+        let module = try #require(host.module(id) as? BrowserModule)
+        await host.open(id)
+        let session = try #require(host.session(for: id))
+        let model = module.screen.model(for: session)
+        await model.load()
+        model.preparePage()
+        model.openTab()
+        engine.pages[1].send(.stateChanged(BrowserPageState(url: one, title: "One")))
+
+        await host.closeSession(session.id)
+        // A barrier: this hook runs after the close's in the module's lane.
+        await host.deliver(.didReceiveMemoryWarning)
+
+        #expect(model.isClosed, "willDrop finished before the barrier returned")
+        #expect(engine.pages.count == 2)
+        #expect(engine.pages.allSatisfy { $0.isClosed })
+        #expect(engine.shutDownCount == 0, "Only the session's pages went; the module keeps running")
+        #expect(repository.stored.tabs.count == 2)
+        #expect(repository.stored.tabs[1].title == "One")
+        #expect(module.screen.current == nil)
+        #expect(host.health(id) == .ready)
+        await host.stopAll()
+    }
+
+    /// The module's own model (no test shell) reaches the context's shell, so the Recents title works in the app.
+    @Test(.timeLimit(.minutes(1))) func theScreenModelSetsTheModulesRecentsTitle() async throws {
+        let services = try TestServices()
+        let recorder = TitleRecorder()
+        let module = BrowserModule(context: services.context(shell: recorder.shell), engine: FakeBrowserEngine(), repository: InMemoryBrowserTabRepository())
+        try await module.start()
+        _ = try await shownModel(module)
+        #expect(recorder.titles == [BrowserTab.newTabTitle])
+        await module.stop()
     }
 }

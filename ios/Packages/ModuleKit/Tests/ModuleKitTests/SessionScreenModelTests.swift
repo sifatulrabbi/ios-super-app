@@ -1,5 +1,5 @@
 import Testing
-import ModuleKit
+@testable import ModuleKit
 
 /// ISA-67: the holder that keeps a module's screen model in the instance, so building the screen again keeps its state.
 @MainActor struct SessionScreenModelTests {
@@ -223,6 +223,58 @@ import ModuleKit
         #expect(record.told == ["s1"], "The closed model's willDrop ran once; the open one's hasn't")
         await screen.drop()
         #expect(record.told == ["s1", "s2"])
+    }
+
+    // MARK: Finished willDrop tasks are let go (ISA-75)
+
+    /// A replaced model's `willDrop` task removes itself once it ends, so a long run with many session changes doesn't
+    /// keep a finished task for each until `drop()`. `willDrop` ends by resuming the test; the task removes its entry in
+    /// the same main-actor job, before the test can run again.
+    @Test(.timeLimit(.minutes(1))) func aReplacedModelsFinishedWillDropIsLetGo() async {
+        var finished: CheckedContinuation<Void, Never>?
+        let screen = SessionScreenModel(make: { Model(sessionID: $0) }, willDrop: { _ in finished?.resume(); finished = nil })
+        _ = screen.model(for: ModuleSession(id: "s1"))
+
+        await withCheckedContinuation { continuation in
+            finished = continuation
+            _ = screen.model(for: ModuleSession(id: "s2"))
+        }
+
+        #expect(screen.retiringCount == 0)
+        await screen.drop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aClosedModelsFinishedWillDropIsLetGo() async {
+        let screen = SessionScreenModel(make: { Model(sessionID: $0) }, willDrop: { _ in await Task.yield() })
+        _ = screen.model(for: ModuleSession(id: "s1"))
+
+        await screen.close(sessionID: "s1")
+
+        #expect(screen.retiringCount == 0)
+    }
+
+    /// Letting finished tasks go must not stop `drop()` waiting for one still running from a replace.
+    @Test(.timeLimit(.minutes(1))) func dropStillWaitsForAReplacedModelsWillDropThatIsRunning() async {
+        let gate = Gate()
+        let record = Record()
+        let screen = heldScreen(record, gate: gate)
+        _ = screen.model(for: ModuleSession(id: "s1"))
+        _ = screen.model(for: ModuleSession(id: "s2"))
+        await eventually { record.began == ["s1"] }
+        #expect(screen.retiringCount == 1)
+
+        let dropping = Task {
+            record.dropStarted = true
+            await screen.drop()
+            record.dropReturned = true
+        }
+        await eventually { record.dropStarted }
+        #expect(!record.dropReturned, "drop() is still waiting for the replaced model's willDrop")
+
+        gate.open()
+        await dropping.value
+        #expect(record.told.sorted() == ["s1", "s2"])
+        #expect(screen.retiringCount == 0)
     }
 
     @MainActor final class Record {
