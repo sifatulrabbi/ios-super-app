@@ -19,7 +19,7 @@ import ModuleKit
         SavedTabs(tabs: [SavedTab(id: a, url: one, title: "One"), SavedTab(id: b, url: two, title: "Two"), SavedTab(id: c, url: three, title: "Three")], selectedID: b)
     }
 
-    private func page(_ engine: FakeBrowserEngine, of model: BrowserScreenModel, _ id: String) -> FakeBrowserPage? {
+    private func livePage(_ engine: FakeBrowserEngine, of model: BrowserScreenModel, _ id: String) -> FakeBrowserPage? {
         model.tabs.first { $0.id == id }?.page as? FakeBrowserPage
     }
 
@@ -134,7 +134,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: repository)
         model.preparePage()
-        let shown = try #require(page(engine, of: model, b))
+        let shown = try #require(livePage(engine, of:model, b))
 
         model.openTab()
 
@@ -163,7 +163,7 @@ import ModuleKit
         #expect(model.selectedTabID == c)
         #expect(!model.isEditingAddress)
         #expect(model.addressDraft == three.absoluteString)
-        #expect(page(engine, of: model, c)?.calls == [.load(three)])
+        #expect(livePage(engine, of:model, c)?.calls == [.load(three)])
         await model.flush()
         #expect(repository.stored.selectedID == c)
     }
@@ -173,7 +173,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: repository)
         model.preparePage()
-        let closing = try #require(page(engine, of: model, b))
+        let closing = try #require(livePage(engine, of:model, b))
 
         model.closeTab(id: b)
         #expect(model.tabs.map(\.id) == [a, c])
@@ -249,7 +249,7 @@ import ModuleKit
         let model = await loadedModel(engine: engine, repository: try await openRepository(threeTabs), liveLimit: 2)
         model.preparePage() // b
         model.selectTab(id: a)
-        let pageB = try #require(page(engine, of: model, b))
+        let pageB = try #require(livePage(engine, of:model, b))
 
         model.selectTab(id: c)
 
@@ -294,13 +294,13 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: try await openRepository(threeTabs))
         model.preparePage()
-        try #require(page(engine, of: model, b)).send(.stateChanged(BrowserPageState(url: one, title: "One again", canGoBack: true)))
+        try #require(livePage(engine, of:model, b)).send(.stateChanged(BrowserPageState(url: one, title: "One again", canGoBack: true)))
         model.selectTab(id: a)
         model.releaseHiddenPages()
 
         model.selectTab(id: b)
 
-        #expect(page(engine, of: model, b)?.calls == [.restore("history of \(one.absoluteString)")])
+        #expect(livePage(engine, of:model, b)?.calls == [.restore("history of \(one.absoluteString)")])
         #expect(model.addressDraft == one.absoluteString)
     }
 
@@ -310,7 +310,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: try await openRepository(threeTabs))
         model.preparePage()
-        try #require(page(engine, of: model, b)).send(.failed(.offline, failingURL: two))
+        try #require(livePage(engine, of:model, b)).send(.failed(.offline, failingURL: two))
         #expect(model.failure == .offline)
 
         model.selectTab(id: a)
@@ -329,7 +329,7 @@ import ModuleKit
         model.selectTab(id: a)
         await model.flush()
         let savesBefore = repository.saves.count
-        let hidden = try #require(page(engine, of: model, b))
+        let hidden = try #require(livePage(engine, of:model, b))
 
         hidden.send(.stateChanged(BrowserPageState(url: two, title: "Two", isLoading: true, progress: 0.5)))
         hidden.send(.stateChanged(BrowserPageState(url: two, title: "Two", canGoBack: true)))
@@ -351,7 +351,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: repository)
         model.preparePage()
-        let page = try #require(page(engine, of: model, b))
+        let page = try #require(livePage(engine, of:model, b))
 
         page.send(.started)
         page.send(.stateChanged(BrowserPageState(url: nil, title: "")))
@@ -370,7 +370,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: repository)
         model.preparePage()
-        let page = try #require(page(engine, of: model, b))
+        let page = try #require(livePage(engine, of:model, b))
         page.send(.stateChanged(BrowserPageState(url: two, title: "Two")))
 
         page.send(.started)
@@ -388,7 +388,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: repository)
         model.preparePage()
-        let page = try #require(page(engine, of: model, b))
+        let page = try #require(livePage(engine, of:model, b))
 
         page.send(.stateChanged(BrowserPageState(url: three, title: "", isLoading: true, progress: 0.3)))
         await model.flush()
@@ -406,7 +406,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: repository)
         model.preparePage()
-        let page = try #require(page(engine, of: model, b))
+        let page = try #require(livePage(engine, of:model, b))
         page.send(.stateChanged(BrowserPageState(url: nil, title: "")))
         model.selectTab(id: a)
 
@@ -416,7 +416,7 @@ import ModuleKit
         #expect(model.tabs[1].displayTitle == "Two")
 
         model.selectTab(id: b)
-        #expect(self.page(engine, of: model, b)?.calls == [.load(two)], "No history to give back: its saved address loads")
+        #expect(livePage(engine, of: model, b)?.calls == [.load(two)], "No history to give back: its saved address loads")
     }
 
     // MARK: Recents title
@@ -430,7 +430,7 @@ import ModuleKit
         model.selectTab(id: c)
         #expect(recorder.titles.last == "Three")
         model.preparePage()
-        let shown = try #require(page(engine, of: model, c))
+        let shown = try #require(livePage(engine, of:model, c))
         shown.send(.stateChanged(BrowserPageState(url: URL(string: "https://example.com/x")!, title: "  ")))
         #expect(recorder.titles.last == "example.com", "No title: the host")
         shown.send(.stateChanged(BrowserPageState(url: two, title: String(repeating: "t", count: 300))))
@@ -448,7 +448,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let model = await loadedModel(engine: engine, repository: try await openRepository(threeTabs), shell: recorder.shell)
         model.preparePage()
-        let shown = try #require(page(engine, of: model, b))
+        let shown = try #require(livePage(engine, of:model, b))
         let count = recorder.titles.count
 
         model.close()
@@ -469,7 +469,7 @@ import ModuleKit
         let engine = FakeBrowserEngine()
         let old = await loadedModel(engine: engine, repository: repository, writer: writer, shell: recorder.shell)
         old.preparePage()
-        let oldPage = try #require(page(engine, of: old, b))
+        let oldPage = try #require(livePage(engine, of:old, b))
 
         let new = await loadedModel(engine: engine, repository: repository, writer: writer, shell: recorder.shell)
         new.openTab()
