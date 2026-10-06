@@ -1,4 +1,5 @@
 import SwiftUI
+import ModuleKit
 
 /// The Browser screen: the address bar, the selected tab's page, and back, forward, reload and the tab switcher below it.
 /// Everything that must survive a lock is in the model; only whether the address bar has focus and whether the switcher
@@ -37,8 +38,10 @@ struct BrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             navigationBar
         }
-        .navigationTitle("Browser")
-        .inlineTitle()
+        // The shell's Back and a left-edge swipe go back a page; at the first page, Back goes to the shell's Home. A
+        // right-edge swipe goes forward.
+        .shellBack(canGoBack: model.state.canGoBack) { model.goBack() }
+        .shellForward(canGoForward: model.state.canGoForward) { model.goForward() }
         .sheet(isPresented: $showingTabs, onDismiss: focusAddressIfAsked) {
             BrowserTabSwitcher(model: model) { showingTabs = false }
         }
