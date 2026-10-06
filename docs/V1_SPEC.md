@@ -57,11 +57,11 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 
 24. As the user, I want Home to show available enabled modules in a flat alphabetic grid, so that I can find them without managing layout.
 25. As the user, I want Settings and Notifications to remain available as fixed shell items, so that module configuration and messages cannot be disabled.
-26. As the user, I want a persistent Home and Recents navigation bar during normal module use, so that I can leave a module directly.
+26. As the user, I want one bottom navigation bar, always shown during normal use, with Back, Home and Recents and the open module's own buttons, so that I can always go back or leave a module.
 27. As the user, I want Recents to list one open session per module with an optional activity title, so that I can return to current work.
 28. As the user, I want closing a Recent to close its visible session without disabling its module or deleting data, so that I control the workspace view separately from the module service.
 29. As the user, I want Recents and supported module session state to restore after process restart and PIN unlock, so that a killed process does not discard my place.
-30. As the user, I want a module to request temporary full-screen presentation while the shell retains control of navigation, so that immersive work cannot strand me without shell controls.
+30. As the user, I want a left-edge swipe to go back and a right-edge swipe to go forward on any screen, so that moving around doesn't need the bar.
 31. As the user, I want an enabled module that fails to start to remain visible with Retry, Diagnostics, and Clear Data actions, so that failures are not hidden.
 32. As the user, I want the first release to use a dark appearance, so that the shell has a consistent initial presentation without a theme system.
 
@@ -130,12 +130,12 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 ### Shell and module contract
 
 - The shell owns Home, Recents, Settings, Notifications, Permissions, Diagnostics, account state, module enablement, startup, health, and migrations. Settings and Notifications are fixed shell items, not modules.
-- Home is a flat alphabetical grid with optional badges. The normal bottom navigation contains Home and Recents. Recents is a persisted list, not live screenshots; closing a Recent closes its visible session but does not disable the module.
+- Home is a flat alphabetical grid with optional badges. One bottom navigation bar holds the open module's buttons (up to four), then Back, Home and Recents; it hides only while a software keyboard is up, and the shell has no top header. Recents is a persisted list, not live screenshots; closing a Recent closes its visible session but does not disable the module.
 - The module registry distinguishes build availability, per-account enabled state, release version, and private-data schema version. The settings schema version lives only on the module's settings definition, not in the registry. A code-only release does not create a new data directory. Disabled modules do not initialize, migrate, or schedule future work, but keep data and settings.
 - The shell starts enabled modules concurrently only after PIN unlock and shell migration. Each module has an independent result and a 30-second startup limit. Failure leaves that module visible as unhealthy and does not block unrelated modules or the shell. Retry must not overlap stale startup work.
 - The shell injects a narrow module context: account identity without raw tokens, active private storage root, typed settings, logger, notification service, permission service, capability bus, and shell interaction. Modules cannot depend directly on other module implementations or access shell storage tables.
 - Module authors choose their private storage format. The shell owns per-account module settings and their migration. The capability bus uses typed contracts and a fixture capability, not a speculative catalog.
-- The shell stores stable session IDs and a small restoration envelope; modules own detailed state. V1 allows one visible session per module. Full-screen requests cannot permanently hide shell navigation.
+- The shell stores stable session IDs and a small restoration envelope; modules own detailed state. V1 allows one visible session per module. No module can hide the shell's navigation bar.
 
 ### Local persistence and migration
 
