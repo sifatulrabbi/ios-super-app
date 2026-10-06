@@ -10,7 +10,8 @@ import FixtureModule
 /// The modules compiled into this build. The Browser and Notes ship in every build. The fixture is present only when
 /// `FIXTURE_MODULE` is set (Debug), so a Release build ships the Browser and Notes alone.
 enum AppModules {
-    struct Options {
+    /// Plain settings, built as the default argument of the nonisolated `entries(_:)`, so not main-actor state.
+    nonisolated struct Options {
         #if FIXTURE_MODULE
         var fixtureStart: FixtureModule.StartScript.Behavior = .succeed
         /// The fixture keeps nothing outside its folder, so it has no cleanup; UI tests can give it one to drive the
@@ -90,12 +91,12 @@ enum AppModules {
         // A failed start: its code only; its message may hold paths.
         // Posted, not written from a loose task, so an account erase's purge right after can't miss it.
         host.onModuleFailure = { id, failure, account in
-            log.post { await $0.record(.error, .module, DiagnosticLog.Code(failure.code), moduleID: id, workspaceID: account.workspaceID) }
+            log.post { $0.record(.error, .module, DiagnosticLog.Code(failure.code), moduleID: id, workspaceID: account.workspaceID) }
         }
         // Clear Data's external cleanup didn't finish (ISA-68): logged like the erase's, but kept with its account,
         // which still exists. Clearing again retries it.
         host.onExternalCleanupProblem = { id, problem, account in
-            log.post { await $0.recordExternalCleanupProblem(problem, moduleID: id, workspaceID: account.workspaceID) }
+            log.post { $0.recordExternalCleanupProblem(problem, moduleID: id, workspaceID: account.workspaceID) }
         }
     }
 }

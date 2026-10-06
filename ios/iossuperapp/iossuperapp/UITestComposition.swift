@@ -62,7 +62,7 @@ import FixtureModule
             setup: LocalAccountSetupService(
                 rootURL: rootURL,
                 credentialStore: FixturePINCredentials(file: base.appendingPathComponent("pin-credentials.json")),
-                extraWorkspaceMigrations: arguments.contains("-ui-test-shell-migration-fails") ? [(identifier: "ui-test-failing-migration", migrate: { _ in throw FailingMigration() })] : []
+                extraWorkspaceMigrations: arguments.contains("-ui-test-shell-migration-fails") ? [(identifier: "ui-test-failing-migration", migrate: { @Sendable _ in throw FailingMigration() })] : []
             ),
             modules: ModuleHostStartHook(host: host, rootURL: rootURL, log: diagnostics.log) { workspace in
                 // The workspace exists only once the PIN is set, and the host starts the fixture right after this returns.
@@ -142,7 +142,7 @@ import FixtureModule
 }
 
 /// Stands in for a broken release migration: `-ui-test-shell-migration-fails` registers one that always throws.
-private struct FailingMigration: Error {}
+private nonisolated struct FailingMigration: Error {}
 
 /// What `-ui-test-fixture-cleanup failOnce` throws the first time.
 struct FixtureCleanupFailed: Error {}

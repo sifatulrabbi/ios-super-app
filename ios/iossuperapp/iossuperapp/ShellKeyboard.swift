@@ -77,8 +77,9 @@ struct LiveKeyboardEvents: KeyboardEventSource {
         return .willMove(frame: frame, screen: screen)
     }
 
-    /// The observer tokens, removed once when the stream ends.
-    private final class Observers: @unchecked Sendable {
+    /// The observer tokens, removed once when the stream ends. `nonisolated`: the stream may end on any thread, and
+    /// NotificationCenter removes observers safely from any thread.
+    private nonisolated final class Observers: @unchecked Sendable {
         private let center: NotificationCenter
         private let tokens: [any NSObjectProtocol]
         init(center: NotificationCenter, tokens: [any NSObjectProtocol]) {
