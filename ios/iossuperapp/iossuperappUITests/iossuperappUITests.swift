@@ -372,6 +372,216 @@ final class IOSSuperAppUITests: XCTestCase {
         app.buttons["shellHome"].tap()
         XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["fixtureCount"].exists, "Home leaves the module")
+        XCTAssertFalse(app.buttons["shellBack"].isEnabled, "Back is dimmed on Home")
+    }
+
+    // MARK: The navigation bar, Back and edge swipes (ISA-86)
+
+    /// A swipe from the left or right edge of the screen, the way a finger does it: from the very edge, quickly.
+    @MainActor
+    private func swipeFromEdge(_ app: XCUIApplication, left: Bool) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: left ? 0.0 : 1.0, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: left ? 0.7 : 0.3, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+    }
+
+    @MainActor
+    private func screenTitle(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+        app.staticTexts.matching(identifier: "screenTitle").matching(NSPredicate(format: "label == %@", title)).firstMatch
+    }
+
+    /// Back closes shell screens one at a time (Permissions, then Settings), then rests on Home, where it is dimmed.
+    @MainActor
+    func testBackGoesThroughShellScreensThenHomeWhereItIsDimmed() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        let back = app.buttons["shellBack"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        XCTAssertFalse(back.isEnabled, "Nothing to go back to on Home")
+
+        app.buttons["shellSettings"].tap()
+        XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 5))
+        app.buttons["settingsPermissions"].tap()
+        XCTAssertTrue(screenTitle(app, "Permissions").waitForExistence(timeout: 5))
+        XCTAssertTrue(back.isEnabled)
+
+        back.tap()
+        XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 5), "Permissions goes back to Settings")
+        back.tap()
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "Settings goes back to Home")
+        XCTAssertTrue(waitFor(back) { !back.isEnabled }, "Dimmed on Home again")
+
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(screenTitle(app, "Recents").waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "Recents goes back to Home")
+    }
+
+    /// A left-edge swipe is exactly the bar's Back.
+    @MainActor
+    func testALeftEdgeSwipeGoesBackLikeTheBarsBack() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(app.buttons["shellSettings"].waitForExistence(timeout: 10))
+        app.buttons["shellSettings"].tap()
+        app.buttons["settingsPermissions"].tap()
+        XCTAssertTrue(screenTitle(app, "Permissions").waitForExistence(timeout: 5))
+
+        swipeFromEdge(app, left: true)
+        XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 5), "Permissions goes back to Settings")
+        swipeFromEdge(app, left: true)
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "Settings goes back to Home")
+        swipeFromEdge(app, left: false)
+        XCTAssertTrue(screenTitle(app, "Home").exists, "A right-edge swipe on a shell screen does nothing")
+    }
+
+    /// Notes' buttons show in the bar only while its screen does, change with its sub-screen, and Back leaves the editor
+    /// for the list (saving the note) before it leaves Notes.
+    @MainActor
+    func testNotesBarButtonsFollowItsScreenAndBackLeavesTheEditor() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        XCTAssertFalse(app.buttons["notesNew"].exists, "No module buttons on Home")
+        openNotes(app)
+        let new = app.buttons["notesNew"]
+        XCTAssertTrue(new.waitForExistence(timeout: 10), "The list has New note in the bar")
+        XCTAssertFalse(app.buttons["notesDelete"].exists)
+
+        new.tap()
+        let editor = app.textViews["notesEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["notesDelete"].waitForExistence(timeout: 5), "The editor adds Delete")
+        XCTAssertTrue(new.exists, "and keeps New note")
+        editor.tap()
+        editor.typeText("Saved by Back")
+        // Dismissing a software keyboard brings the bar back; with a hardware keyboard it never left.
+        if !app.buttons["shellBack"].isHittable { app.swipeDown() }
+        XCTAssertTrue(waitForHittable(app.buttons["shellBack"]))
+
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Saved by Back")).firstMatch.waitForExistence(timeout: 10), "The list shows the saved note")
+        XCTAssertFalse(app.buttons["notesDelete"].exists, "Delete left with the editor")
+
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "At its root, Back leaves Notes")
+        XCTAssertFalse(app.buttons["notesNew"].exists, "Notes' buttons left with its screen")
+    }
+
+    /// A lock builds Notes' screen again; its bar buttons and Back come back with it.
+    @MainActor
+    func testNotesEditorButtonsComeBackAfterALock() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        openNotes(app)
+        app.buttons["notesNew"].tap()
+        XCTAssertTrue(app.buttons["notesDelete"].waitForExistence(timeout: 10))
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(app.buttons["notesDelete"].waitForExistence(timeout: 10), "Delete is back in the bar")
+        XCTAssertTrue(app.buttons["notesNew"].exists)
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(screenTitle(app, "Notes").waitForExistence(timeout: 5), "Back is Notes' own again: the editor goes to the list")
+    }
+
+    /// Notes' delete confirmation (a popover on iOS 26) is presented over the shell, so the swipe guard refuses an edge
+    /// swipe that starts while it shows: the swipe never runs Back. iOS closes the dialog on that touch, as on any touch
+    /// outside it, and the delete never runs.
+    @MainActor
+    func testAnEdgeSwipeDoesNothingWhileNotesDeleteConfirmationShows() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        openNotes(app)
+        app.buttons["notesNew"].tap()
+        let editor = app.textViews["notesEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("Kept under the dialog")
+        // Dismissing a software keyboard brings the bar back; with a hardware keyboard it never left.
+        if !app.buttons["notesDelete"].isHittable { app.swipeDown() }
+        XCTAssertTrue(waitForHittable(app.buttons["notesDelete"]))
+        app.buttons["notesDelete"].tap()
+        let confirm = app.buttons["notesConfirmDelete"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+
+        swipeFromEdge(app, left: true)
+
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "iOS closes the dialog on the touch")
+        XCTAssertFalse(screenTitle(app, "Notes").waitForExistence(timeout: 2), "Back never ran: the list doesn't show")
+        XCTAssertTrue(editor.exists, "Still in the editor")
+        XCTAssertTrue(waitForValue(editor, "Kept under the dialog"), "with its text")
+
+        // The note wasn't deleted: Back now saves it and the list shows it.
+        app.buttons["shellBack"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Kept under the dialog")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "The note is still there")
+    }
+
+    /// The share sheet is a presented controller the swipe guard sees: an edge swipe while it shows never runs Back
+    /// underneath it.
+    @MainActor
+    func testAnEdgeSwipeDoesNothingWhileASheetShows() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(app.buttons["shellSettings"].waitForExistence(timeout: 10))
+        app.buttons["shellSettings"].tap()
+        let diagnosticsLink = app.buttons["settingsDiagnostics"]
+        for _ in 0..<4 where !diagnosticsLink.isHittable { app.swipeUp() }
+        diagnosticsLink.tap()
+        XCTAssertTrue(screenTitle(app, "Diagnostics").waitForExistence(timeout: 5))
+        let export = app.buttons["diagnosticsExport"]
+        XCTAssertTrue(waitFor(export) { export.isEnabled }, "Export is ready once the report is written")
+        export.tap()
+        let sheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "The share sheet shows")
+
+        swipeFromEdge(app, left: true)
+
+        XCTAssertFalse(screenTitle(app, "Settings").waitForExistence(timeout: 2), "Back never ran under the sheet")
+        if sheet.exists { app.buttons["Close"].firstMatch.tap() }
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(screenTitle(app, "Diagnostics").waitForExistence(timeout: 5), "Diagnostics is still underneath")
+        XCTAssertFalse(screenTitle(app, "Settings").exists)
+    }
+
+    /// Change B: pickers that would have pushed a list need no navigation stack. Auto-lock is a menu in Settings; Notes'
+    /// sort is a segmented control in its settings and a menu in its list.
+    @MainActor
+    func testSettingsChangesAutoLockAndNotesSortWithoutANavigationStack() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
+        app.buttons["shellSettings"].tap()
+        let autoLock = app.buttons["settingsAutoLock"]
+        XCTAssertTrue(autoLock.waitForExistence(timeout: 5))
+        autoLock.tap()
+        let fiveMinutes = app.buttons["After 5 minutes"]
+        XCTAssertTrue(fiveMinutes.waitForExistence(timeout: 5), "The choices show as a menu")
+        fiveMinutes.tap()
+        XCTAssertTrue(waitFor(autoLock) { autoLock.label.contains("After 5 minutes") }, "Auto-lock: \(autoLock.label)")
+
+        openNotesSettings(app)
+        let sort = app.segmentedControls["notesSettingsSort"]
+        XCTAssertTrue(sort.waitForExistence(timeout: 5))
+        sort.buttons["Title"].tap()
+        XCTAssertTrue(waitForSelected(sort.buttons["Title"]))
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(autoLock.waitForExistence(timeout: 5), "Back from Notes settings is Settings")
+        XCTAssertTrue(autoLock.label.contains("After 5 minutes"), "Still saved: \(autoLock.label)")
+
+        app.buttons["shellHome"].tap()
+        openNotes(app)
+        let listSort = app.buttons["notesSort"]
+        XCTAssertTrue(listSort.waitForExistence(timeout: 10))
+        XCTAssertTrue(listSort.label.contains("Title"), "The list follows the setting: \(listSort.label)")
+        listSort.tap()
+        let lastChanged = app.buttons["Last changed"]
+        XCTAssertTrue(lastChanged.waitForExistence(timeout: 5), "The list's sort is a menu too")
+        lastChanged.tap()
+        XCTAssertTrue(waitFor(listSort) { listSort.label.contains("Last changed") })
     }
 
     /// Found in the ISA-19 review: without the saved choices, Settings showed every module as off.
@@ -441,23 +651,6 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
         app.buttons["shellRecents"].tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["recentTitle.dev.fixture"], "Count: 2"))
-    }
-
-    @MainActor
-    func testFullScreenHidesTheBarAndTheHandleBringsItBack() throws {
-        let app = XCUIApplication()
-        createFirstPIN(app, pin: "004286")
-        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
-        openFixture(app)
-        XCTAssertTrue(app.buttons["fixtureFullScreen"].waitForExistence(timeout: 5))
-
-        app.buttons["fixtureFullScreen"].tap()
-        XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["shellHome"].exists, "The bar is hidden")
-
-        app.buttons["shellExitFullScreen"].tap()
-        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5), "The handle always brings the bar back")
-        XCTAssertFalse(app.buttons["shellExitFullScreen"].exists)
     }
 
     @MainActor
@@ -788,11 +981,22 @@ final class IOSSuperAppUITests: XCTestCase {
         enterUnlockPIN(app, "004286")
         XCTAssertTrue(app.buttons["settingsAutoLock"].waitForExistence(timeout: 10), "Settings is still open")
 
-        app.buttons["shellRecents"].tap()
-        XCTAssertTrue(app.navigationBars["Recents"].waitForExistence(timeout: 5))
+        // ISA-86: the shell's sub-screens are kept too. Before, Settings > Permissions came back as Settings.
+        let permissions = app.buttons["settingsPermissions"]
+        for _ in 0..<4 where !permissions.isHittable { app.swipeUp() }
+        permissions.tap()
+        XCTAssertTrue(screenTitle(app, "Permissions").waitForExistence(timeout: 5))
         lockAndReturn(app)
         enterUnlockPIN(app, "004286")
-        XCTAssertTrue(app.navigationBars["Recents"].waitForExistence(timeout: 10), "Recents is still selected")
+        XCTAssertTrue(screenTitle(app, "Permissions").waitForExistence(timeout: 10), "Permissions is still open")
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(app.buttons["settingsAutoLock"].waitForExistence(timeout: 5), "and Back still leads to Settings")
+
+        app.buttons["shellRecents"].tap()
+        XCTAssertTrue(screenTitle(app, "Recents").waitForExistence(timeout: 5))
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(screenTitle(app, "Recents").waitForExistence(timeout: 10), "Recents is still selected")
     }
 
     /// ISA-32: a lock doesn't restart modules, so one that failed to start is still failed after unlock (no silent
@@ -839,10 +1043,9 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     /// ISA-67: a lock takes the shell off screen, so the module's screen is built again after unlock and any `@State` in it
-    /// starts over. The fixture's screen model is held by the module instance, so what was typed, the ping reply, and the
-    /// full-screen choice are all still there. Before ISA-67 the reply and the full-screen choice were lost: the screen
-    /// offered "Full screen" while the shell was still in full screen. (The note field is new in ISA-67; a run with the
-    /// field but the old model handling lost it too.)
+    /// starts over. The fixture's screen model is held by the module instance, so what was typed and the ping reply are
+    /// still there. Before ISA-67 the reply was lost. (The note field is new in ISA-67; a run with the field but the old
+    /// model handling lost it too.)
     @MainActor
     func testTheFixturesScreenStateSurvivesALock() throws {
         let app = XCUIApplication()
@@ -851,8 +1054,6 @@ final class IOSSuperAppUITests: XCTestCase {
         openFixture(app)
         app.buttons["fixturePing"].tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["fixtureReply"], "Fixture heard: ping 0"))
-        app.buttons["fixtureFullScreen"].tap()
-        XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
         let note = app.textFields["fixtureNote"]
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.tap()
@@ -862,8 +1063,6 @@ final class IOSSuperAppUITests: XCTestCase {
         enterUnlockPIN(app, "004286")
         XCTAssertTrue(waitForValue(note, "Draft before the lock", timeout: 10), "Note after unlock: \(String(describing: note.value))")
         XCTAssertTrue(waitForLabel(app.staticTexts["fixtureReply"], "Fixture heard: ping 0"))
-        XCTAssertTrue(waitForLabel(app.buttons["fixtureFullScreen"], "Leave full screen"), "The screen agrees with the shell, which kept full screen")
-        XCTAssertTrue(app.buttons["shellExitFullScreen"].exists)
     }
 
     /// ISA-69: a Notes draft survives a lock and is saved. Notes keeps the open note and its draft in the module instance,
@@ -901,10 +1100,9 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForValue(app.textViews["notesEditor"], "Shopping list\nmilk", timeout: 10))
     }
 
-    /// ISA-70: an open note names the session in Recents ("Editing: <first line>"), back at the list the title goes, and
-    /// the editor's full-screen button hides the shell bar and brings it back, its label following the shell.
+    /// ISA-70: an open note names the session in Recents ("Editing: <first line>"), and back at the list the title goes.
     @MainActor
-    func testANoteBeingEditedShowsInRecentsAndTheEditorTogglesFullScreen() throws {
+    func testANoteBeingEditedShowsInRecents() throws {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
@@ -922,29 +1120,8 @@ final class IOSSuperAppUITests: XCTestCase {
         app.buttons["recentOpen.core.notes"].tap()
         XCTAssertTrue(waitForValue(editor, "  Trip plan\nday one", timeout: 10), "Recents reopens the note")
 
-        let fullScreen = app.buttons["notesFullScreen"]
-        XCTAssertTrue(waitForLabel(fullScreen, "Full screen"))
-        fullScreen.tap()
-        XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["shellHome"].exists, "The bar is hidden")
-        XCTAssertTrue(waitForLabel(fullScreen, "Leave full screen"), "The editor's own way out, with the toolbar hidden")
-        fullScreen.tap()
-        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5), "The editor brings the bar back")
-        XCTAssertFalse(app.buttons["shellExitFullScreen"].exists)
-
-        // The shell's handle ends full screen too, and the editor's button follows it rather than a copy of its own.
-        // The button moves from the editor back to the toolbar, which returns after the shell bar does: wait for the
-        // toolbar's own button before tapping it (ISA-83: tapping as soon as the bar showed sometimes found no button).
-        XCTAssertTrue(waitForLabel(fullScreen, "Full screen"))
-        XCTAssertTrue(waitForHittable(fullScreen), "The toolbar's full-screen button is back")
-        fullScreen.tap()
-        XCTAssertTrue(app.buttons["shellExitFullScreen"].waitForExistence(timeout: 5))
-        app.buttons["shellExitFullScreen"].tap()
-        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForLabel(fullScreen, "Full screen"))
-
-        app.buttons["notesDone"].tap()
-        XCTAssertTrue(app.buttons["notesNew"].waitForExistence(timeout: 10))
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(screenTitle(app, "Notes").waitForExistence(timeout: 10))
         app.buttons["shellRecents"].tap()
         XCTAssertTrue(app.buttons["recentOpen.core.notes"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["recentTitle.core.notes"].exists, "Back at the list, the title is cleared")
@@ -1129,8 +1306,9 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
         editor.typeText(text)
-        app.buttons["notesDone"].tap()
-        XCTAssertTrue(app.buttons["notesNew"].waitForExistence(timeout: 10))
+        app.buttons["shellBack"].tap()
+        // New note is in the bar in the editor too; the list's title says the editor closed.
+        XCTAssertTrue(screenTitle(app, "Notes").waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -1654,6 +1832,7 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertEqual(app.buttons["shellNotifications"].label, "Notifications")
         XCTAssertEqual(app.buttons["shellHome"].label, "Home")
         XCTAssertEqual(app.buttons["shellRecents"].label, "Recents")
+        XCTAssertEqual(app.buttons["shellBack"].label, "Back")
         XCTAssertEqual(app.buttons["moduleOpen.dev.fixture"].label, "Open Fixture")
         XCTAssertTrue(app.buttons["shellHome"].isSelected, "VoiceOver hears which tab shows")
         XCTAssertFalse(app.buttons["shellRecents"].isSelected)
@@ -1668,11 +1847,11 @@ final class IOSSuperAppUITests: XCTestCase {
         app.buttons["moduleSettings.dev.fixture"].tap()
         XCTAssertTrue(app.switches["fixtureCountByTen"].waitForExistence(timeout: 5))
         assertEveryControlIsLabeled(app, on: "Fixture settings")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["shellBack"].tap()
         app.buttons["settingsPermissions"].tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["permissionStatus.notifications"], "Not asked yet"))
         assertEveryControlIsLabeled(app, on: "Permissions")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["shellBack"].tap()
         app.buttons["settingsDiagnostics"].tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "ready"))
         XCTAssertTrue(app.buttons["diagnosticsExport"].waitForExistence(timeout: 5))
