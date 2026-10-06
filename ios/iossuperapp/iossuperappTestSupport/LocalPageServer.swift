@@ -8,6 +8,10 @@ import Network
 /// - `/one` and `/two`: titled "Page one" and "Page two", each linking to the other ("Go to page two", "Go to page one").
 /// - `/set-cookie?name=N&value=V`: sets the cookie `N=V` for a day and shows "Cookie set".
 /// - `/show-cookie`: shows the `Cookie` header it received ("Cookie: N=V"), or "Cookie: none".
+/// - `/slow`: "Slow page", its first half sent at once and the rest only after `slowDelay`, so the Browser shows its
+///   progress line and Stop meanwhile.
+/// - `/tall`: "Tall page", many lines ending in "End of page", with a fixed footer ("Fixed footer") at the bottom of the
+///   viewport, for the page that runs behind the floating navigation bar.
 ///
 /// Every response closes its connection. Plain http on loopback, so it shows the Browser loading pages, not App
 /// Transport Security (which doesn't apply to loopback).
@@ -59,6 +63,9 @@ final class LocalPageServer: @unchecked Sendable {
 
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
 
+    /// How long `/slow` waits before it answers.
+    static let slowDelay: DispatchTimeInterval = .seconds(20)
+
     /// Stops listening and returns once the listener has let go of its port, so a server started next on the same port
     /// binds at once. Safe to repeat.
     func stop() {
@@ -96,8 +103,14 @@ final class LocalPageServer: @unchecked Sendable {
         let cookie = lines.dropFirst().first { $0.lowercased().hasPrefix("cookie:") }.map { String($0.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespaces) }
         var status = "200 OK"
         var extraHeaders: [String] = []
+        var delay: DispatchTimeInterval?
         let body: String
         switch path {
+        case "/slow":
+            delay = slowDelay
+            body = page("Slow page", link: nil) + String(repeating: "<!-- padding -->", count: 400)
+        case "/tall":
+            body = tallPage()
         case "/one":
             body = page("Page one", link: ("/two", "Go to page two"))
         case "/two":
@@ -117,7 +130,23 @@ final class LocalPageServer: @unchecked Sendable {
         let bytes = Data(body.utf8)
         let response = (["HTTP/1.1 \(status)", "Content-Type: text/html; charset=utf-8", "Content-Length: \(bytes.count)", "Cache-Control: no-store", "Connection: close"] + extraHeaders)
             .joined(separator: "\r\n") + "\r\n\r\n"
-        connection.send(content: Data(response.utf8) + bytes, completion: .contentProcessed { _ in connection.cancel() })
+        guard let delay, let queue = connection.queue else {
+            connection.send(content: Data(response.utf8) + bytes, completion: .contentProcessed { _ in connection.cancel() })
+            return
+        }
+        // The head and the first part now, so the page starts showing (WebKit's Stop has no effect on a load still
+        // waiting for its first byte); the rest after `delay`.
+        let split = bytes.count / 2
+        connection.send(content: Data(response.utf8) + bytes.prefix(split), completion: .contentProcessed { _ in })
+        queue.asyncAfter(deadline: .now() + delay) {
+            connection.send(content: bytes.dropFirst(split), completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+
+    private static func tallPage() -> String {
+        let lines = (1...120).map { "<p>Line \($0)</p>" }.joined()
+        let footer = "<div style=\"position:fixed;left:0;right:0;bottom:0;height:32px;background:#ddd\">Fixed footer</div>"
+        return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>Tall page</title></head><body><h1>Tall page</h1>\(lines)<p>End of page</p>\(footer)</body></html>"
     }
 
     private static func page(_ title: String, link: (href: String, text: String)?) -> String {

@@ -1366,19 +1366,48 @@ final class IOSSuperAppUITests: XCTestCase {
         let open = app.buttons["moduleOpen.core.browser"]
         XCTAssertTrue(open.waitForExistence(timeout: 10))
         open.tap()
-        XCTAssertTrue(app.textFields["browserAddress"].waitForExistence(timeout: 10))
+        // Tabs is enabled once the tabs are read, so the home screen or the page is on show.
+        let tabs = app.buttons["browserTabs"]
+        XCTAssertTrue(tabs.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitFor(tabs) { tabs.isEnabled }, "The Browser read its tabs")
     }
 
-    /// Clears the address bar, types `url` and presses Go.
+    /// Opens `url` in the selected tab: from the home screen's search field, else from the "i" sheet's address, cleared
+    /// first. Presses Go.
     @MainActor
     private func browse(_ app: XCUIApplication, to url: URL) {
-        let address = app.textFields["browserAddress"]
-        address.tap()
-        // Cancel and Clear appear in the same update once the bar has focus; Clear only when the bar holds text.
-        XCTAssertTrue(app.buttons["browserCancel"].waitForExistence(timeout: 5), "The bar has focus")
-        let clear = app.buttons["browserClearAddress"]
-        if clear.exists { clear.tap() }
-        address.typeText(url.absoluteString + "\n")
+        let search = app.textFields["browserSearch"]
+        if search.exists {
+            search.tap()
+            search.typeText(url.absoluteString + "\n")
+            return
+        }
+        let field = openInfo(app)
+        field.tap()
+        let clear = app.buttons["browserInfoClear"]
+        if clear.waitForExistence(timeout: 2) { clear.tap() }
+        field.typeText(url.absoluteString + "\n")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5), "Go closes the sheet")
+    }
+
+    /// Opens the "i" sheet and returns its address field.
+    @MainActor
+    private func openInfo(_ app: XCUIApplication) -> XCUIElement {
+        let info = app.buttons["browserInfo"]
+        XCTAssertTrue(waitFor(info) { info.isEnabled }, "\"i\" is enabled on a page")
+        info.tap()
+        let field = app.textFields["browserInfoURL"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "The sheet shows")
+        return field
+    }
+
+    /// The selected tab's address, as the "i" sheet shows it; closes the sheet again.
+    @MainActor
+    private func assertAddress(_ app: XCUIApplication, _ url: URL, _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        let field = openInfo(app)
+        XCTAssertTrue(waitForValue(field, url.absoluteString), "\(message) shows: \(String(describing: field.value))", file: file, line: line)
+        app.buttons["browserInfoDone"].tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5), file: file, line: line)
     }
 
     @MainActor
@@ -1386,6 +1415,8 @@ final class IOSSuperAppUITests: XCTestCase {
         app.webViews.staticTexts[text]
     }
 
+    /// ISA-86: a new Browser starts on its home screen, with "i" and Reload dimmed. Back goes a page back, then to the
+    /// tab's home screen, then to the shell's Home; a right-edge swipe goes from home back to the page.
     @MainActor
     func testTheBrowserOpensALocalPageAndGoesBackAndForward() throws {
         let server = try LocalPageServer()
@@ -1393,22 +1424,33 @@ final class IOSSuperAppUITests: XCTestCase {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
         openBrowser(app)
-        XCTAssertFalse(app.buttons["browserBack"].isEnabled, "Nothing to go back to yet")
+        let search = app.textFields["browserSearch"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "A new Browser shows its home screen")
+        XCTAssertFalse(app.buttons["browserInfo"].isEnabled, "No address to show at home")
+        XCTAssertFalse(app.buttons["browserReload"].isEnabled, "Nothing to reload at home")
+        XCTAssertFalse(app.textFields["browserAddress"].exists, "No address bar")
 
         browse(app, to: server.url("/one"))
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["shellHome"].waitForExistence(timeout: 5), "The navigation bar is there")
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5), "The page replaces the home screen")
+        XCTAssertTrue(waitFor(app.buttons["browserReload"]) { app.buttons["browserReload"].isEnabled })
         let link = app.webViews.links["Go to page two"]
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         link.tap()
         XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15))
-        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/two").absoluteString, timeout: 10))
+        assertAddress(app, server.url("/two"), "\"i\"")
 
-        app.buttons["browserBack"].tap()
+        let back = app.buttons["shellBack"]
+        back.tap()
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
-        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/one").absoluteString, timeout: 10))
-        app.buttons["browserForward"].tap()
-        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "Back from the first page shows the home screen")
+        swipeFromEdge(app, left: false)
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "Forward from home shows the page again")
+        back.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "At home, Back leaves the Browser")
     }
 
     /// The module instance holds the page (ISA-67's rule), so the lock's rebuild comes back to the same page and history.
@@ -1427,8 +1469,8 @@ final class IOSSuperAppUITests: XCTestCase {
         lockAndReturn(app)
         enterUnlockPIN(app, "004286")
         XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The same page after unlock")
-        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/two").absoluteString, timeout: 10))
-        app.buttons["browserBack"].tap()
+        assertAddress(app, server.url("/two"), "\"i\" after unlock")
+        app.buttons["shellBack"].tap()
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "And the same history")
     }
 
@@ -1444,7 +1486,7 @@ final class IOSSuperAppUITests: XCTestCase {
 
         browse(app, to: address)
         XCTAssertTrue(waitForLabel(app.staticTexts["browserFailure"], "This site couldn't be reached.", timeout: 15))
-        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], address.absoluteString), "The bar keeps the address that failed")
+        assertAddress(app, address, "\"i\" keeps the address that failed")
 
         // `stop()` returned only once the first listener let go of the port, so it binds again at once.
         let server = try LocalPageServer(port: port)
@@ -1455,18 +1497,20 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     /// A module with text input must let the user put the keyboard away (AUTHORING), and the navigation bar rides on top of
-    /// a software keyboard rather than leaving (ISA-86).
+    /// a software keyboard rather than leaving (ISA-86). The home screen's search field has Cancel; the "i" sheet's address
+    /// has Done, and what was typed there goes when the sheet closes.
     @MainActor
-    func testTheBrowserAddressBarKeyboardCanBeDismissed() throws {
+    func testTheBrowserSearchAndInfoKeyboardsCanBeDismissed() throws {
         let app = XCUIApplication()
         createFirstPIN(app, pin: "004286")
         openBrowser(app)
-        let address = app.textFields["browserAddress"]
+        let search = app.textFields["browserSearch"]
         let home = app.buttons["shellHome"]
-        address.tap()
-        address.typeText("not finished")
-        let cancel = app.buttons["browserCancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Editing the address offers Cancel")
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("not finished")
+        let cancel = app.buttons["browserSearchCancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Searching offers Cancel")
         // `xcodebuild test` runs on a cloned simulator with a hardware keyboard connected, which keeps the software
         // keyboard below the screen (see `testTheShellBarNeverCoversTheNoteEditor`).
         let keyboard = app.keyboards.firstMatch
@@ -1476,24 +1520,22 @@ final class IOSSuperAppUITests: XCTestCase {
         }
 
         cancel.tap()
-        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), "Cancel ends editing")
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), "Cancel ends the search")
         XCTAssertTrue(home.exists, "The bar is still there")
-        XCTAssertTrue(waitForValue(address, "Search or enter address"), "Cancel puts back the page's (empty) address: \(String(describing: address.value))")
+        XCTAssertTrue(waitForValue(search, "Search or enter address"), "Cancel empties the field: \(String(describing: search.value))")
 
-        // Focus leaving the bar without Go or Cancel (a tap on the page) also puts the page's address back.
         let server = try LocalPageServer()
         defer { server.stop() }
         let pageOne = server.url("/one")
         browse(app, to: pageOne)
-        let heading = webText(app, "Page one")
-        XCTAssertTrue(heading.waitForExistence(timeout: 15))
-        XCTAssertTrue(waitForValue(address, pageOne.absoluteString))
-        address.tap()
-        address.typeText("not finished")
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Editing again offers Cancel")
-        heading.tap()
-        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), "A tap on the page ends editing")
-        XCTAssertTrue(waitForValue(address, pageOne.absoluteString), "The page's address is back: \(String(describing: address.value))")
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        let field = openInfo(app)
+        field.tap()
+        field.typeText("not finished")
+        XCTAssertTrue(waitFor(field) { (field.value as? String)?.contains("not finished") == true }, "Typed into the address")
+        app.buttons["browserInfoDone"].tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5), "Done closes the sheet and its keyboard")
+        assertAddress(app, pageOne, "What was typed went with the sheet; \"i\"")
     }
 
     /// Clear Data removes the account's WebKit store, so a cookie a page set is gone when the Browser runs again.
@@ -1532,11 +1574,11 @@ final class IOSSuperAppUITests: XCTestCase {
 
     // MARK: Browser tabs (ISA-75)
 
-    /// Opens the tab switcher and waits for its rows.
+    /// Opens the tabs window and waits for it.
     @MainActor
-    private func openTabSwitcher(_ app: XCUIApplication) {
+    private func openTabsWindow(_ app: XCUIApplication) {
         app.buttons["browserTabs"].tap()
-        XCTAssertTrue(app.buttons["browserTabsDone"].waitForExistence(timeout: 5), "The switcher shows")
+        XCTAssertTrue(app.buttons["browserCloseAll"].waitForExistence(timeout: 5), "The tabs window shows")
     }
 
     @MainActor
@@ -1545,12 +1587,11 @@ final class IOSSuperAppUITests: XCTestCase {
         return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
     }
 
-    /// From the switcher: a new tab, which closes the switcher and puts the keyboard in the address bar.
+    /// "+" in the bar: a new tab on the home screen.
     @MainActor
     private func openNewTab(_ app: XCUIApplication) {
-        openTabSwitcher(app)
         app.buttons["browserNewTab"].tap()
-        XCTAssertTrue(app.buttons["browserTabsDone"].waitForNonExistence(timeout: 5), "New Tab closes the switcher")
+        XCTAssertTrue(app.textFields["browserSearch"].waitForExistence(timeout: 5), "A new tab shows the home screen")
     }
 
     /// Two tabs: page one in the first, then page two in a new second tab, which is selected.
@@ -1564,8 +1605,11 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
     }
 
+    /// ISA-86: the tabs window is a Browser screen. Each row is the tab's title and address; a tap goes to that tab, ×
+    /// closes it, Back returns to the current tab, the bar holds only "+", and "Close all tabs" asks first, then leaves one
+    /// tab on the home screen.
     @MainActor
-    func testTheBrowserOpensSwitchesAndClosesTabs() throws {
+    func testTheTabsWindowSwitchesClosesAndClosesAllAfterAsking() throws {
         let server = try LocalPageServer()
         defer { server.stop() }
         let app = XCUIApplication()
@@ -1574,28 +1618,158 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "1 tab"))
         openTwoTabs(app, server)
 
-        openTabSwitcher(app)
+        openTabsWindow(app)
         XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page one"))
+        XCTAssertTrue(app.buttons["browserTab.0"].label.contains(server.url("/one").absoluteString), "The row shows the address: \(app.buttons["browserTab.0"].label)")
         XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.1"], "Page two"))
         XCTAssertTrue(app.buttons["browserTab.1"].isSelected, "The new tab is the selected one")
+        XCTAssertTrue(app.buttons["browserNewTab"].exists, "The bar keeps \"+\"")
+        XCTAssertFalse(app.buttons["browserInfo"].exists, "and only \"+\"")
         app.buttons["browserTab.0"].tap()
-        XCTAssertTrue(app.buttons["browserTabsDone"].waitForNonExistence(timeout: 5), "Choosing a tab closes the switcher")
+        XCTAssertTrue(app.buttons["browserCloseAll"].waitForNonExistence(timeout: 5), "Choosing a tab closes the window")
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
-        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/one").absoluteString))
 
-        openTabSwitcher(app)
+        openTabsWindow(app)
         app.buttons["browserTabClose.0"].tap()
         XCTAssertTrue(app.buttons["browserTab.1"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page two"))
-        app.buttons["browserTabsDone"].tap()
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(app.buttons["browserCloseAll"].waitForNonExistence(timeout: 5), "Back closes the window")
         XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "Closing the selected tab shows its neighbor")
         XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "1 tab"))
 
-        openTabSwitcher(app)
+        openTabsWindow(app)
         app.buttons["browserTabClose.0"].tap()
-        XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "New Tab"), "Closing the last tab leaves a blank one")
-        app.buttons["browserTabsDone"].tap()
-        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], "Search or enter address"))
+        XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "New Tab"), "Closing the last tab leaves one at home")
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(app.textFields["browserSearch"].waitForExistence(timeout: 5))
+
+        // Close all: asks first; closing the question with a tap outside it (iOS 26 shows it as a popover with no
+        // Cancel button) keeps every tab.
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        openNewTab(app)
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
+        openTabsWindow(app)
+        app.buttons["browserCloseAll"].tap()
+        let confirm = app.buttons.matching(identifier: "browserConfirmCloseAll")
+        XCTAssertTrue(confirm.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Close all 2 tabs?"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(confirm.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["browserTab.1"].exists, "Closing the question keeps the tabs")
+        app.buttons["browserCloseAll"].tap()
+        XCTAssertTrue(confirm.firstMatch.waitForExistence(timeout: 5))
+        // The popover lists the action twice (one copy is hidden); tap the one that takes a tap.
+        let hittable = confirm.allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(hittable)
+        hittable?.tap()
+        XCTAssertTrue(app.textFields["browserSearch"].waitForExistence(timeout: 5), "One tab is left, on the home screen")
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "1 tab"))
+    }
+
+    /// ISA-86: the tabs window is the model's, not a sheet, so a lock's rebuild comes back to it.
+    @MainActor
+    func testTheTabsWindowSurvivesALock() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        openTabsWindow(app)
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+
+        XCTAssertTrue(app.buttons["browserCloseAll"].waitForExistence(timeout: 10), "The tabs window is still there")
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(app.textFields["browserSearch"].waitForExistence(timeout: 5))
+    }
+
+    /// ISA-86: "i" shows the page's full address, copies it, and opens an edited one; a refused address keeps the sheet
+    /// open with the reason.
+    @MainActor
+    func testTheBrowserInfoCopiesAndEditsTheAddress() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+
+        let field = openInfo(app)
+        XCTAssertTrue(waitForValue(field, server.url("/one").absoluteString))
+        let copy = app.buttons["browserInfoCopy"]
+        copy.tap()
+        XCTAssertTrue(waitForLabel(copy, "Copied"), "Copy says so")
+
+        field.tap()
+        let clear = app.buttons["browserInfoClear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        field.typeText("javascript:alert(1)\n")
+        XCTAssertTrue(app.staticTexts["browserRefused"].waitForExistence(timeout: 5), "A refused address says why")
+        XCTAssertTrue(field.exists, "and keeps the sheet open")
+        XCTAssertTrue(waitForValue(field, "javascript:alert(1)"), "with the address, to be fixed")
+        if !clear.exists { field.tap() }
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        field.typeText(server.url("/two").absoluteString + "\n")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5), "Go closes the sheet")
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15))
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "The edited address loaded in the same tab")
+    }
+
+    /// ISA-86: while the page loads, a progress line sits on top of the navigation bar and Reload becomes Stop.
+    @MainActor
+    func testTheProgressLineAndStopShowWhileLoading() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/slow"))
+
+        let progress = app.progressIndicators["browserProgress"]
+        let stop = app.buttons["browserStop"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 10), "The progress line shows")
+        XCTAssertTrue(stop.exists, "Stop replaces Reload")
+        let bar = app.otherElements["shellNavigationBar"]
+        XCTAssertTrue(bar.exists)
+        XCTAssertLessThanOrEqual(progress.frame.maxY, bar.frame.minY + 1, "The line is above the bar")
+        XCTAssertGreaterThan(progress.frame.maxY, bar.frame.minY - 12, "right on top of it")
+
+        stop.tap()
+        XCTAssertTrue(progress.waitForNonExistence(timeout: 10), "Stop ends the load")
+        XCTAssertTrue(app.buttons["browserReload"].waitForExistence(timeout: 5))
+    }
+
+    /// ISA-86: the page runs behind the floating navigation bar down to the screen's bottom edge, yet its end scrolls clear
+    /// of the bar and its fixed footer sits on top of the bar, not under it.
+    @MainActor
+    func testThePageRunsBehindTheNavigationBar() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/tall"))
+        XCTAssertTrue(webText(app, "Tall page").waitForExistence(timeout: 15))
+
+        let bar = app.otherElements["shellNavigationBar"]
+        let webView = app.webViews.firstMatch
+        XCTAssertTrue(bar.exists)
+        XCTAssertGreaterThanOrEqual(webView.frame.maxY, bar.frame.maxY, "The page reaches under the bar")
+        let footer = webText(app, "Fixed footer")
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(footer.frame.maxY, bar.frame.minY + 1, "The fixed footer sits above the bar")
+        XCTAssertGreaterThan(footer.frame.maxY, bar.frame.minY - 40, "right on top of it, not far above")
+
+        let end = webText(app, "End of page")
+        for _ in 0..<20 where !(end.exists && end.frame.maxY < bar.frame.minY) { webView.swipeUp() }
+        for _ in 0..<3 { webView.swipeUp() }
+        XCTAssertTrue(end.exists)
+        XCTAssertLessThanOrEqual(end.frame.maxY, bar.frame.minY, "Scrolled to the end, the last line is clear of the bar")
     }
 
     /// The module instance holds every tab and its live page, so a lock's rebuild finds them with their history.
@@ -1618,10 +1792,10 @@ final class IOSSuperAppUITests: XCTestCase {
         enterUnlockPIN(app, "004286")
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "The selected tab after unlock")
         XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
-        openTabSwitcher(app)
+        openTabsWindow(app)
         app.buttons["browserTab.0"].tap()
         XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The other tab's page")
-        app.buttons["browserBack"].tap()
+        app.buttons["shellBack"].tap()
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "And its history")
     }
 
@@ -1648,9 +1822,9 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(recentTitle, "Page two"), "Recents shows: \(recentTitle.exists ? recentTitle.label : "no title")")
         app.buttons["recentOpen.core.browser"].tap()
         XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The selected tab loads its saved page")
-        XCTAssertTrue(waitForValue(app.textFields["browserAddress"], server.url("/two").absoluteString))
+        assertAddress(app, server.url("/two"), "\"i\" after a relaunch")
         XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
-        openTabSwitcher(app)
+        openTabsWindow(app)
         XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page one"))
         app.buttons["browserTab.0"].tap()
         XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15), "The other tab loads when shown")
@@ -1675,7 +1849,7 @@ final class IOSSuperAppUITests: XCTestCase {
 
         XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The selected tab, loaded again")
         XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"))
-        openTabSwitcher(app)
+        openTabsWindow(app)
         XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page one"))
     }
 
