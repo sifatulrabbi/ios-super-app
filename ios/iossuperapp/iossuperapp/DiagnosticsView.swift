@@ -33,22 +33,25 @@ struct DiagnosticsView: View {
     @Environment(DiagnosticsService.self) private var diagnostics
     @State private var report: DiagnosticReport?
     @State private var exportFile: URL?
+    /// Whether the share sheet shows. Transient: a lock closes sheets anyway.
+    @State private var sharing = false
 
     var body: some View {
         ScrollViewReader { proxy in
             List {
+                Section {} header: { ScreenTitle("Diagnostics") }
                 if let report {
                     content(report)
                 } else {
                     ProgressView().accessibilityLabel("Loading diagnostics")
                 }
             }
-            .toolbar {
-                if let exportFile {
-                    // One JSON file, already redacted and capped; there's no upload service in V1.
-                    ShareLink(item: exportFile) { Label("Export", systemImage: "square.and.arrow.up") }
-                        .accessibilityIdentifier("diagnosticsExport")
-                }
+            // One JSON file, already redacted and capped; there's no upload service in V1. Dimmed until it is written.
+            .shellBarButtons([
+                ShellBarButton(id: "diagnosticsExport", systemImage: "square.and.arrow.up", label: "Export", isEnabled: exportFile != nil) { sharing = true },
+            ])
+            .sheet(isPresented: $sharing) {
+                if let exportFile { ShareSheet(items: [exportFile]) }
             }
             .task(id: report) {
                 exportFile = report.flatMap { try? DiagnosticExport.write($0) }
@@ -64,7 +67,6 @@ struct DiagnosticsView: View {
             }
             .refreshable { report = await diagnostics.report() }
         }
-        .navigationTitle("Diagnostics")
     }
 
     @ViewBuilder private func content(_ report: DiagnosticReport) -> some View {
@@ -137,6 +139,17 @@ struct DiagnosticsView: View {
     private func row(_ label: String, _ value: String) -> some View {
         LabeledContent(label) { Text(value).font(.footnote.monospaced()).textSelection(.enabled) }
     }
+}
+
+/// iOS's share sheet, for a bar button (a `ShareLink` is a view of its own and can't be one).
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 /// "Clear … data…" with its destructive confirmation, shared by Settings and a failed module's tile.
