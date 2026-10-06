@@ -5,13 +5,12 @@ import ModuleKit
 /// buttons in the shell's navigation bar: "i" (the address to copy or edit), Reload or Stop, Tabs, and New Tab. The page
 /// runs behind the floating bar, with a progress line on top of it while loading.
 ///
-/// Everything that must survive a lock is in the model, the tabs window included; only the "i" sheet and the search
-/// field's focus start over (a lock closes sheets on purpose).
+/// Everything that must survive a lock is in the model, the tabs window and a search being typed included; the "i" sheet
+/// closes when the screen goes away (a lock closes sheets on purpose), and the search field's focus starts over.
 struct BrowserView: View {
     /// Owned by the module instance, so a plain property, never `@State`.
     @Bindable var model: BrowserScreenModel
     @FocusState private var searchFocused: Bool
-    @State private var showingInfo = false
 
     var body: some View {
         content
@@ -20,7 +19,7 @@ struct BrowserView: View {
             // Home. A right-edge swipe goes forward, from home back to the page.
             .shellBack(canGoBack: model.canGoBack) { model.goBack() }
             .shellForward(canGoForward: model.canGoForward) { model.goForward() }
-            .sheet(isPresented: $showingInfo) { BrowserInfoSheet(model: model) }
+            .sheet(isPresented: $model.showingInfo) { BrowserInfoSheet(model: model) }
             // Runs again after every unlock: the load happens once per model, and showing the selected tab is safe to repeat.
             .task(id: ObjectIdentifier(model)) {
                 await model.load()
@@ -44,10 +43,9 @@ struct BrowserView: View {
         let model = model
         let newTab = ShellBarButton(id: "browserNewTab", systemImage: "plus", label: "New Tab", isEnabled: model.canOpenTab) { model.openTab() }
         if model.showingTabs { return [newTab] }
-        let showInfo = $showingInfo
         let count = model.tabs.count
         return [
-            ShellBarButton(id: "browserInfo", systemImage: "info.circle", label: "Page address", isEnabled: model.canShowInfo) { showInfo.wrappedValue = true },
+            ShellBarButton(id: "browserInfo", systemImage: "info.circle", label: "Page address", isEnabled: model.canShowInfo) { model.showInfo() },
             model.showsLoading
                 ? ShellBarButton(id: "browserStop", systemImage: "xmark", label: "Stop") { model.stopLoading() }
                 : ShellBarButton(id: "browserReload", systemImage: "arrow.clockwise", label: "Reload", isEnabled: model.canReload) { model.reload() },
@@ -116,9 +114,9 @@ struct BrowserView: View {
 
     // MARK: The home screen
 
-    /// A search field and nothing else. Go submits; Cancel (while it has focus) puts the keyboard away and empties it, and
-    /// so does dragging the screen (AUTHORING: text input must let the user dismiss the keyboard). A new tab asks for its
-    /// focus (`wantsAddressFocus`).
+    /// A search field and nothing else. Go submits; Cancel (while it has focus) puts the keyboard away and empties it;
+    /// dragging the screen puts the keyboard away and keeps what was typed (AUTHORING: text input must let the user
+    /// dismiss the keyboard). A new tab asks for its focus (`wantsAddressFocus`).
     private var homeScreen: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {

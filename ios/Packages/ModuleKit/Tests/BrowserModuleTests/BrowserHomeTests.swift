@@ -80,6 +80,70 @@ import ModuleKit
         #expect(model.addressDraft == "", "Cancel at home empties the field")
     }
 
+    /// Review finding: a search half typed at home survives focus leaving (a drag that puts the keyboard away, a lock's
+    /// rebuild) and the page's own events; only Cancel empties it.
+    @Test(.timeLimit(.minutes(1))) func aSearchBeingTypedAtHomeOutlivesFocusLeaving() async throws {
+        let (model, _, page) = try await freshModel()
+        model.addressFocusChanged(true)
+        model.addressDraft = "swift tes"
+        model.addressFocusChanged(false)
+        page.send(.stateChanged(BrowserPageState(url: one, title: "One")))
+        #expect(model.addressDraft == "swift tes")
+        model.cancelEditingAddress()
+        #expect(model.addressDraft == "")
+    }
+
+    /// Review finding: Back before the first page committed (so the page can't go back yet) goes home and stops that load,
+    /// so nothing keeps loading or starts playing behind the home screen.
+    @Test(.timeLimit(.minutes(1))) func goingHomeStopsALoadStillRunning() async throws {
+        let (model, _, page) = try await freshModel()
+        search(model, for: one)
+        page.send(.stateChanged(BrowserPageState(url: one, isLoading: true, progress: 0.2)))
+        model.goBack()
+        #expect(model.isAtHome)
+        #expect(page.calls == [.load(one), .stopLoading, .pauseMedia])
+    }
+
+    /// Review finding: with no live page (none could be made), the state kept from the page let go still says it could go
+    /// back. Back must not call a missing page and get stuck: it goes home, and the next Back leaves the Browser.
+    @Test(.timeLimit(.minutes(1))) func backWithNoPageStillGoesHomeAndForwardDoesNotStick() async throws {
+        let engine = FakeBrowserEngine()
+        let model = await loadedModel(engine: engine, repository: try await openRepository(twoTabs))
+        model.preparePage()
+        let shown = try #require(model.page as? FakeBrowserPage)
+        shown.send(.stateChanged(BrowserPageState(url: two, title: "Two", canGoBack: true, canGoForward: true)))
+        model.selectTab(id: a)
+        model.releaseHiddenPages()
+        engine.failMakingPages = true
+        model.selectTab(id: b)
+        #expect(model.page == nil)
+        #expect(model.state.canGoBack, "The kept state still says so")
+
+        #expect(!model.canGoForward, "No page to go forward in")
+        model.goBack()
+        #expect(model.isAtHome)
+        #expect(!model.canGoBack)
+    }
+
+    // MARK: The "i" sheet
+
+    @Test(.timeLimit(.minutes(1))) func theInfoSheetOpensOnAPageAndClosesWhenTheScreenGoesAway() async throws {
+        let (model, _, page) = try await freshModel()
+        model.showInfo()
+        #expect(!model.showingInfo, "Not at home")
+
+        search(model, for: one)
+        page.send(.stateChanged(BrowserPageState(url: one, title: "One")))
+        model.beginEditingAddress()
+        model.addressDraft = "half"
+        model.showInfo()
+        #expect(model.showingInfo)
+        #expect(model.addressDraft == one.absoluteString, "The sheet starts with the page's address")
+
+        model.screenDisappeared()
+        #expect(!model.showingInfo, "A lock or Home closes it")
+    }
+
     @Test(.timeLimit(.minutes(1))) func forwardFromHomeShowsTheSamePageWithoutReloading() async throws {
         let (model, engine, page) = try await freshModel()
         search(model, for: one)

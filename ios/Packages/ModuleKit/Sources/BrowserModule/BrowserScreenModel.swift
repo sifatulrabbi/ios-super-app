@@ -58,6 +58,9 @@ import ModuleKit
     var wantsAddressFocus = false
     /// The tabs window shows instead of the page. Kept here, not in the view, so it survives a lock.
     private(set) var showingTabs = false
+    /// The "i" sheet shows. Here, not in the view, because the bar's "i" button may only call the model (AUTHORING's
+    /// action rule); leaving the screen (a lock, Home) closes it, as a lock closes any sheet.
+    var showingInfo = false
     private(set) var isClosed = false
 
     /// The load, made once and kept by the model rather than run in the view's `.task`. SwiftUI cancels that task when the
@@ -96,18 +99,21 @@ import ModuleKit
     var canOpenTab: Bool { loadState == .ready && !isClosed && tabs.count < tabLimit }
     /// The selected tab shows the home screen.
     var isAtHome: Bool { selectedTab?.isAtHome ?? false }
+    /// The selected tab shows its page rather than home.
+    private var isOffHome: Bool { selectedTab.map { !$0.isAtHome } ?? false }
     /// The page shows: not at home, not in the tabs window.
-    private var isShowingPage: Bool { !isClosed && !showingTabs && selectedTab.map { !$0.isAtHome } ?? false }
+    private var isShowingPage: Bool { !isClosed && !showingTabs && isOffHome }
     /// The "i" button: the page's address to copy or edit.
     var canShowInfo: Bool { isShowingPage }
     var canReload: Bool { isShowingPage && state.url != nil }
     /// Stop instead of Reload, and the progress line, while the page on show loads.
     var showsLoading: Bool { isShowingPage && state.isLoading }
     var canShowTabs: Bool { loadState == .ready && !isClosed }
-    var canGoBack: Bool { !isClosed && (showingTabs || selectedTab.map { !$0.isAtHome } ?? false) }
+    var canGoBack: Bool { !isClosed && (showingTabs || isOffHome) }
+    /// Off home, only the live page's own forward entry counts: with no page (none could be made), forward does nothing.
     var canGoForward: Bool {
         guard !isClosed, !showingTabs, let tab = selectedTab else { return false }
-        return tab.isAtHome ? tab.hasPage : tab.state.canGoForward
+        return tab.isAtHome ? tab.hasPageToShow : tab.page?.state.canGoForward == true
     }
 
     // MARK: Loading
@@ -182,6 +188,13 @@ import ModuleKit
         guard canShowTabs else { return }
         endEditing()
         showingTabs = true
+    }
+
+    /// The "i" sheet, with the page's address in its field.
+    func showInfo() {
+        guard canShowInfo else { return }
+        endEditing()
+        showingInfo = true
     }
 
     func hideTabs() {
@@ -293,13 +306,15 @@ import ModuleKit
         }
     }
 
-    /// The field gaining focus starts an edit. Focus leaving while still editing (a tap elsewhere, say, not Go) works like
-    /// Cancel: the page's address comes back. Go and Cancel end the edit first, so their own focus change does nothing.
-    /// A refused address stays with its reason, to be fixed: Return itself can take the focus away.
+    /// The field gaining focus starts an edit. Focus leaving the "i" sheet's address while still editing (a tap elsewhere,
+    /// say, not Go) works like Cancel: the page's address comes back. Go and Cancel end the edit first, so their own focus
+    /// change does nothing. Two things outlive focus leaving: a search being typed at home (only Cancel empties it, so a
+    /// drag that puts the keyboard away keeps it, and so does a lock), and a refused address with its reason, to be fixed
+    /// (Return itself can take the focus away).
     func addressFocusChanged(_ focused: Bool) {
         if focused {
             beginEditingAddress()
-        } else if isEditingAddress, !refusedAddress {
+        } else if isEditingAddress, !refusedAddress, !isAtHome {
             cancelEditingAddress()
         }
     }
@@ -329,8 +344,9 @@ import ModuleKit
             return
         }
         guard let tab = selectedTab, !tab.isAtHome else { return }
-        if tab.state.canGoBack {
-            tab.page?.goBack()
+        // The live page's own history; with no page (none could be made), Back still reaches home and leaves.
+        if let page = tab.page, page.state.canGoBack {
+            page.goBack()
         } else {
             tab.goHome()
             endEditing()
@@ -355,6 +371,7 @@ import ModuleKit
     /// The screen went away (Home, Recents, a lock): its audio and video pause, so a page nobody sees doesn't keep playing.
     func screenDisappeared() {
         guard !isClosed else { return }
+        showingInfo = false
         page?.pauseMedia()
     }
 

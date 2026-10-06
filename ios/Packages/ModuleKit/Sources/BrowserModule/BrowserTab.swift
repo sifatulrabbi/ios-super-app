@@ -49,16 +49,18 @@ import Observation
     /// What is saved of the tab: no address while at home.
     var saved: SavedTab { isAtHome ? SavedTab(id: id, url: nil, title: "") : SavedTab(id: id, url: savedURL, title: savedTitle) }
 
-    /// The page has something to show again, so forward can leave home.
-    var hasPage: Bool {
+    /// The page has something to show again (an address, not a blank page), so forward can leave home.
+    var hasPageToShow: Bool {
         guard let url = state.url else { return false }
         return url.absoluteString != "about:blank"
     }
 
-    /// Shows the home screen; the page keeps its history, and its audio and video pause.
+    /// Shows the home screen; the page keeps its history. A load still running stops (Back before a first page committed,
+    /// say), and audio and video pause, so nothing keeps loading or playing behind the home screen.
     func goHome() {
         guard !isAtHome else { return }
         isAtHome = true
+        if let page, page.state.isLoading { page.stopLoading() }
         page?.pauseMedia()
     }
 
