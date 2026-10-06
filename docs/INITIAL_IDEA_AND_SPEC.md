@@ -926,6 +926,8 @@ Do not add a custom privacy/snapshot cover solely to hide app content in the iOS
 
 This may be added later.
 
+Added in ISA-91 at Sifatul's request: a blank cover while the app isn't active (see V1_SPEC.md).
+
 ---
 
 # 12. Logout behavior
