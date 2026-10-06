@@ -139,7 +139,7 @@ struct NotesEditorView: View {
             TextEditor(text: Binding(get: { model.draft }, set: { model.edit($0) }))
                 .font(.body)
                 .padding(.horizontal, 12)
-                // The shell hides its bar while the keyboard is up; a swipe down puts the keyboard away and the bar back.
+                // A swipe down puts the keyboard away (AUTHORING: text input must let the user dismiss the keyboard).
                 .scrollDismissesKeyboard(.interactively)
                 .accessibilityLabel("Note text")
                 .accessibilityIdentifier("notesEditor")
@@ -159,6 +159,10 @@ struct NotesEditorView: View {
                 .padding(8)
             }
         }
+        // The editor ends above the shell's floating bar: no typing behind it (Sifatul, ISA-86). A text view that touches
+        // the bottom safe-area edge is laid out behind the bar with no bottom space for its text (ISA-70); one point keeps
+        // it off that edge. `testTheShellBarNeverCoversTheNoteEditor` checks it.
+        .padding(.bottom, 1)
         .shellBarButtons([
             NotesBarButtons.newNote(model),
             // Asks first; the dialog below does the delete.
