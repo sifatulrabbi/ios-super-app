@@ -175,8 +175,8 @@ import Observation
 
     /// The app is back. Decided at once, with no waiting: if it was away at least the account's auto-lock time, the PIN
     /// gate replaces whatever was showing in this same update, so no screen is usable past the limit and a notification
-    /// tap that woke the app waits for the PIN. The app-switcher snapshot and the return animation can still show the
-    /// last screen until this runs; V1 has no custom privacy cover (V1 spec). A lock only hides the workspace: its
+    /// tap that woke the app waits for the PIN. The app switcher shows a blank cover instead of the last screen
+    /// (`AppSwitcherCover`, ISA-91), which comes off as the scene is active again. A lock only hides the workspace: its
     /// modules keep running (V1 spec), and the next unlock goes back to Home on them. An unfinished unlock or workspace
     /// start is cancelled; if it had already asked the modules to start, they keep starting, and the next unlock finds
     /// them as if from Home; otherwise the next unlock opens and starts the workspace in full.
