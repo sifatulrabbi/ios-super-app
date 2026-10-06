@@ -50,6 +50,7 @@ struct NotesSettingsView: View {
 
     var body: some View {
         Form {
+            Section {} header: { ScreenTitle("Notes") }
             Section {
                 Picker("Sort notes by", selection: Binding(get: { model.value.sortOrder }, set: { order in Task { await model.setSortOrder(order) } })) {
                     ForEach(NoteSort.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -71,7 +72,6 @@ struct NotesSettingsView: View {
                 Text(problem).foregroundStyle(.red).accessibilityIdentifier("notesSettingsProblem")
             }
         }
-        .navigationTitle("Notes")
         .task { await model.load() }
     }
 }

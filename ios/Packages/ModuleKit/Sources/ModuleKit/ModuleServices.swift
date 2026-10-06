@@ -41,21 +41,17 @@ public struct ShellInteraction: Sendable {
     private let setBadgeAction: @MainActor @Sendable (Int?) -> Void
     private let returnHomeAction: @MainActor @Sendable () -> Void
     private let setActivityTitleAction: @MainActor @Sendable (String?) -> Void
-    private let requestFullScreenAction: @MainActor @Sendable (Bool) -> Void
-    private let isFullScreenRead: @MainActor @Sendable () -> Bool
 
+    /// The shell's navigation bar is not here: a screen sets its bar buttons, Back, and forward from its view (see
+    /// `shellBarButtons`, `shellBack`, `shellForward`), and no module can hide the bar.
     public init(
         setBadge: @escaping @MainActor @Sendable (Int?) -> Void,
         returnHome: @escaping @MainActor @Sendable () -> Void,
-        setActivityTitle: @escaping @MainActor @Sendable (String?) -> Void = { _ in },
-        requestFullScreen: @escaping @MainActor @Sendable (Bool) -> Void = { _ in },
-        isFullScreen: @escaping @MainActor @Sendable () -> Bool = { false }
+        setActivityTitle: @escaping @MainActor @Sendable (String?) -> Void = { _ in }
     ) {
         setBadgeAction = setBadge
         returnHomeAction = returnHome
         setActivityTitleAction = setActivityTitle
-        requestFullScreenAction = requestFullScreen
-        isFullScreenRead = isFullScreen
     }
 
     /// Shows a count on the module's Home tile; nil or zero clears it.
@@ -66,15 +62,6 @@ public struct ShellInteraction: Sendable {
 
     /// A short description of what the open session is doing, shown in Recents; nil clears it.
     @MainActor public func setActivityTitle(_ title: String?) { setActivityTitleAction(title) }
-
-    /// Asks the shell to hide its bar while the module's screen is showing. The shell keeps a small control to bring the
-    /// bar back, and ends full screen whenever the module's screen closes.
-    @MainActor public func requestFullScreen(_ on: Bool) { requestFullScreenAction(on) }
-
-    /// Whether the shell is in full screen for this module's screen now. The shell also leaves full screen on its own (its
-    /// handle, or the screen closing), so read this rather than keeping a copy; a copy in a screen model goes stale. Read
-    /// in a SwiftUI body, it updates the view when it changes. False once the module's run has ended.
-    @MainActor public var isFullScreen: Bool { isFullScreenRead() }
 }
 
 // MARK: Notifications and permissions

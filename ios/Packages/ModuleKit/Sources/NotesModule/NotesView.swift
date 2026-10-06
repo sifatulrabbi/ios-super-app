@@ -1,4 +1,5 @@
 import SwiftUI
+import ModuleKit
 
 /// The Notes screen: the list, or the open note's editor. Which one shows comes from the model, not from a pushed screen,
 /// so a PIN lock (which builds this view again) comes back to the same place with the same draft.
@@ -16,7 +17,6 @@ struct NotesView: View {
                 NotesListView(model: model)
             }
         }
-        .navigationTitle("Notes")
         // Keyed to the model, the query and the sort: runs on every build (after every unlock) and on each change, the
         // sort a save from Settings > Notes brings included.
         .task(id: RefreshKey(model: ObjectIdentifier(model), query: model.query, sort: model.sort)) { await model.refresh() }
@@ -55,7 +55,11 @@ struct NotesListView: View {
                 Picker("Sort by", selection: Binding(get: { model.sort }, set: { choice in Task { await model.chooseSort(choice) } })) {
                     ForEach(NoteSort.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                // A menu, never a pushed list: there is no navigation stack to push onto (ISA-86).
+                .pickerStyle(.menu)
                 .accessibilityIdentifier("notesSort")
+            } header: {
+                ScreenTitle("Notes")
             }
             Section {
                 if model.notes.isEmpty {
@@ -111,16 +115,14 @@ struct NotesListView: View {
             }
         }
         .accessibilityIdentifier("notesList")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    Task { await model.create() }
-                } label: {
-                    Label("New note", systemImage: "square.and.pencil")
-                }
-                .accessibilityIdentifier("notesNew")
-            }
-        }
+        .shellBarButtons([NotesBarButtons.newNote(model)])
+    }
+}
+
+/// Notes' buttons in the shell's navigation bar. Each calls the model and captures nothing else (see `ShellBarButton`).
+enum NotesBarButtons {
+    @MainActor static func newNote(_ model: NotesScreenModel) -> ShellBarButton {
+        ShellBarButton(id: "notesNew", systemImage: "square.and.pencil", label: "New note") { Task { await model.create() } }
     }
 }
 
@@ -134,20 +136,10 @@ struct NotesEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Full screen hides the shell's navigation bar, and this toolbar with it, so the way out sits above the text,
-            // never over it. Leading, clear of the shell's own handle at the top trailing corner.
-            if model.isFullScreen {
-                HStack {
-                    fullScreenButton.labelStyle(.iconOnly).font(.title2)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
             TextEditor(text: Binding(get: { model.draft }, set: { model.edit($0) }))
                 .font(.body)
                 .padding(.horizontal, 12)
-                // The shell hides its bar while the keyboard is up; a swipe down puts the keyboard away and the bar back.
+                // A swipe down puts the keyboard away (AUTHORING: text input must let the user dismiss the keyboard).
                 .scrollDismissesKeyboard(.interactively)
                 .accessibilityLabel("Note text")
                 .accessibilityIdentifier("notesEditor")
@@ -167,25 +159,17 @@ struct NotesEditorView: View {
                 .padding(8)
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    Task { await model.closeEditor() }
-                } label: {
-                    Label("All notes", systemImage: "list.bullet")
-                }
-                .accessibilityIdentifier("notesDone")
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if !model.isFullScreen { fullScreenButton }
-                Button(role: .destructive) {
-                    confirmingDelete = true
-                } label: {
-                    Label("Delete note", systemImage: "trash")
-                }
-                .accessibilityIdentifier("notesDelete")
-            }
-        }
+        // The editor ends above the shell's floating bar: no typing behind it (Sifatul, ISA-86). A text view that touches
+        // the bottom safe-area edge is laid out behind the bar with no bottom space for its text (ISA-70); one point keeps
+        // it off that edge. `testTheShellBarNeverCoversTheNoteEditor` checks it.
+        .padding(.bottom, 1)
+        .shellBarButtons([
+            NotesBarButtons.newNote(model),
+            // Asks first; the dialog below does the delete.
+            ShellBarButton(id: "notesDelete", systemImage: "trash", label: "Delete note") { confirmingDelete = true },
+        ])
+        // Back saves the note and shows the list; a note that can't be saved stays open with its problem.
+        .shellBack(canGoBack: model.canGoBack) { Task { await model.goBack() } }
         .confirmationDialog("Delete this note?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete note", role: .destructive) { Task { await model.delete(noteID) } }
                 .accessibilityIdentifier("notesConfirmDelete")
@@ -202,17 +186,6 @@ struct NotesEditorView: View {
                 ? "This note couldn't be saved. Discarding closes it, and what you typed is lost."
                 : "This note couldn't be saved. Discarding puts back the last saved text, and what you typed since is lost.")
         }
-    }
-
-    /// One control, in the toolbar or on the editor, labelled from the shell's full screen, never a copy of it.
-    private var fullScreenButton: some View {
-        Button { model.toggleFullScreen() } label: {
-            Label(
-                model.isFullScreen ? "Leave full screen" : "Full screen",
-                systemImage: model.isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-            )
-        }
-        .accessibilityIdentifier("notesFullScreen")
     }
 }
 

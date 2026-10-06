@@ -6,20 +6,21 @@ import ModuleHost
 /// state, so Home never waits for a module.
 struct HomeView: View {
     @Bindable var host: ModuleHost
-    @Binding var destination: ShellDestination?
-    /// Routes a tapped Notification Center entry, the same way as a tapped iOS notification.
-    let openNotification: (String) -> Void
+    /// Opens a shell screen over Home.
+    let open: (ShellScreen) -> Void
+    /// Opens a ready module's screen.
+    let openModule: (ModuleID) -> Void
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 16)]
 
     var body: some View {
-        NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    ScreenTitle("Home")
                     Text("Workspace ready").foregroundStyle(.secondary)
                     LazyVGrid(columns: columns, spacing: 16) {
-                        FixedItemTile(title: "Settings", systemImage: "gearshape", identifier: "shellSettings") { destination = .settings }
-                        FixedItemTile(title: "Notifications", systemImage: "bell", identifier: "shellNotifications", count: host.notifications.unreadCount) { destination = .notifications }
+                        FixedItemTile(title: "Settings", systemImage: "gearshape", identifier: "shellSettings") { open(.settings) }
+                        FixedItemTile(title: "Notifications", systemImage: "bell", identifier: "shellNotifications", count: host.notifications.unreadCount) { open(.notifications) }
                     }
                     if let failure = host.loadFailure {
                         VStack(alignment: .leading, spacing: 8) {
@@ -33,7 +34,7 @@ struct HomeView: View {
                     } else {
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(host.tiles) { tile in
-                                ModuleTileView(tile: tile, host: host) { destination = .diagnostics(focus: tile.descriptor.id) }
+                                ModuleTileView(tile: tile, host: host, onOpen: { openModule(tile.descriptor.id) }) { open(.diagnostics(focus: tile.descriptor.id)) }
                             }
                         }
                     }
@@ -41,27 +42,6 @@ struct HomeView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle("Home")
-            // Bound to the host, so a module's returnHome() and a module that stops both close its screen.
-            // Opening goes through host.open; the navigation stack may only close the screen (its back button).
-            .navigationDestination(item: Binding(get: { host.openModule }, set: { if $0 == nil { host.closeScreen() } })) { id in
-                if let module = host.module(id), let session = host.session(for: id) {
-                    module.makeRootView(session: session)
-                        // A module's full screen hides the navigation bar too; the shell's handle stays.
-                        .toolbar(host.isFullScreen ? .hidden : .automatic, for: .navigationBar)
-                } else {
-                    // The module stopped while its screen was being opened.
-                    Text("This module is not running.").foregroundStyle(.secondary)
-                }
-            }
-            .navigationDestination(item: $destination) { destination in
-                switch destination {
-                case .settings: SettingsView(host: host)
-                case .diagnostics(let focus): DiagnosticsView(focus: focus)
-                case .notifications: NotificationsView(center: host.notifications, moduleNames: Dictionary(host.availableModules.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }), onOpen: openNotification)
-                }
-            }
-        }
     }
 }
 
@@ -106,6 +86,8 @@ private struct FixedItemTile: View {
 private struct ModuleTileView: View {
     let tile: ModuleTile
     let host: ModuleHost
+    /// Opens the module's screen.
+    let onOpen: () -> Void
     /// Opens Diagnostics at this module.
     let onDiagnostics: () -> Void
     @State private var problem: String?
@@ -147,7 +129,7 @@ private struct ModuleTileView: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
         .overlay {
             if tile.health == .ready {
-                Button { Task { await host.open(tile.descriptor.id) } } label: { Color.clear.contentShape(Rectangle()) }
+                Button(action: onOpen) { Color.clear.contentShape(Rectangle()) }
                     .accessibilityLabel("Open \(name)")
                     .accessibilityIdentifier("moduleOpen.\(id)")
             }

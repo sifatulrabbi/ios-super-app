@@ -100,14 +100,12 @@ public enum AppLifecycleEvent: Sendable, Hashable {
     public private(set) var tiles: [ModuleTile] = []
     /// Set when the enabled-module list could not be read; `reload()` tries again.
     public private(set) var loadFailure: ModuleFailure?
-    /// The module whose screen is showing. Home binds its navigation to this; it clears itself when that module stops being ready.
-    /// Only `open(_:)` sets it, after opening the module's session, so a showing screen always has a session.
+    /// The module whose screen is showing. The shell shows that screen while this is set; it clears itself when that
+    /// module stops being ready. Only `open(_:)` sets it, after opening the module's session, so a showing screen always
+    /// has a session.
     public private(set) var openModule: ModuleID? {
         didSet {
-            if openModule != oldValue {
-                isFullScreen = false
-                openDestination = nil
-            }
+            if openModule != oldValue { openDestination = nil }
         }
     }
     /// Where the open screen started, when it was opened from a notification. Ends with that screen.
@@ -117,8 +115,6 @@ public enum AppLifecycleEvent: Sendable, Hashable {
     private var titleWriter: Task<Void, Never>?
     /// Open sessions of enabled modules, most recently used first. Restored from the workspace after unlock.
     public private(set) var recents: [ModuleSessionRecord] = []
-    /// Whether the open module asked to hide the shell bar. Ends whenever its screen closes, and `exitFullScreen()` can always end it.
-    public private(set) var isFullScreen = false
     /// Set when a session could not be opened, closed, or read; cleared by the next success.
     public private(set) var sessionProblem: String?
     private var sessionsByModule: [ModuleID: ModuleSessionRecord] = [:]
@@ -335,9 +331,6 @@ public enum AppLifecycleEvent: Sendable, Hashable {
         _ = lanes[moduleID]?.enqueueLifecycle(.sessionClosed(sessionID: sessionID), limit: lifecycleLimit)
     }
 
-    /// Brings the shell bar back. Always available, so a module can't hide the shell's controls for good.
-    public func exitFullScreen() { isFullScreen = false }
-
     private func publishRecents() {
         // Ties sort by session ID, so the order never flickers.
         recents = sessionsByModule.values.filter { active.contains($0.moduleID) }.sorted {
@@ -377,11 +370,6 @@ public enum AppLifecycleEvent: Sendable, Hashable {
                 if !host.pendingTitles.isEmpty { host.startTitleWriter(for: workspace) }
             }
         }
-    }
-
-    private func requestFullScreen(_ on: Bool, for id: ModuleID) {
-        guard openModule == id else { return }
-        isFullScreen = on
     }
 
     private struct StateTimeout: Error {}
@@ -780,8 +768,6 @@ public enum AppLifecycleEvent: Sendable, Hashable {
                 if self?.openModule == id { self?.openModule = nil }
             },
             onActivityTitle: { [weak self] id, title in self?.setActivityTitle(title, for: id) },
-            onFullScreen: { [weak self] id, on in self?.requestFullScreen(on, for: id) },
-            isFullScreen: { [weak self] id in self?.openModule == id && self?.isFullScreen == true },
             onNotificationPosted: { [weak self] in self?.notifications.didPost() },
             onFailure: { [weak self] id, failure, account in self?.onModuleFailure?(id, failure, account) }
         )

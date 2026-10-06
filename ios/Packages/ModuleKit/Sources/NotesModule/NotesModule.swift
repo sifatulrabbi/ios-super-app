@@ -46,8 +46,8 @@ public final class NotesModule: ShellModule {
         self.init(context: context, repository: SQLiteNotesRepository(directory: context.storage.rootURL, logger: context.logger))
     }
 
-    /// `repository` and `makeModel` are for tests. The model gets the shell to set the Recents title and full screen, and
-    /// the settings to follow the sort order and preview.
+    /// `repository` and `makeModel` are for tests. The model gets the shell to set the Recents title, and the settings to
+    /// follow the sort order and preview.
     init(
         context: ModuleContext,
         repository: any NotesRepository,

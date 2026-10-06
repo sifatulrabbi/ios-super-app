@@ -26,13 +26,24 @@ enum AppConfiguration {
     private var activeSession: ASWebAuthenticationSession?
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+        // `signIn()` doesn't start a session without a scene, so this always finds one.
+        guard let anchor = Self.anchor(in: Self.windowScenes) else { preconditionFailure("Sign-in started with no window scene") }
+        return anchor
+    }
+
+    private static var windowScenes: [UIWindowScene] { UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene } }
+
+    /// Where the sign-in sheet shows: the key window, else any window, else a new one on the first scene; nil with no
+    /// scene at all.
+    static func anchor(in scenes: [UIWindowScene]) -> ASPresentationAnchor? {
+        let windows = scenes.flatMap(\.windows)
+        if let window = windows.first(where: \.isKeyWindow) ?? windows.first { return window }
+        return scenes.first.map { ASPresentationAnchor(windowScene: $0) }
     }
 
     func signIn() async throws -> AuthTokens {
+        // With no window to show the sign-in sheet on, fail sign-in instead of crashing in `presentationAnchor`.
+        guard Self.anchor(in: Self.windowScenes) != nil else { throw URLError(.cannotLoadFromNetwork) }
         let authorization = try client.getAuthorizationUrlWithPKCE(redirectUri: AppConfiguration.redirectURI, provider: "authkit")
         let callback = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             let session = ASWebAuthenticationSession(url: authorization.url, callbackURLScheme: AppConfiguration.callbackScheme) { [weak self] url, error in
@@ -138,7 +149,7 @@ private enum SecureItem {
     static let service = "com.sifatulrabbi.iossuperapp"
 
     static func load(_ account: String) throws -> Data? {
-        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }

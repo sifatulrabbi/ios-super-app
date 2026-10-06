@@ -3,8 +3,8 @@ import Synchronization
 import Testing
 @testable import NotesModule
 
-/// ISA-70: what the editor tells the shell (the Recents activity title and full screen), and "Discard changes" after a
-/// save that keeps failing.
+/// ISA-70: what the editor tells the shell (the Recents activity title), and "Discard changes" after a save that keeps
+/// failing. ISA-86: the shell's Back inside Notes.
 @MainActor struct NotesEditorShellTests {
     private func opened(_ notes: [Note] = []) async throws -> InMemoryNotesRepository {
         let repository = InMemoryNotesRepository(notes: notes)
@@ -135,65 +135,61 @@ import Testing
         #expect(shell.titleCalls == calls)
     }
 
-    // MARK: Full screen
+    // MARK: The shell's Back (ISA-86)
 
-    /// The model has no full-screen flag of its own: it reads the shell's, so the shell's handle turning it off shows at once.
-    @Test(.timeLimit(.minutes(1))) func fullScreenIsTheShellsValue() async throws {
-        let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
+    /// At the list, Notes is at its root, so the shell's Back goes to Home; in the editor, Back is Notes' own.
+    @Test(.timeLimit(.minutes(1))) func backIsNotesOwnOnlyInTheEditor() async throws {
+        let model = NotesScreenModel(repository: try await opened(), shell: RecordingShell().interaction, settings: .inMemory, sleep: ManualSleep().sleep)
+        #expect(!model.canGoBack)
+
         await model.create()
-        #expect(!model.isFullScreen)
-
-        model.toggleFullScreen()
-        #expect(shell.fullScreenRequests == [true])
-        #expect(model.isFullScreen)
-
-        shell.isFullScreen = false // the shell's own handle
-        #expect(!model.isFullScreen)
-
-        model.toggleFullScreen()
-        #expect(shell.fullScreenRequests == [true, true])
-        model.toggleFullScreen()
-        #expect(shell.fullScreenRequests == [true, true, false])
-        #expect(!model.isFullScreen)
+        #expect(model.canGoBack)
     }
 
-    @Test(.timeLimit(.minutes(1))) func leavingTheEditorLeavesFullScreen() async throws {
-        let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
-        await model.create()
-        model.toggleFullScreen()
-
-        await model.closeEditor()
-
-        #expect(!shell.isFullScreen)
-    }
-
-    @Test(.timeLimit(.minutes(1))) func deletingTheOpenNoteLeavesFullScreen() async throws {
-        let shell = RecordingShell()
-        let model = NotesScreenModel(repository: try await opened(), shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
-        await model.create()
-        model.toggleFullScreen()
-
-        await model.delete(try #require(model.editingID))
-
-        #expect(!shell.isFullScreen)
-    }
-
-    /// A close that couldn't save keeps the editor, so it keeps full screen too.
-    @Test(.timeLimit(.minutes(1))) func aCloseThatCouldNotSaveKeepsFullScreen() async throws {
+    /// Back from the editor writes the draft at once (no waiting for the debounce), then shows the list.
+    @Test(.timeLimit(.minutes(1))) func backFromTheEditorSavesTheDraftThenShowsTheList() async throws {
         let repository = try await opened()
-        let shell = RecordingShell()
-        let model = NotesScreenModel(repository: repository, shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
+        let model = NotesScreenModel(repository: repository, shell: RecordingShell().interaction, settings: .inMemory, sleep: ManualSleep().sleep)
+        await model.create()
+        model.edit("Typed before Back")
+
+        await model.goBack()
+
+        #expect(await repository.writes == ["Typed before Back"])
+        #expect(model.editingID == nil)
+        #expect(!model.canGoBack)
+        #expect(model.notes.map(\.body) == ["Typed before Back"], "The list shows the saved note")
+    }
+
+    /// A draft that can't be saved keeps the editor open, with its problem, so Back never loses it.
+    @Test(.timeLimit(.minutes(1))) func backWithADraftThatCannotBeSavedStaysInTheEditor() async throws {
+        let repository = try await opened()
+        let model = NotesScreenModel(repository: repository, shell: RecordingShell().interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         model.edit("Unsaved")
-        model.toggleFullScreen()
         await repository.setWritesFail(true)
 
-        await model.closeEditor()
+        await model.goBack()
 
         #expect(model.editingID != nil)
-        #expect(shell.isFullScreen)
+        #expect(model.draft == "Unsaved")
+        #expect(model.problem == "Could not save this note.")
+        #expect(model.canGoBack)
+    }
+
+    /// The bar's New note in the editor saves the open note first, then opens a new empty one.
+    @Test(.timeLimit(.minutes(1))) func newNoteFromTheEditorSavesTheOpenDraftFirst() async throws {
+        let repository = try await opened()
+        let model = NotesScreenModel(repository: repository, shell: RecordingShell().interaction, settings: .inMemory, sleep: ManualSleep().sleep)
+        await model.create()
+        let first = try #require(model.editingID)
+        model.edit("First note")
+
+        await model.create()
+
+        #expect(await repository.writes == ["First note"])
+        #expect(model.editingID != first)
+        #expect(model.draft.isEmpty)
     }
 
     // MARK: Discard changes
@@ -297,15 +293,14 @@ import Testing
         #expect(try await repository.note(id: "01A")?.body == "Saved")
     }
 
-    /// A note that never had text saved has nothing to go back to, so discarding closes the editor (and full screen) and
-    /// deletes the empty note, rather than leaving a "New note" row behind.
+    /// A note that never had text saved has nothing to go back to, so discarding closes the editor and deletes the empty
+    /// note, rather than leaving a "New note" row behind.
     @Test(.timeLimit(.minutes(1))) func discardClosesANoteThatWasNeverSavedAndDeletesIt() async throws {
         let repository = try await opened()
         let shell = RecordingShell()
         let model = NotesScreenModel(repository: repository, shell: shell.interaction, settings: .inMemory, sleep: ManualSleep().sleep)
         await model.create()
         let id = try #require(model.editingID)
-        model.toggleFullScreen()
         model.edit("First words")
         await repository.setWritesFail(true)
         await model.flush()
@@ -316,7 +311,6 @@ import Testing
         #expect(model.editingID == nil)
         #expect(model.draft.isEmpty)
         #expect(model.problem == nil)
-        #expect(!shell.isFullScreen)
         #expect(shell.titleCalls.last == .some(nil))
         #expect(await repository.writes.isEmpty)
         #expect(try await repository.note(id: id) == nil, "The empty note is gone")

@@ -183,50 +183,6 @@ import ModuleKit
         #expect(fixture.screen.current == nil)
     }
 
-    /// ISA-67: the model outlives the screen, so it reads full screen from the shell instead of keeping a copy. Before,
-    /// the shell's handle left full screen while the screen still offered "Leave full screen", and after a lock the
-    /// screen offered "Full screen" while the shell stayed in it.
-    @Test(.timeLimit(.minutes(1))) func theFullScreenButtonFollowsTheShellWhenTheShellLeavesFullScreenOnItsOwn() async throws {
-        let (host, fixture) = try await runningFixture()
-        let id = FixtureModule.descriptor.id
-        await host.open(id)
-        let model = fixture.screen.model(for: try #require(host.session(for: id)))
-        #expect(!model.fullScreen)
-
-        model.toggleFullScreen()
-        #expect(host.isFullScreen)
-        #expect(model.fullScreen)
-
-        host.exitFullScreen()
-        #expect(!model.fullScreen, "The shell's handle")
-
-        model.toggleFullScreen()
-        model.returnHome()
-        #expect(!host.isFullScreen)
-        #expect(!model.fullScreen, "The screen closed")
-        await host.stopAll()
-    }
-
-    /// The promise `ShellInteraction.isFullScreen` makes: read in a SwiftUI body, a change updates the view. SwiftUI tracks
-    /// a body with `withObservationTracking`, so a read of `model.fullScreen` there must be told when the shell's handle
-    /// leaves full screen.
-    @Test(.timeLimit(.minutes(1))) func readingFullScreenIsObservedSoTheShellsHandleUpdatesTheScreen() async throws {
-        let (host, fixture) = try await runningFixture()
-        let id = FixtureModule.descriptor.id
-        await host.open(id)
-        let model = fixture.screen.model(for: try #require(host.session(for: id)))
-        model.toggleFullScreen()
-        let changed = Mutex(false)
-
-        let read = withObservationTracking { model.fullScreen } onChange: { changed.withLock { $0 = true } }
-        host.exitFullScreen()
-
-        #expect(read)
-        #expect(changed.withLock { $0 })
-        #expect(!model.fullScreen)
-        await host.stopAll()
-    }
-
     @Test func settingsSavedInAnotherFormatFailTheStart() async throws {
         let settings = MemorySettingsStorage(StoredModuleSettings(schemaVersion: 9, payload: Data("{}".utf8)))
         await #expect(throws: ModuleSettingsError.schemaMismatch(stored: 9, expected: 1)) {

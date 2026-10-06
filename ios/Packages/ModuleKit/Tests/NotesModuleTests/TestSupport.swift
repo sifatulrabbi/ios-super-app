@@ -360,14 +360,10 @@ actor InMemoryNotesRepository: NotesRepository {
     }
 }
 
-/// The shell's side of `ShellInteraction`, in memory: it keeps the activity title and full screen the way the host does,
-/// records every title call, and can leave full screen on its own (its handle) like the real shell.
+/// The shell's side of `ShellInteraction`, in memory: it records every activity title call, as the host keeps them.
 @MainActor final class RecordingShell {
     /// Every `setActivityTitle` call, in order.
     private(set) var titleCalls: [String?] = []
-    private(set) var fullScreenRequests: [Bool] = []
-    /// The shell's state, which the module reads through `isFullScreen`.
-    var isFullScreen = false
 
     var title: String? { titleCalls.last ?? nil }
 
@@ -375,12 +371,7 @@ actor InMemoryNotesRepository: NotesRepository {
         ShellInteraction(
             setBadge: { _ in },
             returnHome: {},
-            setActivityTitle: { [weak self] in self?.titleCalls.append($0) },
-            requestFullScreen: { [weak self] on in
-                self?.fullScreenRequests.append(on)
-                self?.isFullScreen = on
-            },
-            isFullScreen: { [weak self] in self?.isFullScreen ?? false }
+            setActivityTitle: { [weak self] in self?.titleCalls.append($0) }
         )
     }
 }

@@ -171,7 +171,7 @@ nonisolated struct ShellDatabaseBackup {
     private func databaseFootprint() -> Int64 {
         ["", "-wal"].reduce(0) { total, suffix in
             let size = (try? FileManager.default.attributesOfItem(atPath: databaseURL.path + suffix)[.size] as? Int64) ?? 0
-            return total + (size ?? 0)
+            return total + size
         }
     }
 }

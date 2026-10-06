@@ -237,3 +237,21 @@ import ModuleKit
         }
     }
 }
+
+extension BrowserWebKitStoreTests {
+    /// ISA-86: the shell owns the edge swipes (left is Back, right is forward), so the web view's own back and forward
+    /// swipes stay off and never compete with them for the same swipe.
+    @Test(.timeLimit(.minutes(1))) func theWebViewLeavesItsOwnBackAndForwardSwipesOff() async throws {
+        let workspaceID = try ULID.new()
+        let engine = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID))
+        // In a block of its own, so nothing here still holds the web view (and with it the store) at the cleanup below.
+        do {
+            let page = try engine.makePage()
+            let webView = try #require(page.hostView as? WKWebView)
+            #expect(!webView.allowsBackForwardNavigationGestures)
+        }
+
+        engine.shutDown()
+        try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa86", workspaceID: workspaceID))
+    }
+}

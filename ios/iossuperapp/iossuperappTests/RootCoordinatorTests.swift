@@ -1221,38 +1221,40 @@ extension RootCoordinatorTests {
         #expect(modules.events == ["start \(Self.workspaceID)", "stop", "alerts \(Self.workspaceID)"])
     }
 
-    /// ISA-32: the shell's tab and open screen are kept across a lock (same run) but start fresh for a new run, so signing
-    /// out and in again, or another account, never lands on the screen someone left.
+    /// ISA-32: the shell's open screens are kept across a lock (same run) but start fresh for a new run, so signing out
+    /// and in again, or another account, never lands on the screen someone left. Since ISA-86 that is the whole stack, so
+    /// Settings > Permissions survives a lock too.
     @Test func theShellsNavigationIsKeptForOneRunOfAWorkspaceOnly() {
         let store = ShellNavigationStore()
         let first = RootCoordinator.RunningWorkspace(accountID: "user_server", workspaceID: Self.workspaceID, start: 1)
         let navigation = store.navigation(for: first)
-        navigation.tab = .recents
-        navigation.destination = .settings
+        navigation.push(.settings)
+        navigation.push(.permissions)
+        navigation.isBarCollapsed = true
 
         #expect(store.navigation(for: first) === navigation, "The same after a lock")
+        #expect(store.navigation(for: first).stack == [.settings, .permissions])
+        #expect(store.navigation(for: first).isBarCollapsed, "A shrunk bar stays shrunk across a lock")
         let again = store.navigation(for: RootCoordinator.RunningWorkspace(accountID: "user_server", workspaceID: Self.workspaceID, start: 2))
         #expect(again !== navigation)
-        #expect(again.tab == .home)
-        #expect(again.destination == nil)
+        #expect(again.stack.isEmpty)
+        #expect(!again.isBarCollapsed, "A new run starts with the full bar")
     }
 
     /// ISA-32 review: a route or Recents open finishing after a lock must not move navigation behind the gate.
     @Test func aLateRouteMovesNavigationOnlyWhileHomeShows() {
         let navigation = ShellNavigation()
-        navigation.tab = .recents
-        navigation.destination = .settings
+        navigation.showRecents()
+        navigation.push(.settings)
 
         #expect(!navigation.showOpenedModule(isHome: false))
         #expect(!navigation.showNotifications(isHome: false))
-        #expect(navigation.tab == .recents)
-        #expect(navigation.destination == .settings)
+        #expect(navigation.stack == [.recents, .settings])
 
         #expect(navigation.showNotifications(isHome: true))
-        #expect(navigation.tab == .home)
-        #expect(navigation.destination == .notifications)
+        #expect(navigation.stack == [.notifications])
         #expect(navigation.showOpenedModule(isHome: true))
-        #expect(navigation.destination == nil)
+        #expect(navigation.stack.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1))) func aLockKeepsTheRunningWorkspaceAndSigningOutEndsIt() async {

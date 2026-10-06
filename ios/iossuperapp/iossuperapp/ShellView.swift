@@ -3,12 +3,10 @@ import UIKit
 import ModuleKit
 import ModuleHost
 
-/// The unlocked shell: Home or Recents above a bottom bar that stays visible while a module's screen is open.
-/// A custom bar rather than a `TabView`: a tab view keeps one stack per tab, so the shell couldn't own the single visible
-/// module screen or guarantee its controls.
+/// The unlocked shell (ISA-86): one screen at a time, under the floating navigation bar. The open module's screen shows over
+/// everything; with none open, the top shell screen shows, or Home. No `NavigationStack`: the shell's Back has to ask the
+/// module first, forward has to reach it, and nothing may hang a header over the module's screen.
 struct ShellView: View {
-    enum Tab { case home, recents }
-
     @Bindable var host: ModuleHost
     /// The unlocked workspace. This view exists only after the PIN, which is what makes notification taps route after unlock.
     let workspaceID: String
@@ -18,61 +16,76 @@ struct ShellView: View {
     let routes: PendingNotificationRoute
     @Environment(\.scenePhase) private var scenePhase
     @Environment(RootCoordinator.self) private var coordinator
-    /// Where keyboard events come from; tests and previews may pass another source.
-    var keyboardEvents: any KeyboardEventSource = LiveKeyboardEvents()
-    /// Whether the bar shows. Transient: a lock dismisses the keyboard anyway.
-    @State private var bar = ShellBarState()
+    /// What the screens handed the bar, tagged with the screen they came from (`shellControlsOwner`). Transient: the
+    /// rebuilt screen hands its controls again after a lock.
+    @State private var reported = ShellControls()
 
     private struct RouteTrigger: Equatable {
         var pending: PendingNotification?
         var ready: Bool
     }
 
+    /// Which screen shows: a change slides, and the bar uses only controls tagged with the current key. A module's key
+    /// includes its session, since a new session means a new screen model, and so new button actions. `nonisolated`: a
+    /// plain value the preference tags controls with, not main-actor state.
+    private nonisolated enum ScreenKey: Hashable, Sendable {
+        case home
+        case shell(ShellScreen)
+        case module(ModuleID, session: String?)
+    }
+
+    private var screenKey: ScreenKey {
+        if let id = host.openModule { return .module(id, session: host.session(for: id)?.id) }
+        if let top = navigation.top { return .shell(top) }
+        return .home
+    }
+
+    /// The controls of the screen on show, never those of a screen sliding out or of the one before.
+    private var controls: ShellControls { reported.from(screenKey) }
+
     var body: some View {
-        // The bar sits below the screen, not in a bottom safe-area inset over it: a text view (Notes' editor) laid out
-        // under the inset got no bottom inset for it, so a long note's last lines stayed hidden under the bar (ISA-70).
-        VStack(spacing: 0) {
-            Group {
-                switch navigation.tab {
-                case .home: HomeView(host: host, destination: $navigation.destination) { id in Task { await route(id) } }
-                case .recents:
-                    RecentsView(host: host) { id in
-                        Task {
-                            await host.open(id)
-                            if host.openModule == id { navigation.showOpenedModule(isHome: isHome) }
-                        }
-                    }
-                }
-            }
-            .frame(maxHeight: .infinity)
-            // Hidden under a software keyboard, as a tab bar is: otherwise it would ride up on the keyboard and cover the
-            // line being typed (seen in Notes, ISA-70). Dismissing the keyboard brings it back.
-            if bar.barShows(fullScreen: host.isFullScreen) {
-                ShellBar(tab: navigation.tab) {
+        ZStack {
+            screen
+                .shellControlsOwner(screenKey)
+                .id(screenKey)
+                // The arriving screen slides in from the side its move came from; the leaving one fades.
+                .transition(.asymmetric(insertion: .move(edge: navigation.lastMove == .forward ? .trailing : .leading), removal: .opacity))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .animation(.easeOut(duration: 0.2), value: screenKey)
+        // Read once, for the whole stack: a reader inside each screen got the Notes editor's buttons again right after
+        // its list had replaced it, so Delete stayed in the bar (found by the Notes bar UI test).
+        .onPreferenceChange(ShellControlsKey.self) { value in
+            MainActor.assumeIsolated { reported = value }
+        }
+        // A bottom safe-area inset: lists and pages scroll behind the floating bar and can still scroll their last rows
+        // clear of it, content that doesn't scroll ends above it, and the bar rides on top of the keyboard while one is up.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            NavigationBar(
+                moduleButtons: controls.visibleButtons,
+                canGoBack: navigation.canGoBack(moduleOpen: host.openModule != nil),
+                selected: host.openModule != nil ? .none : navigation.top == nil ? .home : navigation.top == .recents ? .recents : .none,
+                isCollapsed: $navigation.isBarCollapsed,
+                onBack: goBack,
+                onHome: {
                     // Home leaves whatever is open, straight back to the grid.
                     host.closeScreen()
-                    navigation.destination = nil
-                    navigation.tab = .home
-                } onRecents: {
-                    // Recents replaces Home's stack, so nothing stays "open" behind it.
+                    navigation.goHome()
+                },
+                onRecents: {
+                    // Recents replaces every shell screen, so nothing stays "open" behind it.
                     host.closeScreen()
-                    navigation.destination = nil
-                    navigation.tab = .recents
+                    navigation.showRecents()
                 }
-            }
+            )
         }
-        .task { await bar.follow(keyboardEvents) }
-        .overlay(alignment: .topTrailing) {
-            if host.isFullScreen {
-                // A module can hide the bar but never strand the user: this handle always brings it back.
-                Button { host.exitFullScreen() } label: {
-                    Label("Show controls", systemImage: "chevron.down.circle.fill")
-                        .labelStyle(.iconOnly)
-                        .font(.title)
-                        .padding(12)
+        .background {
+            EdgeSwipeInstaller { edge in
+                switch edge {
+                case .left: goBack()
+                case .right: goForward()
                 }
-                .accessibilityLabel("Show shell controls")
-                .accessibilityIdentifier("shellExitFullScreen")
             }
         }
         // Only once the return has been decided: a tap that wakes the app arrives before `.active`, where an auto-lock may
@@ -114,90 +127,71 @@ struct ShellView: View {
 
     /// False while the PIN gate shows: a late result must not move navigation behind it.
     private var isHome: Bool { coordinator.state == .home(workspaceID: workspaceID) }
-}
 
-/// The shell's navigation: the selected tab and the open shell screen. A lock takes ShellView off screen and closes
-/// what it presented; keeping this outside the view lets the unlock come back to where the user was (V1 spec). The open
-/// module's screen is the host's and survives on its own.
-@MainActor @Observable final class ShellNavigation {
-    var tab: ShellView.Tab = .home
-    var destination: ShellDestination?
-
-    /// Shows the module a route or a Recents row just opened. These arrive late, and a lock in between keeps the
-    /// workspace (the host still opens the module, seen after unlock), so navigation moves only while Home shows.
-    /// Returns whether it moved.
-    @discardableResult
-    func showOpenedModule(isHome: Bool) -> Bool {
-        guard isHome else { return false }
-        destination = nil
-        tab = .home
-        return true
+    /// The bar's Back and the left-edge swipe.
+    private func goBack() {
+        navigation.back(moduleOpen: host.openModule != nil, moduleBack: controls.back) { host.closeScreen() }
     }
 
-    /// Shows the Notification Center, under the same rule as `showOpenedModule`.
-    @discardableResult
-    func showNotifications(isHome: Bool) -> Bool {
-        guard isHome else { return false }
-        tab = .home
-        destination = .notifications
-        return true
-    }
-}
-
-/// Hands out one `ShellNavigation` per run of a workspace: the same one across locks, a fresh one after signing out
-/// and in again or for another account. Not observable on purpose: ContentView asks for it while drawing.
-@MainActor final class ShellNavigationStore {
-    private var current: (run: RootCoordinator.RunningWorkspace?, navigation: ShellNavigation)?
-
-    func navigation(for run: RootCoordinator.RunningWorkspace?) -> ShellNavigation {
-        if let current, current.run == run { return current.navigation }
-        let navigation = ShellNavigation()
-        current = (run, navigation)
-        return navigation
-    }
-}
-
-/// The shell's own screens, reached from Home's fixed items.
-enum ShellDestination: Hashable, Identifiable {
-    case settings
-    case notifications
-    /// Reached from an unhealthy module's tile, scrolled to that module.
-    case diagnostics(focus: ModuleID?)
-    var id: Self { self }
-}
-
-private struct ShellBar: View {
-    let tab: ShellView.Tab
-    let onHome: () -> Void
-    let onRecents: () -> Void
-
-    var body: some View {
-        HStack {
-            barButton("Home", systemImage: "house", selected: tab == .home, identifier: "shellHome", action: onHome)
-            barButton("Recents", systemImage: "clock", selected: tab == .recents, identifier: "shellRecents", action: onRecents)
-        }
-        .padding(.top, 8)
-        .background(.bar)
+    /// A right-edge swipe: forward in the open module, when it offers one. Shell screens have no forward.
+    private func goForward() {
+        guard host.openModule != nil else { return }
+        controls.forward?.performIfEnabled()
     }
 
-    private func barButton(_ title: String, systemImage: String, selected: Bool, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: systemImage).font(.title3).accessibilityHidden(true)
-                Text(title).font(.caption2)
+    @ViewBuilder private var screen: some View {
+        if let id = host.openModule {
+            if let module = host.module(id), let session = host.session(for: id) {
+                module.makeRootView(session: session)
+            } else {
+                // The module stopped while its screen was being opened.
+                Text("This module is not running.").foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity)
-            .foregroundStyle(selected ? Color.accentColor : .secondary)
+        } else if let top = navigation.top {
+            shellScreen(top)
+        } else {
+            HomeView(host: host, open: { navigation.push($0) }, openModule: openFromHome)
         }
-        .accessibilityLabel(title)
-        // The accent colour says which tab is showing; VoiceOver hears it as "Selected".
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder private func shellScreen(_ screen: ShellScreen) -> some View {
+        switch screen {
+        case .settings: SettingsView(host: host) { navigation.push($0) }
+        case .permissions: PermissionsView(system: host.systemNotifications)
+        case .diagnostics(let focus): DiagnosticsView(focus: focus)
+        case .notifications:
+            NotificationsView(
+                center: host.notifications,
+                moduleNames: Dictionary(host.availableModules.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first }),
+                onOpen: { id in Task { await route(id) } }
+            )
+        case .recents:
+            RecentsView(host: host) { id in
+                Task {
+                    await host.open(id)
+                    if host.openModule == id { navigation.showOpenedModule(isHome: isHome) }
+                }
+            }
+        case .moduleSettings(let id):
+            if host.health(id) == .ready, let module = host.module(id) as? ShellModuleSettingsUI {
+                module.makeSettingsView()
+            } else {
+                Text("This module is not running.").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// A tile's open: the module's screen slides in as a forward move.
+    private func openFromHome(_ id: ModuleID) {
+        navigation.showOpenedModule(isHome: isHome)
+        Task { await host.open(id) }
     }
 }
 
 struct SettingsView: View {
     let host: ModuleHost
+    /// Opens another shell screen over this one (Permissions, Diagnostics, a module's settings).
+    let open: (ShellScreen) -> Void
     @Environment(RootCoordinator.self) private var coordinator
     @State private var savingAutoLock: AutoLock?
     @State private var problem: String?
@@ -206,6 +200,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {} header: { ScreenTitle("Settings") }
             if host.loadFailure != nil {
                 // Without the saved choices, every toggle would wrongly show off.
                 Section {
@@ -244,20 +239,19 @@ struct SettingsView: View {
                 })) {
                     ForEach(AutoLock.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                // A menu, never a pushed list: there is no navigation stack to push onto (ISA-86).
+                .pickerStyle(.menu)
                 .disabled(savingAutoLock != nil)
                 .accessibilityIdentifier("settingsAutoLock")
             } footer: {
                 Text("A new launch of the app always asks for your PIN.")
             }
             Section {
-                NavigationLink("Permissions") { PermissionsView(system: host.systemNotifications) }
-                    .accessibilityIdentifier("settingsPermissions")
-                NavigationLink("Diagnostics") { DiagnosticsView() }
-                    .accessibilityIdentifier("settingsDiagnostics")
+                ShellLinkRow(title: "Permissions", identifier: "settingsPermissions") { open(.permissions) }
+                ShellLinkRow(title: "Diagnostics", identifier: "settingsDiagnostics") { open(.diagnostics(focus: nil)) }
             }
             SignOutSection(coordinator: coordinator, accountLabel: coordinator.signedInLabel)
         }
-        .navigationTitle("Settings")
     }
 
     @ViewBuilder private func moduleRow(_ descriptor: ModuleDescriptor) -> some View {
@@ -278,9 +272,8 @@ struct SettingsView: View {
         }
         .disabled(saving[id] != nil)
         .accessibilityIdentifier("moduleEnabled.\(id.rawValue)")
-        if host.health(id) == .ready, let module = host.module(id) as? ShellModuleSettingsUI {
-            NavigationLink("\(descriptor.displayName) settings") { module.makeSettingsView() }
-                .accessibilityIdentifier("moduleSettings.\(id.rawValue)")
+        if host.health(id) == .ready, host.module(id) is any ShellModuleSettingsUI {
+            ShellLinkRow(title: "\(descriptor.displayName) settings", identifier: "moduleSettings.\(id.rawValue)") { open(.moduleSettings(id)) }
         }
         ClearModuleDataButton(host: host, descriptor: descriptor, problem: $problem)
     }
@@ -295,12 +288,24 @@ struct PermissionsView: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        List(SystemPermission.allCases, id: \.self) { permission in
+        List {
+            Section {
+                ForEach(SystemPermission.allCases, id: \.self) { permission in row(permission) }
+            } header: {
+                ScreenTitle("Permissions")
+            }
+        }
+        .task { await load() }
+        // The user may have changed it in iOS Settings and come back.
+        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await load() } } }
+    }
+
+    private func row(_ permission: SystemPermission) -> some View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(Self.name(of: permission))
                     Spacer()
-                    Text(statuses[permission].map(Self.label) ?? "Checking…")
+                    Text(statuses[permission].map { Self.label($0) } ?? "Checking…")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("permissionStatus.\(permission.rawValue)")
                 }
@@ -316,11 +321,6 @@ struct PermissionsView: View {
                     EmptyView()
                 }
             }
-        }
-        .navigationTitle("Permissions")
-        .task { await load() }
-        // The user may have changed it in iOS Settings and come back.
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await load() } } }
     }
 
     private func load() async {
@@ -355,16 +355,19 @@ struct NotificationsView: View {
     var onOpen: (String) -> Void = { _ in }
 
     var body: some View {
-        Group {
-            if center.entries.isEmpty {
-                ContentUnavailableView("No notifications yet", systemImage: "bell", description: Text("Messages from your modules will appear here."))
-            } else {
-                List(center.entries) { entry in
-                    row(entry)
+        // A list in both states, so the title always has its place at the top of the scrolling content.
+        List {
+            Section {
+                if center.entries.isEmpty {
+                    ContentUnavailableView("No notifications yet", systemImage: "bell", description: Text("Messages from your modules will appear here."))
+                        .listRowBackground(Color.clear)
+                } else {
+                    ForEach(center.entries) { entry in row(entry) }
                 }
+            } header: {
+                ScreenTitle("Notifications")
             }
         }
-        .navigationTitle("Notifications")
         .safeAreaInset(edge: .top) {
             if let notice = center.notice {
                 Text(notice).font(.footnote).padding().frame(maxWidth: .infinity, alignment: .leading)
@@ -429,21 +432,22 @@ struct RecentsView: View {
     let onOpen: (ModuleID) -> Void
 
     var body: some View {
-        NavigationStack {
-            Group {
+        // A list in both states, so the title always has its place at the top of the scrolling content.
+        List {
+            Section {
                 if host.recents.isEmpty {
                     ContentUnavailableView("Nothing open", systemImage: "clock", description: Text("Modules you open will appear here."))
+                        .listRowBackground(Color.clear)
                 } else {
-                    List(host.recents) { record in
-                        row(record)
-                    }
+                    ForEach(host.recents) { record in row(record) }
                 }
+            } header: {
+                ScreenTitle("Recents")
             }
-            .navigationTitle("Recents")
-            .safeAreaInset(edge: .bottom) {
-                if let problem = host.sessionProblem {
-                    Text(problem).font(.footnote).foregroundStyle(.red).padding()
-                }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if let problem = host.sessionProblem {
+                Text(problem).font(.footnote).foregroundStyle(.red).padding()
             }
         }
     }
