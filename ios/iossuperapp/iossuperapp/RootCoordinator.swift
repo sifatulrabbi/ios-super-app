@@ -558,7 +558,10 @@ import Observation
             return
         }
         guard firstPIN == pin else {
-            state = .pinCreation(workspaceID: workspaceID, phase: .confirm, message: "PINs did not match. Try again.")
+            // Back to Create, as Forgot PIN does: the mistake may have been in either entry, and keeping the first PIN
+            // would make it the only one that can ever be confirmed (ISA-88).
+            firstPIN = nil
+            state = .pinCreation(workspaceID: workspaceID, phase: .create, message: "PINs did not match. Create your PIN again.")
             return
         }
         guard let accountID = activeAccountID else { failSetup(nil); return }
