@@ -78,6 +78,27 @@ struct RootCoordinatorTests {
         #expect(await setup.openCount == 1)
     }
 
+    /// ISA-88's edge: only a real mismatch starts over. An entry that isn't six digits on Confirm is a typing slip, not a
+    /// second PIN, so it stays on Confirm with the first PIN kept, as Forgot PIN does.
+    @Test func malformedConfirmEntryKeepsTheFirstPINAndStaysOnConfirm() async {
+        let setup = StubLocalSetup()
+        let coordinator = RootCoordinator(
+            auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(),
+            bootstrap: StubBootstrap(), setup: setup
+        )
+
+        await coordinator.signIn()
+        await coordinator.submitPIN("004286")
+        await coordinator.submitPIN("0042")
+        #expect(coordinator.state == .pinCreation(
+            workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", phase: .confirm, message: "Enter exactly six digits."
+        ))
+        await coordinator.submitPIN("004286")
+        #expect(coordinator.state == .home(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+        #expect(await setup.createCount == 1)
+        #expect(await setup.lastCreatedPIN == "004286")
+    }
+
     @Test func reLoginToAnAccountWithAPINShowsThePINGateNotHome() async {
         let setup = StubLocalSetup()
         await setup.setStatus(.existingPINRequired(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
