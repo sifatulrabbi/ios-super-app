@@ -30,11 +30,17 @@ final class IOSSuperAppUITests: XCTestCase {
         entry.tap()
         entry.typeText("004287")
         app.buttons["pinSubmit"].tap()
-        XCTAssertTrue(app.staticTexts["PINs did not match. Try again."].exists)
+        // ISA-88: a mismatch starts over at Create, so a new PIN typed twice is the one saved.
+        XCTAssertTrue(app.staticTexts["Create your app PIN"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["PINs did not match. Create your PIN again."].exists)
         XCTAssertFalse(app.staticTexts["Workspace ready"].exists)
 
         entry.tap()
-        entry.typeText("004286")
+        entry.typeText("135790")
+        app.buttons["pinSubmit"].tap()
+        XCTAssertTrue(app.staticTexts["Confirm your app PIN"].waitForExistence(timeout: 5))
+        entry.tap()
+        entry.typeText("135790")
         app.buttons["pinSubmit"].tap()
         XCTAssertTrue(app.staticTexts["Workspace ready"].waitForExistence(timeout: 10))
     }

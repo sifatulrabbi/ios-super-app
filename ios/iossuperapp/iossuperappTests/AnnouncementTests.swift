@@ -85,7 +85,7 @@ struct AnnouncementTests {
         await world.coordinator.submitPIN("004286")
         await world.coordinator.submitPIN("004287")
 
-        #expect(world.announcer.messages == ["Enter exactly six digits.", "PINs did not match. Try again."])
+        #expect(world.announcer.messages == ["Enter exactly six digits.", "PINs did not match. Create your PIN again."])
     }
 
     // MARK: Forgot PIN

@@ -44,7 +44,9 @@ struct RootCoordinatorTests {
         #expect(restartedBootstrap.requestCount == 0)
     }
 
-    @Test func mismatchedPINCannotOpenHomeButConfirmedPINCan() async {
+    /// ISA-88: a mismatch used to keep the first PIN and stay on Confirm, so only that PIN could ever be confirmed. Now
+    /// it starts over at Create, so a new PIN typed twice is the one saved.
+    @Test func mismatchedPINStartsOverAndANewPINTypedTwiceIsSaved() async {
         let setup = StubLocalSetup()
         let coordinator = RootCoordinator(
             auth: StubAuth(), sessions: StubSessions(), installations: StubInstallations(),
@@ -56,11 +58,23 @@ struct RootCoordinatorTests {
         await coordinator.submitPIN("004286")
         #expect(coordinator.state == .pinCreation(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", phase: .confirm, message: nil))
         await coordinator.submitPIN("004287")
-        #expect(coordinator.state != .home(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+        #expect(coordinator.state == .pinCreation(
+            workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", phase: .create, message: "PINs did not match. Create your PIN again."
+        ))
         #expect(await setup.createCount == 0)
+
+        // The first PIN is forgotten: typed now, it's a new first entry, not a confirmation.
         await coordinator.submitPIN("004286")
+        #expect(coordinator.state == .pinCreation(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", phase: .confirm, message: nil))
+        #expect(await setup.createCount == 0)
+
+        // Typo again, then a new PIN typed twice.
+        await coordinator.submitPIN("004287")
+        await coordinator.submitPIN("135790")
+        await coordinator.submitPIN("135790")
         #expect(coordinator.state == .home(workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"))
         #expect(await setup.createCount == 1)
+        #expect(await setup.lastCreatedPIN == "135790")
         #expect(await setup.openCount == 1)
     }
 
@@ -2110,8 +2124,10 @@ private actor StubLocalSetup: LocalSetupServicing {
     func replacePIN(accountID: String, workspaceID: String, pin: String) async throws {
         replacedPINs.append(UnlockRequest(accountID: accountID, workspaceID: workspaceID, pin: pin))
     }
+    var lastCreatedPIN: String?
     func createPIN(accountID: String, workspaceID: String, pin: String) async throws {
         createCount += 1
+        lastCreatedPIN = pin
         if let createError { throw createError }
         if suspendCreate {
             await withCheckedContinuation { continuation in
