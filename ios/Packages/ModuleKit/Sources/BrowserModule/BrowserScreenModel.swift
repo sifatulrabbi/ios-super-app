@@ -425,6 +425,8 @@ import ModuleKit
     private func pageEvent(on tab: BrowserTab) {
         guard !isClosed else { return }
         if tab.id == selectedTabID { syncAddressBar() }
+        // The page can't tell a lost VPN from a site that is down.
+        if tab.failure != nil { connection?.check() }
         tabsChanged()
     }
 

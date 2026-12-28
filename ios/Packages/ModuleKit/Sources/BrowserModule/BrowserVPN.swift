@@ -70,9 +70,13 @@ enum BrowserSettings: ModuleSettingsDefinition {
     /// Advanced by every switch, connect and shutdown, so an answer to an older attempt changes nothing.
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var renewal: Task<Void, Never>?
+    @ObservationIgnored private var checking: Task<Void, Never>?
+    @ObservationIgnored private var isConnecting = false
     @ObservationIgnored private var isShutDown = false
 
     static let renewalRetry = Duration.seconds(60)
+    /// How long a failed check waits before it asks once more: the network is often not back yet when the app is.
+    nonisolated static let checkRetry = Duration.seconds(2)
 
     /// Nonisolated, so the module's nonisolated `init` can build it; it only keeps what it is given.
     nonisolated init(
@@ -102,21 +106,49 @@ enum BrowserSettings: ModuleSettingsDefinition {
     func setVPN(_ on: Bool) {
         guard !isShutDown, on != isVPNOn else { return }
         attempt += 1
+        isConnecting = false
         renewal?.cancel()
+        checking?.cancel()
         state = on ? .connecting : .direct
     }
 
-    /// Gets a proxy and gives it to the VPN engine. Does nothing with the VPN off or already connected.
+    /// Gets a proxy and gives it to the VPN engine. Does nothing with the VPN off, already connected, or connecting.
     func connect() async {
-        guard !isShutDown, blocksPages else { return }
+        guard !isShutDown, blocksPages, !isConnecting else { return }
         attempt += 1
         let mine = attempt
+        isConnecting = true
+        defer { if mine == attempt { isConnecting = false } }
         state = .connecting
         let result = await fetch()
         guard mine == attempt else { return }
         switch result {
         case let .success(proxy): use(proxy)
         case let .failure(error): state = .failed(error)
+        }
+    }
+
+    /// Asks, in the background, whether a connected VPN still works, and renews its login on the way. When it doesn't, the
+    /// VPN's own screen takes the page's place; the page is kept and shows again once the VPN connects.
+    func check() {
+        guard !isShutDown, checking == nil, case .vpn = state else { return }
+        let mine = attempt
+        let sleep = sleep
+        checking = Task { [weak self] in
+            defer { self?.checking = nil }
+            var result = await self?.fetch()
+            if case .failure = result {
+                do { try await sleep(Self.checkRetry) } catch { return }
+                result = await self?.fetch()
+            }
+            guard let self, let result, !Task.isCancelled, mine == self.attempt else { return }
+            switch result {
+            case let .success(proxy): self.use(proxy)
+            case let .failure(error):
+                self.attempt += 1
+                self.renewal?.cancel()
+                self.state = .failed(error)
+            }
         }
     }
 
@@ -178,6 +210,7 @@ enum BrowserSettings: ModuleSettingsDefinition {
         isShutDown = true
         attempt += 1
         renewal?.cancel()
+        checking?.cancel()
         direct?.shutDown()
         vpn?.shutDown()
     }

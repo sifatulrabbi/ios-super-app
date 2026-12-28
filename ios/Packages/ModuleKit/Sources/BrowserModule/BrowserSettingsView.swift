@@ -15,6 +15,7 @@ import ModuleKit
     }
 
     func load() async {
+        connection.check()
         do {
             value = try await settings.value(BrowserSettings.self)
             problem = nil

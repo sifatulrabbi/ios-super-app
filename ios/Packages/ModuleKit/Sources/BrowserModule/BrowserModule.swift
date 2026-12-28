@@ -161,9 +161,13 @@ extension BrowserModule: ShellModuleLifecycle {
         await Self.flush(screen, tabWriter)
     }
 
-    /// The network may be back: a VPN that couldn't connect tries again.
+    /// The network may have changed: a VPN that couldn't connect tries again, and a connected one is checked. Neither is
+    /// waited for: the host cuts a hook short after 5 s, and a connect may take longer. `stop()` ends both.
     public func appWillEnterForeground() async {
-        await Self.connect(connection, screen)
+        let (screen, connection) = (screen, connection)
+        await connection.check()
+        let connecting = Task { await Self.connect(connection, screen) }
+        following.withLock { $0.append(connecting) }
     }
 
     /// Every page but the selected tab's is let go; each keeps its history in memory for when it is shown again.

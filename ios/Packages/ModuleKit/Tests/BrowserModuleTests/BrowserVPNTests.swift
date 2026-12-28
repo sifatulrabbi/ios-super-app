@@ -120,7 +120,7 @@ import ModuleKit
         #expect(await eventually { r.module.connection.state == .failed(.unavailable) })
         r.proxies.automatic = .success(proxy())
         await r.module.appWillEnterForeground()
-        #expect(r.vpn.pages.count == 1)
+        #expect(await eventually { r.vpn.pages.count == 1 })
         await r.module.stop()
     }
 
