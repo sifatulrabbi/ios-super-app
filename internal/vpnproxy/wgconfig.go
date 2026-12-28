@@ -27,12 +27,12 @@ type WireGuardConfig struct {
 }
 
 // ParseWireGuardConfig reads a standard one-peer file that routes all IPv4. Errors name the setting, never its value,
-// since a value may be a private key.
+// since a value may be a private key. A line with no known setting gets only its number: a misplaced key looks like a name.
 func ParseWireGuardConfig(text string) (WireGuardConfig, error) {
 	c := WireGuardConfig{mtu: defaultMTU}
 	section, peers, routesAll := "", 0, false
 	scanner := bufio.NewScanner(strings.NewReader(text))
-	for scanner.Scan() {
+	for number := 1; scanner.Scan(); number++ {
 		line, _, _ := strings.Cut(scanner.Text(), "#")
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -77,11 +77,11 @@ func ParseWireGuardConfig(text string) (WireGuardConfig, error) {
 		case "[peer]persistentkeepalive", "[interface]listenport":
 			// The tunnel sets its own keepalive, and needs no fixed port.
 		default:
-			err = errors.New("not supported")
+			return WireGuardConfig{}, fmt.Errorf("WireGuard config: line %d is not a supported setting", number)
 		}
 		if err != nil {
 			// Not wrapped: strconv and netip quote their input.
-			return WireGuardConfig{}, fmt.Errorf("WireGuard config: %s is invalid or not supported", name)
+			return WireGuardConfig{}, fmt.Errorf("WireGuard config: %s is invalid", name)
 		}
 	}
 	switch {
