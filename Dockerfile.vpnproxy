@@ -1,0 +1,17 @@
+# The Browser's VPN proxy (compose.vpnproxy.yaml). Its own image, so a build problem here never blocks `make deploy`.
+FROM golang:1.27-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/vpnproxy ./cmd/vpnproxy
+COPY internal/proxytoken ./internal/proxytoken
+COPY internal/vpnproxy ./internal/vpnproxy
+RUN CGO_ENABLED=0 go build -o /out/vpnproxy ./cmd/vpnproxy
+
+FROM debian:bookworm-slim
+RUN useradd --system --uid 10001 app
+COPY --from=build /out/vpnproxy /usr/local/bin/vpnproxy
+USER app
+ENV LISTEN_ADDR=0.0.0.0:8436
+EXPOSE 8436
+ENTRYPOINT ["/usr/local/bin/vpnproxy"]

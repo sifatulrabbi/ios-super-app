@@ -22,6 +22,11 @@ services:
       # Forgot PIN: "manual" turns it on, empty turns it off. The HMAC key lives in /data/recovery.key, which the
       # api creates on first start and the admin service reads.
       RECOVERY_DELIVERY: ${RECOVERY_DELIVERY:-manual}
+      # The Browser VPN (compose.vpnproxy.yaml); an empty host turns it off. See "Browser VPN proxy" in the README.
+      BROWSER_PROXY_HOST: ${BROWSER_PROXY_HOST:-}
+      BROWSER_PROXY_PORT: ${BROWSER_PROXY_PORT:-443}
+      BROWSER_PROXY_KEY: ${BROWSER_PROXY_KEY:-}
+      BROWSER_PROXY_USER_IDS: ${BROWSER_PROXY_USER_IDS:-}
     ports:
       - "127.0.0.1:${API_PORT:-8435}:8435"
     volumes:

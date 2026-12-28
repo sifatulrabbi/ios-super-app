@@ -57,7 +57,7 @@ SWAP_IN = set -e; new=/data/.restore-new; old=/data/.restore-old; rm -rf $$new $
 	find $$new -mindepth 1 -maxdepth 1 -exec mv -t /data {} +; \
 	rm -rf $$old
 
-.PHONY: deploy up build backup promote migrate start rollback restore down logs status health need-repo recovery-pending recovery-code verify verify-go verify-modulekit
+.PHONY: deploy up build backup promote migrate start rollback restore down logs status health need-repo recovery-pending recovery-code vpn-up vpn-down vpn-logs verify verify-go verify-modulekit
 
 need-repo:
 	@test -n "$(IMAGE_REPO)" || { echo "Could not read the image name from compose; does .env set WORKOS_CLIENT_ID and WORKOS_API_KEY?" >&2; exit 1; }
@@ -216,6 +216,19 @@ recovery-pending:
 recovery-code:
 	docker compose run --rm admin recovery issue $(if $(filter command line,$(origin USER)),--user '$(USER)') $(if $(INSTALLATION),--installation '$(INSTALLATION)')
 
+# The Browser's VPN proxy, a compose project of its own. Its name is passed here because COMPOSE_PROJECT_NAME in .env
+# would otherwise put it in the api's project.
+VPN_COMPOSE = VPN_UID=$(HOST_IDS) docker compose --project-name $${VPN_PROJECT:-ios-super-app-vpn} --file compose.vpnproxy.yaml
+
+vpn-up:
+	$(VPN_COMPOSE) up --build --detach --wait
+
+vpn-down:
+	$(VPN_COMPOSE) down
+
+vpn-logs:
+	$(VPN_COMPOSE) logs --follow vpnproxy
+
 # The checks GitHub CI used to run, run locally before every PR and again on main after every merge: the Go
 # API (race tests, vet, build, and an image that carries CA certificates) and the ModuleKit package tests.
 # DEVELOPER_DIR picks the full Xcode, since the package tests need its macOS 26 SDK.
@@ -226,6 +239,7 @@ verify-go:
 	go vet ./...
 	go build ./...
 	docker build -t ios-super-app-api:verify .
+	docker build -t ios-super-app-vpn:verify --file Dockerfile.vpnproxy .
 	docker run --rm --entrypoint /bin/sh ios-super-app-api:verify -c 'test -s /etc/ssl/certs/ca-certificates.crt'
 
 verify-modulekit:

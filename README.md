@@ -102,6 +102,23 @@ Always update through `make`. Running `docker compose build` or `docker compose 
 
 `make rollback` swaps `:current` and `:previous` and restarts the api; running it again rolls forward. It does not run migrations. Rolling the code back after a migration is safe because every migration only adds tables, indexes, or nullable (or defaulted) columns, with unique indexes only on tables the same migration creates, a rule `TestEveryMigrationIsAdditive` enforces (see `internal/migrate/sql/README.md`). The older build checks only for the migrations it knows and ignores what newer ones added, and the next `make deploy` finds them already applied. Restore a backup only when the data itself is wrong.
 
+### Browser VPN proxy
+
+The Browser can send its pages through Surfshark (ISA-92). `cmd/vpnproxy` is a CONNECT proxy with WireGuard inside its own process. The tunnel is its only way out, so when it is down pages fail and nothing goes direct. It is a compose project of its own, so `make deploy` and `make rollback` never touch it.
+
+1. In the Surfshark dashboard, open VPN → Manual setup → WireGuard, create a key, and download one location's config. Save it outside the checkout, for example as `~/.config/ios-super-app/wireguard.conf`, and `chmod 600` it: it holds a private key.
+2. Add to `.env`:
+   - `BROWSER_PROXY_KEY`: from `openssl rand -base64 32`. The api signs logins with it and the proxy checks them. Changing it revokes every login.
+   - `WIREGUARD_CONFIG_FILE`: that file's absolute path.
+   - `VPN_REGION`: the location's name, as the app should show it.
+   - `BROWSER_PROXY_HOST`: the public name from step 4. Empty keeps the VPN off.
+   - `BROWSER_PROXY_USER_IDS`: the WorkOS user IDs that may use it, separated by commas. Everyone else gets a 403.
+3. Run `make vpn-up`, then `make vpn-logs`. `"tunnel changed","up":true` should appear within a few seconds. The proxy listens on `127.0.0.1:8436`; set `VPN_PROXY_PORT` to move it.
+4. Publish it with Tailscale Funnel, which ends TLS with a trusted certificate and opens no router port: `tailscale funnel --bg --tls-terminated-tcp=443 tcp://localhost:8436`. The tailnet's policy must allow Funnel. If 443 is taken, use 8443 or 10000 and set `BROWSER_PROXY_PORT`. A Cloudflare Tunnel can't carry CONNECT.
+5. Run `make deploy`, so the api starts handing out logins.
+
+To change region, replace the config file, update `VPN_REGION`, and run `make vpn-down vpn-up`.
+
 ### Off-network smoke test
 
 After the first deploy and after a hostname change, with the MacBook off or off the network:
@@ -144,6 +161,8 @@ Run migration explicitly before starting the API; startup never changes the sche
 `POST /v1/auth/logout` (ISA-44) accepts `Authorization: Bearer <access token>` and `{"installation_id":"..."}`. It stamps that installation's `signed_out_at` (the next bootstrap clears it), a best-effort diagnostic that nothing decides from: a revoked session's access token stays valid until it expires, so a request in flight during sign-out can bootstrap afterwards and clear the stamp, and bootstrap must stay the way to sign in again. Then it revokes the token's WorkOS session with the server-only key through [`POST /user_management/sessions/revoke`](https://workos.com/docs/reference/authkit/session/revoke), using the token's [`sid` claim](https://workos.com/docs/reference/authkit/session-tokens/access-token). It is best effort and idempotent: a verified request returns 200 `{"signed_out":true,"session_revoked":<bool>}` even when WorkOS could not revoke the session (an outage, or a session already over), and a repeat keeps the first stamp. An installation the account never bootstrapped has nothing to stamp, but its session is still revoked. The revoke runs detached from the request with its own five-second limit, so an app that stops waiting does not cancel it. Errors: 401 `unauthorized`, 400 `invalid_request`, 413 `payload_too_large`, 415 `unsupported_media_type`, 503 `service_unavailable` (token verification unavailable), and 500 `internal_error` when the stamp could not be written (the revoke is still attempted). Logs carry only the outcome, the revoke's failure reason (`invalid_session_id`, `timeout`, `transport`, or `status`), and WorkOS's HTTP status, never the token, session ID, user ID, or installation ID. The iOS app calls it on a sign-out the person chose (keeping or erasing data), waits at most three seconds, and signs out whatever the answer. Because it is best effort, nothing may be revoked at all: if verifying the token needs a cold or slow fetch of WorkOS's signing keys that runs past the app's three seconds, the app has already given up, and a request that never arrives revokes nothing (the session then ends when its refresh token does, since the app has forgotten it). There is no per-account limit on logout calls yet: someone holding a valid access token can repeat them until it expires, each making one WorkOS call, the same exposure as the bootstrap's email lookup.
 
 The backend accepts only a WorkOS-signed user session token with the discovered issuer and configured client ID, valid timestamps, and a session ID. The WorkOS session-token example does not include `aud`, so this slice does not require it. JWKS keys are cached for five minutes, so a newly rotated signing key can be rejected until refresh. A real staging sign-in and iPhone demonstration are part of ISA-14 verification.
+
+`POST /v1/browser-proxy/token` (ISA-92) accepts `Authorization: Bearer <access token>` and no body. For a user in `BROWSER_PROXY_USER_IDS` it answers the proxy's `host`, `port` and `username`, a `password` good for 12 hours, and `expires_at`. Anyone else gets 403 `browser_proxy_not_allowed`; with the VPN off it is 503 `browser_proxy_unavailable`.
 
 ## Forgot PIN (ISA-39, ISA-64)
 

@@ -1,0 +1,39 @@
+# The Browser's VPN proxy, a compose project of its own: `make deploy` and `make rollback` never touch it. Run it with
+# `make vpn-up`; see "Browser VPN proxy" in the README. It needs no privileges: WireGuard runs inside the process.
+services:
+  vpnproxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.vpnproxy
+    # The host user that owns the WireGuard file (mode 0600), set by make.
+    user: ${VPN_UID:-10001}
+    environment:
+      BROWSER_PROXY_KEY: ${BROWSER_PROXY_KEY:?Set BROWSER_PROXY_KEY in .env}
+      VPN_REGION: ${VPN_REGION:?Set VPN_REGION in .env}
+      WIREGUARD_CONFIG: /config/wireguard.conf
+    ports:
+      - "127.0.0.1:${VPN_PROXY_PORT:-8436}:8436"
+    volumes:
+      - type: bind
+        source: ${WIREGUARD_CONFIG_FILE:?Set WIREGUARD_CONFIG_FILE in .env}
+        target: /config/wireguard.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/vpnproxy", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+      start_interval: 1s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
