@@ -180,6 +180,28 @@ import ModuleKit
         await ticks.fire()
     }
 
+    @Test(.timeLimit(.minutes(1))) func aRenewalAnsweredAfterTheVPNIsOffChangesNothing() async throws {
+        let (vpn, proxies, ticks) = (FakeVPNEngine(), FakeProxies(), Ticks())
+        let connection = BrowserConnection(direct: FakeBrowserEngine(), vpn: vpn, proxies: proxies, now: { Self.start }, sleep: { _ in
+            await ticks.next()
+            try Task.checkCancellation()
+        })
+        proxies.automatic = .success(proxy())
+        connection.setVPN(true)
+        await connection.connect()
+
+        proxies.automatic = nil
+        await ticks.fire()
+        #expect(await eventually { proxies.pending == 1 })
+        connection.setVPN(false)
+        proxies.answer(.success(proxy("late")))
+        for _ in 0..<50 { await Task.yield() }
+
+        #expect(connection.state == .direct)
+        #expect(vpn.proxies == [proxy()])
+        connection.shutDown()
+    }
+
     @Test(.timeLimit(.minutes(1))) func aVPNThatCantPrepareItsPagesMakesNone() async throws {
         let vpn = FakeVPNEngine()
         vpn.prepareError = CocoaError(.featureUnsupported)
@@ -190,6 +212,29 @@ import ModuleKit
         await connection.connect()
         #expect(connection.state == .failed(.unavailable))
         #expect(throws: BrowserEngineError.noProxy) { try connection.makePage() }
+    }
+
+    /// Through the public `init`, as the app makes it: only it picks the real engines.
+    @Test(.timeLimit(.minutes(1))) func theAppsOwnModuleSendsVPNPagesThroughTheProxyOnTheVPNStore() async throws {
+        let services = try TestServices()
+        let context = services.context(workspaceID: "01J9ZQ3M6V8X0B2C4D5E6F7G9K")
+        try await context.settings.set(.init(vpnEnabled: true), for: BrowserSettings.self)
+        let proxies = FakeProxies()
+        proxies.automatic = .success(proxy())
+        let module = BrowserModule(context: context, proxies: proxies)
+        try await module.start()
+        #expect(await eventually { module.connection.state == .vpn(region: "United States") })
+
+        // In a scope of its own, so nothing holds the store when it is removed below.
+        do {
+            let page = try module.connection.makePage()
+            let store = try #require((page.hostView as? WKWebView)?.configuration.websiteDataStore)
+            #expect(store.identifier == (try BrowserStoreID.uuid(forWorkspaceID: context.account.workspaceID, vpn: true)))
+            #expect(!store.proxyConfigurations.isEmpty, "A VPN page must go through the proxy")
+            page.close()
+        }
+        await module.stop()
+        try await BrowserModule.cleanupExternalData(context.account)
     }
 
     /// A timer the test fires by hand; one tick lets one sleep end.
