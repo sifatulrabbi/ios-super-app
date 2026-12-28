@@ -9,7 +9,10 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sifatulrabbi/ios-super-app/internal/vpnproxy"
@@ -64,4 +67,31 @@ func TestAConnectionWithoutALoginDoesNotLast(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A tunnel that never comes up says so once, and its endpoint is looked up again until it does.
+func TestATunnelThatStaysDownIsReportedOnceAndLookedUpAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var logs bytes.Buffer
+		var up atomic.Bool
+		var lookups atomic.Int32
+		go watchTunnel(ctx, up.Load, func(context.Context) error { lookups.Add(1); return nil }, slog.New(slog.NewTextHandler(&logs, nil)))
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if lookups.Load() < 3 || strings.Count(logs.String(), "the tunnel is down") != 1 {
+			t.Errorf("%d lookups, log: %s", lookups.Load(), logs.String())
+		}
+		up.Store(true)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		before := lookups.Load()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if lookups.Load() != before || !strings.Contains(logs.String(), "up=true") {
+			t.Errorf("%d more lookups with the tunnel up, log: %s", lookups.Load()-before, logs.String())
+		}
+		cancel()
+		synctest.Wait()
+	})
 }

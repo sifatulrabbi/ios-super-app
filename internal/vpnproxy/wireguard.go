@@ -23,6 +23,7 @@ const keepaliveSeconds = 25
 type WireGuard struct {
 	device *device.Device
 	net    *netstack.Net
+	config WireGuardConfig
 }
 
 // OpenWireGuard starts the tunnel. It returns before the first handshake; LastHandshake says when that happened.
@@ -52,10 +53,20 @@ func OpenWireGuard(ctx context.Context, c WireGuardConfig, logger *slog.Logger) 
 		dev.Close()
 		return nil, fmt.Errorf("start WireGuard: %w", err)
 	}
-	return &WireGuard{device: dev, net: stack}, nil
+	return &WireGuard{device: dev, net: stack, config: c}, nil
 }
 
 func (w *WireGuard) Close() { w.device.Close() }
+
+// FindEndpoint looks the endpoint's name up again and moves the tunnel to the answer. The provider can move a server, and
+// WireGuard itself never asks again, so whoever sees the tunnel down calls this.
+func (w *WireGuard) FindEndpoint(ctx context.Context) error {
+	endpoint, err := resolveEndpoint(ctx, w.config.Endpoint)
+	if err != nil {
+		return err
+	}
+	return w.device.IpcSet("public_key=" + w.config.publicKey + "\nupdate_only=true\nendpoint=" + endpoint.String() + "\n")
+}
 
 func (w *WireGuard) LookupHost(ctx context.Context, host string) ([]netip.Addr, error) {
 	found, err := w.net.LookupContextHost(ctx, host)

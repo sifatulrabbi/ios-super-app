@@ -75,7 +75,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	go logTunnelChanges(stop, proxy, logger)
+	go watchTunnel(stop, proxy.Up, tunnel.FindEndpoint, logger)
 	server := newServer(proxy)
 	go func() {
 		<-stop.Done()
@@ -96,19 +96,42 @@ func newServer(handler http.Handler) *http.Server {
 	return server
 }
 
-// logTunnelChanges says when the tunnel comes up or goes down, so a report of "nothing loads" can be read in the log.
-func logTunnelChanges(ctx context.Context, proxy *vpnproxy.Proxy, logger *slog.Logger) {
+// downBeforeLookup is how long the tunnel may be down before its endpoint is looked up again, and between lookups.
+const downBeforeLookup = 30 * time.Second
+
+// watchTunnel logs when the tunnel comes up or goes down, so a report of "nothing loads" can be read in the log. While it
+// stays down it keeps looking the endpoint up again, since the provider may have moved the server, and says so once.
+func watchTunnel(ctx context.Context, isUp func() bool, findEndpoint func(context.Context) error, logger *slog.Logger) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
-	for was := false; ; {
+	was, reported := false, false
+	next := time.Now().Add(downBeforeLookup)
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
-		if up := proxy.Up(); up != was {
-			was = up
+		up := isUp()
+		if up != was {
+			was, reported = up, false
+			next = time.Now().Add(downBeforeLookup)
 			logger.Info("tunnel changed", "up", up)
+		}
+		if up || time.Now().Before(next) {
+			continue
+		}
+		lookup, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := findEndpoint(lookup)
+		cancel()
+		next = time.Now().Add(downBeforeLookup)
+		if reported {
+			continue
+		}
+		reported = true
+		logger.Warn("the tunnel is down; check the WireGuard key, the endpoint and outbound UDP")
+		if err != nil {
+			logger.Warn("could not look the WireGuard endpoint up again", "error", err.Error())
 		}
 	}
 }
