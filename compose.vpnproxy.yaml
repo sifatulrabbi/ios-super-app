@@ -21,6 +21,8 @@ services:
         bind:
           create_host_path: false
     restart: unless-stopped
+    # The proxy faces the internet and shares Docker's memory with the api: a flood may end the proxy, not the api.
+    mem_limit: 512m
     healthcheck:
       test: ["CMD", "/usr/local/bin/vpnproxy", "healthcheck"]
       interval: 30s

@@ -76,7 +76,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	go logTunnelChanges(stop, proxy, logger)
-	server := &http.Server{Handler: proxy, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
+	server := newServer(proxy)
 	go func() {
 		<-stop.Done()
 		_ = server.Close()
@@ -86,6 +86,14 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// newServer bounds what a client without a login can hold: a request is read within 10 s and then the connection ends.
+// Only CONNECT needs a lasting connection, and the proxy takes that one over with limits of its own.
+func newServer(handler http.Handler) *http.Server {
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, MaxHeaderBytes: 16 * 1024}
+	server.SetKeepAlivesEnabled(false)
+	return server
 }
 
 // logTunnelChanges says when the tunnel comes up or goes down, so a report of "nothing loads" can be read in the log.
