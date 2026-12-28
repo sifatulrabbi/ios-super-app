@@ -177,19 +177,26 @@ func (p *Proxy) dial(ctx context.Context, target string) (net.Conn, int, string)
 	} else if addresses, err = p.Tunnel.LookupHost(ctx, host); err != nil {
 		return nil, http.StatusBadGateway, "lookup_failed"
 	}
-	status, reason := http.StatusForbidden, "destination_not_allowed"
+	var public []netip.Addr
 	for _, address := range addresses {
-		address = address.Unmap()
-		if !allowed(address) {
-			continue
+		if address = address.Unmap(); allowed(address) {
+			public = append(public, address)
 		}
-		conn, err := p.Tunnel.DialTCP(ctx, netip.AddrPortFrom(address, uint16(port)))
+	}
+	if len(public) == 0 {
+		return nil, http.StatusForbidden, "destination_not_allowed"
+	}
+	deadline, _ := ctx.Deadline()
+	for i, address := range public {
+		// An equal share of the time left, so an address that never answers leaves some for the next.
+		attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(public)-i))
+		conn, err := p.Tunnel.DialTCP(attempt, netip.AddrPortFrom(address, uint16(port)))
+		cancel()
 		if err == nil {
 			return conn, 0, ""
 		}
-		status, reason = http.StatusBadGateway, "dial_failed"
 	}
-	return nil, status, reason
+	return nil, http.StatusBadGateway, "dial_failed"
 }
 
 // Ranges that are neither private nor loopback to netip, yet aren't the public internet: "this network", carrier NAT
