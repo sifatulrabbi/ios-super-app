@@ -260,6 +260,61 @@ extension BrowserWebKitStoreTests {
         try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa86", workspaceID: workspaceID))
     }
 
+    /// ISA-92: a VPN page is on a store that has the proxy, in Lockdown Mode; a regular page has neither. A renewed login
+    /// reaches the store that is already open.
+    @Test(.timeLimit(.minutes(1))) func aVPNPageHasTheProxyAndLockdownModeAndARegularPageHasNeither() async throws {
+        let workspaceID = try ULID.new()
+        let regular = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID))
+        let vpn = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID, vpn: true), isVPN: true)
+        vpn.use(vpnLogin("one"))
+        // In a block of its own, so nothing here still holds a web view (and with it a store) at the cleanup below.
+        do {
+            let page = try regular.makePage()
+            let webView = try #require(page.hostView as? WKWebView)
+            #expect(webView.configuration.websiteDataStore.proxyConfigurations.isEmpty)
+            #expect(!webView.configuration.defaultWebpagePreferences.isLockdownModeEnabled)
+
+            let vpnPage = try vpn.makePage()
+            let vpnWebView = try #require(vpnPage.hostView as? WKWebView)
+            #expect(vpnWebView.configuration.defaultWebpagePreferences.isLockdownModeEnabled)
+            #expect(vpnWebView.configuration.websiteDataStore.identifier == vpn.storeID)
+            #expect(vpnWebView.configuration.websiteDataStore.proxyConfigurations.count == 1)
+            vpn.use(vpnLogin("two"))
+            #expect(vpnWebView.configuration.websiteDataStore.proxyConfigurations.count == 1)
+        }
+        regular.shutDown()
+        vpn.shutDown()
+        try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa92", workspaceID: workspaceID))
+    }
+
+    /// ISA-92: Clear Data and the account erase remove the VPN store too, after a page used it through a proxy (here one
+    /// that refuses the connection, so nothing leaves the simulator).
+    @Test(.timeLimit(.minutes(1))) func theCleanupRemovesAVPNStoreAPageHasUsed() async throws {
+        let workspaceID = try ULID.new()
+        let vpn = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID, vpn: true), isVPN: true)
+        vpn.use(vpnLogin("one"))
+        let page = try vpn.makePage()
+        var failed = false
+        page.onEvent = { if case .failed = $0 { failed = true } }
+        page.load(try #require(URL(string: "http://example.test/")))
+        #expect(await browserWait { failed }, "The dead proxy failed the load")
+        do {
+            let store = WKWebsiteDataStore(forIdentifier: vpn.storeID)
+            let cookie = try #require(HTTPCookie(properties: [.name: "isa92", .value: "kept", .domain: "example.test", .path: "/", .expires: Date().addingTimeInterval(3_600)]))
+            await store.httpCookieStore.setCookie(cookie)
+            #expect(await cookies(in: store, named: "isa92").count == 1)
+        }
+        #expect(await identifiers().contains(vpn.storeID))
+
+        vpn.shutDown()
+        try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa92", workspaceID: workspaceID))
+        #expect(await !identifiers().contains(vpn.storeID))
+    }
+
+    private func vpnLogin(_ password: String) -> BrowserProxy {
+        BrowserProxy(host: "127.0.0.1", port: 1, username: "phone", password: password, expiresAt: .distantFuture, region: "")
+    }
+
     /// ISA-86: Back from a tab's first page shows its home screen and keeps the real page alive with what it showed;
     /// forward shows that same page again without loading anything.
     @Test(.timeLimit(.minutes(1))) func aTabSentHomeKeepsItsPageAndForwardShowsItAgain() async throws {

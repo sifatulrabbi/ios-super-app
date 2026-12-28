@@ -33,11 +33,6 @@ struct ContentView: View {
         }
         #endif
         let rootURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalStore", isDirectory: true)
-        let host = ModuleHost(registry: AppModules.registry(), loggerSubsystem: Bundle.main.bundleIdentifier ?? "iossuperapp", systemNotifications: UserNotificationsAdapter())
-        _host = State(initialValue: host)
-        let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
-        ModuleHostDiagnostics.connect(host, to: diagnostics.log)
-        _diagnostics = State(initialValue: diagnostics)
         let installations = KeychainInstallationStore()
         let authSession = AuthSession(
             auth: WorkOSAuthProvider(),
@@ -46,6 +41,11 @@ struct ContentView: View {
             bootstrap: HTTPBootstrapClient(),
             serverLogout: HTTPServerLogoutClient(apiURL: AppConfiguration.apiURL)
         )
+        let host = ModuleHost(registry: AppModules.registry(AppModules.Options(browserProxies: HTTPBrowserProxyProvider(authSession: authSession, apiURL: AppConfiguration.apiURL))), loggerSubsystem: Bundle.main.bundleIdentifier ?? "iossuperapp", systemNotifications: UserNotificationsAdapter())
+        _host = State(initialValue: host)
+        let diagnostics = DiagnosticsService(host: host, rootURL: rootURL)
+        ModuleHostDiagnostics.connect(host, to: diagnostics.log)
+        _diagnostics = State(initialValue: diagnostics)
         let coordinator = RootCoordinator(
             authSession: authSession,
             setup: LocalAccountSetupService(rootURL: rootURL, credentialStore: KeychainPINCredentialStore()),

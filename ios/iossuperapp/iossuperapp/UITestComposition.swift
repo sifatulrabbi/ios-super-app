@@ -4,6 +4,7 @@ import Observation
 import Synchronization
 import ModuleKit
 import ModuleHost
+import BrowserModule
 #if FIXTURE_MODULE
 import FixtureModule
 #endif
@@ -23,6 +24,7 @@ import FixtureModule
 /// start in the workspace, so the real migrator brings it to the current version on that start (ISA-46).
 /// `-ui-test-fixture-cleanup failOnce` gives the fixture an external cleanup that throws the first time it runs in the
 /// launch (ISA-68).
+/// The Browser's VPN is never available: turning it on shows the screen that says so (ISA-92).
 /// Forgot PIN always uses `FixturePINRecovery`: the code 123456 verifies, any other is incorrect.
 @MainActor enum UITestComposition {
     /// `routes` is the app's one notification route, so a tap held here is the one the shell's Home takes.
@@ -32,6 +34,7 @@ import FixtureModule
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let rootURL = base.appendingPathComponent("LocalStore", isDirectory: true)
         var options = AppModules.Options()
+        options.browserProxies = FixtureBrowserProxies()
         #if FIXTURE_MODULE
         if let raw = value(after: "-ui-test-fixture-start", in: arguments), let behavior = FixtureModule.StartScript.Behavior(rawValue: raw) {
             options.fixtureStart = behavior
@@ -143,6 +146,10 @@ import FixtureModule
 
 /// Stands in for a broken release migration: `-ui-test-shell-migration-fails` registers one that always throws.
 private nonisolated struct FailingMigration: Error {}
+
+private struct FixtureBrowserProxies: BrowserProxyProvider {
+    func connect() async throws -> BrowserProxy { throw BrowserProxyError.unavailable }
+}
 
 /// What `-ui-test-fixture-cleanup failOnce` throws the first time.
 struct FixtureCleanupFailed: Error {}

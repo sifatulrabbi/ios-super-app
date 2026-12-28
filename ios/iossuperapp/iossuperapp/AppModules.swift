@@ -12,6 +12,8 @@ import FixtureModule
 enum AppModules {
     /// Plain settings, built as the default argument of the nonisolated `entries(_:)`, so not main-actor state.
     nonisolated struct Options {
+        /// Gets the Browser its VPN proxy (ISA-92); without one the VPN is never available.
+        var browserProxies: (any BrowserProxyProvider)?
         #if FIXTURE_MODULE
         var fixtureStart: FixtureModule.StartScript.Behavior = .succeed
         /// The fixture keeps nothing outside its folder, so it has no cleanup; UI tests can give it one to drive the
@@ -22,11 +24,11 @@ enum AppModules {
 
     /// The product modules every build ships, Release included. Keep this free of `#if`, so a test in any build proves
     /// what Release gets.
-    nonisolated static func shippedEntries() -> [ModuleEntry] {
+    nonisolated static func shippedEntries(browserProxies: (any BrowserProxyProvider)? = nil) -> [ModuleEntry] {
         [
             // The Browser's per-account WebKit store lives outside its storage root, so Clear Data and the account erase
             // remove it through its cleanup (ISA-74).
-            ModuleEntry(descriptor: BrowserModule.descriptor, storageMigration: nil, cleanupExternalData: BrowserModule.cleanupExternalData) { BrowserModule(context: $0) },
+            ModuleEntry(descriptor: BrowserModule.descriptor, storageMigration: nil, cleanupExternalData: BrowserModule.cleanupExternalData) { BrowserModule(context: $0, proxies: browserProxies) },
             // Notes keeps everything under its storage root, so it has no external cleanup.
             ModuleEntry(descriptor: NotesModule.descriptor, storageMigration: NotesModule.storageMigration, cleanupExternalData: nil) { NotesModule(context: $0) },
         ]
@@ -34,7 +36,7 @@ enum AppModules {
 
     /// `shippedEntries()`, plus the fixture in Debug.
     nonisolated static func entries(_ options: Options = Options()) -> [ModuleEntry] {
-        var entries = shippedEntries()
+        var entries = shippedEntries(browserProxies: options.browserProxies)
         #if FIXTURE_MODULE
         let script = FixtureModule.StartScript(options.fixtureStart)
         entries.append(ModuleEntry(descriptor: FixtureModule.descriptor, storageMigration: FixtureModule.storageMigration, cleanupExternalData: options.fixtureCleanup) { FixtureModule(context: $0, script: script) })
