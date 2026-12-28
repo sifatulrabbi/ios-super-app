@@ -17,10 +17,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sifatulrabbi/ios-super-app/internal/proxytoken"
 )
 
 var (
-	testKey = bytes.Repeat([]byte{7}, MinKeyBytes)
+	testKey = bytes.Repeat([]byte{7}, proxytoken.MinKeyBytes)
 	testNow = time.Unix(1_800_000_000, 0)
 )
 
@@ -119,7 +121,7 @@ func connect(t *testing.T, proxy, target, password string) (net.Conn, *bufio.Rea
 	return c, br, resp
 }
 
-func goodToken() string { return IssueToken(testKey, testNow.Add(time.Hour)) }
+func goodToken() string { return proxytoken.Issue(testKey, testNow.Add(time.Hour)) }
 
 func TestConnectRelaysThroughTheTunnel(t *testing.T) {
 	tunnel, addr, _ := setup(t)
@@ -153,8 +155,8 @@ func TestABadLoginIsChallengedAndNothingIsDialed(t *testing.T) {
 	for name, password := range map[string]string{
 		"none":      "",
 		"garbage":   "nope",
-		"other key": IssueToken(bytes.Repeat([]byte{8}, MinKeyBytes), testNow.Add(time.Hour)),
-		"expired":   IssueToken(testKey, testNow),
+		"other key": proxytoken.Issue(bytes.Repeat([]byte{8}, proxytoken.MinKeyBytes), testNow.Add(time.Hour)),
+		"expired":   proxytoken.Issue(testKey, testNow),
 	} {
 		t.Run(name, func(t *testing.T) {
 			tunnel, addr, _ := setup(t)
@@ -247,7 +249,7 @@ func TestFailuresAreAnswered(t *testing.T) {
 
 func TestATunnelClosesWhenItsTokenExpires(t *testing.T) {
 	_, addr, _ := setup(t)
-	_, br, resp := connect(t, addr, "site.example:443", IssueToken(testKey, testNow.Add(time.Second)))
+	_, br, resp := connect(t, addr, "site.example:443", proxytoken.Issue(testKey, testNow.Add(time.Second)))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
@@ -296,17 +298,6 @@ func TestAbsoluteURLRequestsAreNotForwarded(t *testing.T) {
 	}
 	if dialed, lookups := tunnel.seen(); len(dialed)+len(lookups) != 0 {
 		t.Fatalf("dialed %v, looked up %v", dialed, lookups)
-	}
-}
-
-func TestTokenRejectsAChangedExpiry(t *testing.T) {
-	parts := strings.Split(goodToken(), ".")
-	parts[1] = "9999999999"
-	if _, err := VerifyToken(testKey, strings.Join(parts, "."), testNow); !errors.Is(err, ErrTokenInvalid) {
-		t.Fatalf("got %v", err)
-	}
-	if expires, err := VerifyToken(testKey, goodToken(), testNow); err != nil || !expires.Equal(testNow.Add(time.Hour)) {
-		t.Fatalf("got %v, %v", expires, err)
 	}
 }
 

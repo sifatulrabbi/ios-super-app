@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sifatulrabbi/ios-super-app/internal/proxytoken"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -124,7 +125,7 @@ func TestTheProxyBrowsesThroughARealWireGuardTunnel(t *testing.T) {
 	}
 	server := httptest.NewServer(p)
 	defer server.Close()
-	addr, token := server.Listener.Addr().String(), IssueToken(testKey, time.Now().Add(time.Hour))
+	addr, token := server.Listener.Addr().String(), proxytoken.Issue(testKey, time.Now().Add(time.Hour))
 
 	_, br, resp := connect(t, addr, "only-in-tunnel.example:443", token)
 	if resp.StatusCode != 200 {

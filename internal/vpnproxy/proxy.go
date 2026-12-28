@@ -1,3 +1,5 @@
+// Package vpnproxy is the Browser's VPN proxy (ISA-92): an HTTP CONNECT proxy whose only way out is a Tunnel. It has
+// no other dialer, so when the tunnel is down traffic stops instead of leaving through the host's own network.
 package vpnproxy
 
 import (
@@ -14,6 +16,8 @@ import (
 	"net/netip"
 	"strconv"
 	"time"
+
+	"github.com/sifatulrabbi/ios-super-app/internal/proxytoken"
 )
 
 // StaleAfter is how old the last WireGuard handshake may be. A tunnel with keepalives shakes hands about every two
@@ -48,7 +52,7 @@ type Config struct {
 type Proxy struct{ Config }
 
 func New(c Config) (*Proxy, error) {
-	if len(c.Key) < MinKeyBytes {
+	if len(c.Key) < proxytoken.MinKeyBytes {
 		return nil, errors.New("proxy key is too short")
 	}
 	if c.Tunnel == nil || c.Clock == nil || c.Logger == nil {
@@ -70,7 +74,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *Proxy) status(w http.ResponseWriter, r *http.Request) {
 	_, password, _ := r.BasicAuth()
-	if _, err := VerifyToken(p.Key, password, p.Clock()); err != nil {
+	if _, err := proxytoken.Verify(p.Key, password, p.Clock()); err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -101,7 +105,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	defer client.Close()
 	limit := &io.LimitedReader{R: buffered.Reader, N: maxHeaderBytes}
 	fromClient := bufio.NewReader(limit)
-	expires, err := VerifyToken(p.Key, proxyPassword(r), p.Clock())
+	expires, err := proxytoken.Verify(p.Key, proxyPassword(r), p.Clock())
 	if err != nil {
 		if !reply(client, http.StatusProxyAuthRequired, challenge) {
 			return
@@ -110,7 +114,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		if r, err = http.ReadRequest(fromClient); err != nil || r.Method != http.MethodConnect {
 			return
 		}
-		if expires, err = VerifyToken(p.Key, proxyPassword(r), p.Clock()); err != nil {
+		if expires, err = proxytoken.Verify(p.Key, proxyPassword(r), p.Clock()); err != nil {
 			reply(client, http.StatusProxyAuthRequired, challenge+"Connection: close\r\n")
 			return
 		}
