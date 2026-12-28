@@ -29,7 +29,9 @@ struct BrowserView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if model.showingTabs {
+        if model.isBlocked, let connection = model.connection {
+            BrowserVPNScreen(model: model, state: connection.state)
+        } else if model.showingTabs {
             BrowserTabsWindow(model: model)
         } else if model.isAtHome {
             homeScreen
@@ -42,7 +44,7 @@ struct BrowserView: View {
     private var barButtons: [ShellBarButton] {
         let model = model
         let newTab = ShellBarButton(id: "browserNewTab", systemImage: "plus", label: "New Tab", isEnabled: model.canOpenTab) { model.openTab() }
-        if model.showingTabs { return [newTab] }
+        if model.showingTabs, !model.isBlocked { return [newTab] }
         let count = model.tabs.count
         return [
             ShellBarButton(id: "browserInfo", systemImage: "info.circle", label: "Page address", isEnabled: model.canShowInfo) { model.showInfo() },
@@ -145,6 +147,33 @@ struct BrowserView: View {
             model.wantsAddressFocus = false
             searchFocused = true
         }
+    }
+}
+
+/// In place of the whole Browser while the VPN is on but not connected. Nothing loads until it connects, or until the user
+/// chooses the regular internet.
+struct BrowserVPNScreen: View {
+    let model: BrowserScreenModel
+    let state: BrowserConnection.State
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if case let .failed(error) = state {
+                Text(error == .notAllowed ? "This account can't use the VPN." : "The VPN isn't available right now.")
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("browserVPNProblem")
+                Button("Try again") { Task { await model.retryVPN() } }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("browserVPNRetry")
+                Button("Turn off VPN and use regular internet") { Task { await model.useRegularInternet() } }
+                    .accessibilityIdentifier("browserVPNTurnOff")
+            } else {
+                ProgressView("Connecting to the VPN…")
+                    .accessibilityIdentifier("browserVPNConnecting")
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

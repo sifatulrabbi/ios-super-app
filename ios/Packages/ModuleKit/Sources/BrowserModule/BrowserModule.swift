@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import ModuleKit
+import Synchronization
 
 /// A web browser (ISA-74, B1; tabs ISA-75, B2). Each account browses on its own persistent WebKit data store, derived from
 /// its workspace ID (`BrowserStoreID`), so cookies and logins are never shared between accounts. The store lives with
@@ -32,8 +33,13 @@ public final class BrowserModule: ShellModule {
     }
 
     private let context: ModuleContext
-    /// The account's engine, or nil when the workspace ID isn't a ULID and so names no store; `start()` then fails.
+    /// The account's engine for the regular internet, or nil when the workspace ID isn't a ULID and so names no store;
+    /// `start()` then fails.
     let engine: (any BrowserEngine)?
+    /// The regular internet or the VPN (ISA-92): what the screen really makes pages with.
+    let connection: BrowserConnection
+    /// Follows the VPN setting while the module runs, and the connect a start or a switch began.
+    private let following = Mutex<[Task<Void, Never>]>([])
     /// The tabs file. Internal so tests can see it opened and closed.
     let repository: any BrowserTabRepository
     /// The one writer every screen model saves through, so a model made after a Recents close reads what the closed one
@@ -46,11 +52,15 @@ public final class BrowserModule: ShellModule {
 
     /// Builds nothing heavy and touches no files: the host builds one instance per start attempt. Deriving the store ID is
     /// pure and cheap; the engine opens the store only when the first page needs it, and the tabs file opens in `start()`.
-    public convenience init(context: ModuleContext) {
+    /// `proxies` gets the account its VPN proxy; without one the VPN is never available.
+    public convenience init(context: ModuleContext, proxies: (any BrowserProxyProvider)? = nil) {
         let storeID = try? BrowserStoreID.uuid(forWorkspaceID: context.account.workspaceID)
+        let vpnStoreID = try? BrowserStoreID.uuid(forWorkspaceID: context.account.workspaceID, vpn: true)
         self.init(
             context: context,
             engine: storeID.map { WebKitBrowserEngine(storeID: $0) },
+            vpnEngine: vpnStoreID.map { WebKitBrowserEngine(storeID: $0, isVPN: true) },
+            proxies: proxies,
             repository: SQLiteBrowserTabRepository(directory: context.storage.rootURL, logger: context.logger)
         )
     }
@@ -59,19 +69,30 @@ public final class BrowserModule: ShellModule {
     init(
         context: ModuleContext,
         engine: (any BrowserEngine)?,
+        vpnEngine: (any BrowserVPNEngine)? = nil,
+        proxies: (any BrowserProxyProvider)? = nil,
         repository: any BrowserTabRepository,
         liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
         tabLimit: Int = BrowserScreenModel.defaultTabLimit
     ) {
         self.context = context
         self.engine = engine
+        let connection = BrowserConnection(direct: engine, vpn: vpnEngine, proxies: proxies)
+        self.connection = connection
         self.repository = repository
         let logger = context.logger
         let writer = BrowserTabWriter(repository: repository, reportSaveFailure: { error in logger.error(BrowserTabWriter.saveFailureMessage(error)) })
         tabWriter = writer
         let shell = context.shell
+        let settings = context.settings
         screen = SessionScreenModel(
-            make: { _ in BrowserScreenModel(engine: engine, writer: writer, shell: shell, liveLimit: liveLimit, tabLimit: tabLimit) },
+            make: { _ in BrowserScreenModel(engine: connection, writer: writer, shell: shell, connection: connection, useRegularInternet: {
+                do {
+                    try await settings.update(BrowserSettings.self) { $0.vpnEnabled = false }
+                } catch {
+                    logger.error("Turning the VPN off could not be saved")
+                }
+            }, liveLimit: liveLimit, tabLimit: tabLimit) },
             willDrop: { model in
                 await model.flush()
                 model.close()
@@ -84,17 +105,47 @@ public final class BrowserModule: ShellModule {
     public func start() async throws {
         guard engine != nil else { throw BrowserStoreIDError.invalidWorkspaceID }
         try await repository.open()
+        // Listening before reading, so a change in between isn't missed.
+        let changes = context.settings.changes(BrowserSettings.self)
+        let vpnOn = try await context.settings.value(BrowserSettings.self).vpnEnabled
         try Task.checkCancellation()
+        // Set before the start ends, so no page is ever made the wrong way; connecting must not hold the start back.
+        await connection.setVPN(vpnOn)
+        follow(changes)
         context.logger.info("Browser started")
     }
 
     /// Saves the tabs and closes every page (its model's `willDrop`), then shuts the engine down, which lets the store go so
     /// the cleanup can remove it, then closes the tabs file. Safe without a start, after a failed one, and when repeated.
     public func stop() async {
+        for task in following.withLock({ tasks in defer { tasks = [] }; return tasks }) { task.cancel() }
         await screen.drop()
-        await engine?.shutDown()
+        await connection.shutDown()
         await repository.close()
         context.logger.info("Browser stopped")
+    }
+
+    private func follow(_ changes: AsyncStream<BrowserSettings.Value>) {
+        let (screen, connection) = (screen, connection)
+        let watching = Task { @MainActor in
+            // Connecting runs beside this loop, so turning the VPN off never waits for the network.
+            var connecting = Task { await Self.connect(connection, screen) }
+            for await value in changes {
+                guard value.vpnEnabled != connection.isVPNOn else { continue }
+                connecting.cancel()
+                screen.current?.releaseAllPages()
+                connection.setVPN(value.vpnEnabled)
+                connecting = Task { await Self.connect(connection, screen) }
+            }
+            connecting.cancel()
+        }
+        following.withLock { $0 = [watching] }
+    }
+
+    /// Connects the VPN if it is on and isn't connected, then shows the selected tab.
+    @MainActor private static func connect(_ connection: BrowserConnection, _ screen: SessionScreenModel<BrowserScreenModel>) async {
+        await connection.connect()
+        screen.current?.preparePage()
     }
 
     @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
@@ -108,6 +159,11 @@ extension BrowserModule: ShellModuleLifecycle {
     /// stop's `close()` of the file comes only after it.
     public func appDidEnterBackground() async {
         await Self.flush(screen, tabWriter)
+    }
+
+    /// The network may be back: a VPN that couldn't connect tries again.
+    public func appWillEnterForeground() async {
+        await Self.connect(connection, screen)
     }
 
     /// Every page but the selected tab's is let go; each keeps its history in memory for when it is shown again.
@@ -127,5 +183,11 @@ extension BrowserModule: ShellModuleLifecycle {
 
     @MainActor private static func releaseHiddenPages(_ screen: SessionScreenModel<BrowserScreenModel>) {
         screen.current?.releaseHiddenPages()
+    }
+}
+
+extension BrowserModule: ShellModuleSettingsUI {
+    @MainActor public func makeSettingsView() -> AnyView {
+        AnyView(BrowserSettingsView(model: BrowserSettingsModel(settings: context.settings, connection: connection)))
     }
 }

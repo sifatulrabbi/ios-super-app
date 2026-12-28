@@ -35,7 +35,7 @@ public enum BrowserCleanupError: Error, Equatable, Sendable {
     case storeStillInUse
 }
 
-/// Removes an account's Browser store, for Clear Data and the account erase. "No such store" is success, judged from
+/// Removes an account's two Browser stores (regular and VPN), for Clear Data and the account erase. "No such store" is success, judged from
 /// WebKit's list of stores rather than its error (an unknown-error code with only a description). WebKit refuses to
 /// remove a store a `WKWebView` still holds, and a released one can take a moment to let go, so a failed removal is
 /// tried again after a short wait: six tries in about 4 s, far inside the shell's 30 s limit. Cancellation (the shell's
@@ -51,7 +51,16 @@ struct BrowserStoreCleanup: Sendable {
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     func run(for account: AccountContext) async throws {
-        let id = try BrowserStoreID.uuid(forWorkspaceID: account.workspaceID)
+        let ids = [try BrowserStoreID.uuid(forWorkspaceID: account.workspaceID), try BrowserStoreID.uuid(forWorkspaceID: account.workspaceID, vpn: true)]
+        // One that can't be removed doesn't keep the other.
+        var failure: BrowserCleanupError?
+        for id in ids {
+            do { try await remove(id) } catch let error as BrowserCleanupError { failure = error }
+        }
+        if let failure { throw failure }
+    }
+
+    private func remove(_ id: UUID) async throws {
         for attempt in 0...Self.retryDelays.count {
             if attempt > 0 { try await sleep(Self.retryDelays[attempt - 1]) }
             try Task.checkCancellation()

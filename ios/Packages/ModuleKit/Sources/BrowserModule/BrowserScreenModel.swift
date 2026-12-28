@@ -41,6 +41,10 @@ import ModuleKit
     @ObservationIgnored private let engine: (any BrowserEngine)?
     @ObservationIgnored private let writer: BrowserTabWriter
     @ObservationIgnored private let shell: ShellInteraction
+    /// The VPN switch behind `engine`; nil in tests that don't need it.
+    @ObservationIgnored let connection: BrowserConnection?
+    /// Turns the VPN off for good, from the screen that says it isn't available.
+    @ObservationIgnored let useRegularInternet: () async -> Void
     @ObservationIgnored let liveLimit: Int
     @ObservationIgnored let tabLimit: Int
 
@@ -78,6 +82,8 @@ import ModuleKit
         engine: (any BrowserEngine)?,
         writer: BrowserTabWriter,
         shell: ShellInteraction,
+        connection: BrowserConnection? = nil,
+        useRegularInternet: @escaping () async -> Void = {},
         liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
         tabLimit: Int = BrowserScreenModel.defaultTabLimit,
         makeTabID: @escaping () throws -> String = ULID.new
@@ -86,6 +92,8 @@ import ModuleKit
         self.engine = engine
         self.writer = writer
         self.shell = shell
+        self.connection = connection
+        self.useRegularInternet = useRegularInternet
         self.liveLimit = max(1, liveLimit)
         self.tabLimit = max(1, tabLimit)
     }
@@ -96,23 +104,25 @@ import ModuleKit
     var page: (any BrowserPage)? { selectedTab?.page }
     var state: BrowserPageState { selectedTab?.state ?? BrowserPageState() }
     var failure: BrowserLoadFailure? { selectedTab?.failure }
-    var canOpenTab: Bool { loadState == .ready && !isClosed && tabs.count < tabLimit }
+    /// The VPN is on but not connected: its own screen shows instead of the Browser, and nothing loads.
+    var isBlocked: Bool { connection?.blocksPages ?? false }
+    var canOpenTab: Bool { loadState == .ready && !isClosed && !isBlocked && tabs.count < tabLimit }
     /// The selected tab shows the home screen.
     var isAtHome: Bool { selectedTab?.isAtHome ?? false }
     /// The selected tab shows its page rather than home.
     private var isOffHome: Bool { selectedTab.map { !$0.isAtHome } ?? false }
     /// The page shows: not at home, not in the tabs window.
-    private var isShowingPage: Bool { !isClosed && !showingTabs && isOffHome }
+    private var isShowingPage: Bool { !isClosed && !isBlocked && !showingTabs && isOffHome }
     /// The "i" button: the page's address to copy or edit.
     var canShowInfo: Bool { isShowingPage }
     var canReload: Bool { isShowingPage && state.url != nil }
     /// Stop instead of Reload, and the progress line, while the page on show loads.
     var showsLoading: Bool { isShowingPage && state.isLoading }
-    var canShowTabs: Bool { loadState == .ready && !isClosed }
-    var canGoBack: Bool { !isClosed && (showingTabs || isOffHome) }
+    var canShowTabs: Bool { loadState == .ready && !isClosed && !isBlocked }
+    var canGoBack: Bool { !isClosed && !isBlocked && (showingTabs || isOffHome) }
     /// Off home, only the live page's own forward entry counts: with no page (none could be made), forward does nothing.
     var canGoForward: Bool {
-        guard !isClosed, !showingTabs, let tab = selectedTab else { return false }
+        guard !isClosed, !isBlocked, !showingTabs, let tab = selectedTab else { return false }
         return tab.isAtHome ? tab.hasPageToShow : tab.page?.state.canGoForward == true
     }
 
@@ -246,6 +256,19 @@ import ModuleKit
         for tab in tabs where tab.id != selectedTabID { tab.release() }
     }
 
+    /// "Try again" on the VPN's own screen.
+    func retryVPN() async {
+        await connection?.connect()
+        preparePage()
+    }
+
+    /// Before the VPN switches: every page is let go, keeping its history, so none stays on the old way out.
+    func releaseAllPages() {
+        guard !isClosed else { return }
+        showingInfo = false
+        for tab in tabs { tab.release() }
+    }
+
     /// A new blank tab, not yet in the list; nil when no ID can be made.
     private func makeBlankTab() -> BrowserTab? {
         guard let id = try? makeTabID() else { return nil }
@@ -261,7 +284,7 @@ import ModuleKit
     /// page within `liveLimit`, then makes its page if it has none. Letting go comes first, so there are never more than
     /// `liveLimit` web views, not even while the new one is made.
     private func show(_ tab: BrowserTab) {
-        guard !isClosed, !pageUnavailable else { return }
+        guard !isClosed, !isBlocked, !pageUnavailable else { return }
         showCounter += 1
         tab.lastShown = showCounter
         var others = tabs.filter { $0.page != nil && $0.id != tab.id }.sorted { $0.lastShown < $1.lastShown }
@@ -288,7 +311,7 @@ import ModuleKit
     /// WebKit drops the page's forward list and Back revisits the page left behind. A refused scheme leaves the page as it
     /// is and says why.
     func submitAddress() {
-        guard !isClosed, let tab = selectedTab else { return }
+        guard !isClosed, !isBlocked, let tab = selectedTab else { return }
         switch BrowserAddress.resolve(addressDraft) {
         case .empty:
             return
@@ -338,7 +361,7 @@ import ModuleKit
 
     /// The shell's Back; see the type's notes.
     func goBack() {
-        guard !isClosed else { return }
+        guard !isClosed, !isBlocked else { return }
         if showingTabs {
             hideTabs()
             return

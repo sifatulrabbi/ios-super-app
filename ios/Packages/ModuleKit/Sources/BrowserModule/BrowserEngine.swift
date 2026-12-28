@@ -60,6 +60,8 @@ struct BrowserHistory {
 enum BrowserEngineError: Error, Equatable {
     /// `shutDown()` ran: the module stopped, and no page may reopen the account's store.
     case shutDown
+    /// The VPN is on and there is no proxy to send pages through.
+    case noProxy
 }
 
 /// Makes pages on the account's data store. Built in the module's `init`, so it holds only the store's identifier until
@@ -68,4 +70,10 @@ enum BrowserEngineError: Error, Equatable {
     func makePage() throws -> any BrowserPage
     /// Closes every page it made and lets the store go. After this `makePage()` throws. Safe to repeat.
     func shutDown()
+}
+
+/// An engine whose pages all go through a proxy. `makePage()` throws `noProxy` until `use(_:)` gave it one.
+@MainActor protocol BrowserVPNEngine: BrowserEngine {
+    /// The proxy for every page from now on, open ones included; a renewed login comes this way too.
+    func use(_ proxy: BrowserProxy)
 }

@@ -32,6 +32,18 @@ struct BrowserStoreCleanupTests {
         #expect(sleeps.slept == [])
     }
 
+    /// The VPN's pages have a store of their own (ISA-92); one that can't be removed doesn't keep the other.
+    @Test(.timeLimit(.minutes(1))) func removesTheVPNStoreTooEvenWhenTheRegularOneIsStuck() async throws {
+        let vpnID = try BrowserStoreID.uuid(forWorkspaceID: Self.account.workspaceID, vpn: true)
+        let both = FakeStoreDirectory(present: [Self.storeID, vpnID, Self.otherID])
+        try await cleanup(both).run(for: Self.account)
+        #expect(both.present == [Self.otherID])
+
+        let stuck = FakeStoreDirectory(present: [Self.storeID, vpnID], failures: 6)
+        await #expect(throws: BrowserCleanupError.storeStillInUse) { try await cleanup(stuck).run(for: Self.account) }
+        #expect(stuck.present == [Self.storeID])
+    }
+
     /// WebKit refuses to remove a store a `WKWebView` still holds; a released web view can take a moment to let go of it.
     @Test(.timeLimit(.minutes(1))) func retriesWhileTheStoreIsInUseThenSucceeds() async throws {
         let stores = FakeStoreDirectory(present: [Self.storeID], failures: 2)

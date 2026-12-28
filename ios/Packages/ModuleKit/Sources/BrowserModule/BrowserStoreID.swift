@@ -12,14 +12,17 @@ public enum BrowserStoreIDError: Error, Equatable, Sendable {
 /// account erase can find the store from the account's IDs alone.
 public enum BrowserStoreID {
     static let prefix = "browser-store|"
+    /// The VPN's pages have a store of their own (ISA-92), so its cookies never mix with those of the regular internet and
+    /// a store never changes from one way to the other.
+    static let vpnPrefix = "browser-store|vpn|"
 
     /// The first 16 bytes of SHA-256("browser-store|" + the workspace ID), as raw bytes. The workspace ID's case is
     /// normalized first (ASCII only), per the repo's ULID rule, so a lowercase copy of the ID reaches the same store.
-    public static func uuid(forWorkspaceID workspaceID: String) throws(BrowserStoreIDError) -> UUID {
+    public static func uuid(forWorkspaceID workspaceID: String, vpn: Bool = false) throws(BrowserStoreIDError) -> UUID {
         guard workspaceID.allSatisfy(\.isASCII) else { throw .invalidWorkspaceID }
         let normalized = workspaceID.uppercased()
         guard ULID.isCanonical(normalized) else { throw .invalidWorkspaceID }
-        return try uuid(fromDigest: Array(SHA256.hash(data: Data((prefix + normalized).utf8))))
+        return try uuid(fromDigest: Array(SHA256.hash(data: Data(((vpn ? vpnPrefix : prefix) + normalized).utf8))))
     }
 
     /// WebKit raises an exception for an all-zero identifier, which would stop the app, so that one is refused.
