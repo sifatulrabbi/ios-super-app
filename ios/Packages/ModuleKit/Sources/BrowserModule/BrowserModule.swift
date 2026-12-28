@@ -3,10 +3,11 @@ import SwiftUI
 import ModuleKit
 import Synchronization
 
-/// A web browser (ISA-74, B1; tabs ISA-75, B2). Each account browses on its own persistent WebKit data store, derived from
-/// its workspace ID (`BrowserStoreID`), so cookies and logins are never shared between accounts. The store lives with
-/// WebKit, outside the module's storage root, so the entry carries `cleanupExternalData`. Every tab lives inside the
-/// module's one shell session, in one `BrowserScreenModel`; the tabs are saved in `browser.sqlite` under the storage root.
+/// A web browser (ISA-74, B1; tabs ISA-75, B2). Each account browses on its own persistent WebKit data stores, one for
+/// the regular internet and one for the VPN (ISA-92), derived from its workspace ID (`BrowserStoreID`), so cookies and
+/// logins are never shared between accounts or between the two. The stores live with WebKit, outside the module's storage
+/// root, so the entry carries `cleanupExternalData`. Every tab lives inside the module's one shell session, in one
+/// `BrowserScreenModel`; the tabs are saved in `browser.sqlite` under the storage root.
 /// Ships in Release. See AUTHORING.md.
 ///
 /// Clear Data: the shell stops the module, then runs the cleanup, then starts the module again. If the removal fails (the
@@ -26,7 +27,7 @@ public final class BrowserModule: ShellModule {
         enabledByDefault: true
     )
 
-    /// Removes the account's WebKit store. Runs on Clear Data (after `stop()`) and on account erase (with every module
+    /// Removes the account's two WebKit stores. Runs on Clear Data (after `stop()`) and on account erase (with every module
     /// stopped), and may run any number of times: a store that is already gone is success.
     public static let cleanupExternalData: @Sendable (AccountContext) async throws -> Void = { account in
         try await BrowserStoreCleanup(stores: WebKitBrowserStores()).run(for: account)

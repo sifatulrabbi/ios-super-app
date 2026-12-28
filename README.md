@@ -108,12 +108,12 @@ The Browser can send its pages through Surfshark (ISA-92). `cmd/vpnproxy` is a C
 
 1. In the Surfshark dashboard, open VPN → Manual setup → WireGuard, create a key, and download one location's config. Save it outside the checkout, for example as `~/.config/ios-super-app/wireguard.conf`, and `chmod 600` it: it holds a private key.
 2. Add to `.env`:
-   - `BROWSER_PROXY_KEY`: from `openssl rand -base64 32`. The api signs logins with it and the proxy checks them. Changing it revokes every login.
+   - `BROWSER_PROXY_KEY`: from `openssl rand -base64 32`. The api signs logins with it and the proxy checks them. To revoke every login, change it, then run both `make vpn-up` and `make deploy`: with only one of them the two disagree and the VPN refuses every new login.
    - `WIREGUARD_CONFIG_FILE`: that file's absolute path.
    - `VPN_REGION`: the location's name, as the app should show it.
    - `BROWSER_PROXY_HOST`: the public name from step 4. Empty keeps the VPN off.
-   - `BROWSER_PROXY_USER_IDS`: the WorkOS user IDs that may use it, separated by commas. Everyone else gets a 403.
-3. Run `make vpn-up`, then `make vpn-logs`. `"tunnel changed","up":true` should appear within a few seconds. The proxy listens on `127.0.0.1:8436`; set `VPN_PROXY_PORT` to move it.
+   - `BROWSER_PROXY_USER_IDS`: the WorkOS user IDs that may use it, separated by commas. Everyone else gets a 403. A user you remove keeps their current login for up to 12 hours; change the key to end it at once.
+3. Run `make vpn-up`, then `make vpn-logs`. `"tunnel changed","up":true` should appear within a few seconds. If `the tunnel is down` appears instead, check the key and endpoint in the config file and that outbound UDP isn't blocked, then run `make vpn-down vpn-up`. The proxy listens on `127.0.0.1:8436`; set `VPN_PROXY_PORT` to move it.
 4. Publish it with Tailscale Funnel, which ends TLS with a trusted certificate and opens no router port: `tailscale funnel --bg --tls-terminated-tcp=443 tcp://localhost:8436`. The tailnet's policy must allow Funnel. If 443 is taken, use 8443 or 10000 and set `BROWSER_PROXY_PORT`. A Cloudflare Tunnel can't carry CONNECT.
 5. Run `make deploy`, so the api starts handing out logins.
 
