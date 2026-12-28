@@ -10,8 +10,9 @@
   - The app's own tests (`iossuperappTests`) only when the change touches the app or iOS code, once per PR.
   - Automated UI tests (XCUITest) only for what the PR could break: pick the tests that touch the code you changed and list them in the PR. A Browser change runs the Browser's UI tests, not sign-in or PIN tests. Never run the full UI suite by default.
   - When a test fails, read why, fix it, and rerun only that test, once. No repeated runs (`-test-iterations`) and no reruns just to watch a test fail.
-- One `xcodebuild test` at a time, and never while Sifatul is testing on the simulator: a test run clones the iPhone 17 Pro Max and shuts the original down.
-- Sifatul does the live and end-to-end testing by hand. No screenshots or hands-on simulator checks from agents; finish every simulator run first, then hand over a short checklist of what to test.
+- One `xcodebuild test` at a time, and never while Sifatul is testing on the simulator: a test run clones the simulator and shuts the original down.
+- Agents may check a change hands-on and take screenshots. Use T3 Code's built-in devices (`device_list`, `device_open`, then the `agent-device` CLI) when they are available; otherwise use the Mac's simulator directly. Check only what the change touches, and never while Sifatul is testing on the simulator.
+- Sifatul still does the final live test before a merge. Finish every simulator run first, then hand over what you checked and a short checklist of what to test.
 
 ## Identifiers
 
