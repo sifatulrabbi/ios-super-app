@@ -27,6 +27,7 @@ type API struct {
 	logger   *slog.Logger
 	recovery *recovery.Service
 	logout   *logout.Service
+	proxy    *browserProxy
 }
 
 // Option adds an optional route group to the API.
@@ -192,6 +193,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/v1/auth/logout":
 		status = a.serveLogout(w, r, id)
+	case "/v1/browser-proxy/token":
+		status = a.serveBrowserProxyToken(w, r, id)
 	case "/v1/pin-recovery/start", "/v1/pin-recovery/verify":
 		status = a.serveRecovery(w, r, id)
 	default:

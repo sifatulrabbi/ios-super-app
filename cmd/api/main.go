@@ -114,6 +114,16 @@ func main() {
 		logger.Info("Forgot PIN recovery is on; issue codes with the admin command", "delivery", recoveryConfig.delivery)
 		options = append(options, httpapi.WithRecovery(service))
 	}
+	proxyConfig, err := loadBrowserProxyConfig(os.Getenv)
+	if err != nil {
+		logger.Error("invalid Browser VPN configuration", "error", err.Error())
+		os.Exit(1)
+	}
+	if proxyConfig == nil {
+		logger.Info("the Browser VPN is off: BROWSER_PROXY_HOST is not set")
+	} else {
+		options = append(options, httpapi.WithBrowserProxy(verifier, *proxyConfig, time.Now))
+	}
 	listenAddr := os.Getenv("LISTEN_ADDR")
 	if listenAddr == "" {
 		listenAddr = defaultListenAddr
