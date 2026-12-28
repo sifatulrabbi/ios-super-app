@@ -42,6 +42,14 @@ struct BrowserPolicyTests {
         #expect(!BrowserPolicy.allowsNavigation(to: nil))
     }
 
+    /// ISA-92: WebKit's private "allow without trying an app link"; plain `.allow` lets another app open the link.
+    @Test func aVPNPageNeverHandsALinkToAnotherApp() {
+        let site = URL(string: "https://maps.apple.com/?q=x")
+        #expect(BrowserPolicy.navigation(to: site, isVPN: true).rawValue == 3)
+        #expect(BrowserPolicy.navigation(to: site, isVPN: false) == .allow)
+        #expect(BrowserPolicy.navigation(to: URL(string: "tel:123"), isVPN: true) == .cancel)
+    }
+
     /// B1 has one tab, so a link that asks for a new window (`target=_blank`, `window.open`) opens in the same one.
     @Test func aNewWindowLoadsInTheSameTabWhenItsAddressMayLoad() {
         #expect(BrowserPolicy.loadsNewWindowInPlace(URL(string: "https://example.com/x")))

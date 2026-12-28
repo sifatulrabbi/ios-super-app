@@ -57,6 +57,33 @@ enum BrowserPolicy {
         return ["http", "https", "about", "data", "blob"].contains(scheme)
     }
 
+    /// Plain `.allow` lets WebKit hand a link to another site over to that site's app, which loads it on the phone's own
+    /// connection. A VPN page uses WebKit's "allow without trying an app link" instead (ISA-92). It has no public name; its
+    /// value is `.allow` + 2 (`_WKNavigationActionPolicyAllowWithoutTryingAppLink`). Cancelling and loading again, the
+    /// public way, still opened the app after a redirect and for `target=_blank`.
+    static func navigation(to url: URL?, isVPN: Bool) -> WKNavigationActionPolicy {
+        guard allowsNavigation(to: url) else { return .cancel }
+        guard isVPN else { return .allow }
+        return WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .cancel
+    }
+
+    /// Content rules for VPN pages (ISA-92), for what WebKit doesn't send through a store's proxy:
+    ///
+    /// - The phone's own addresses, where another app may listen. The rules cover every address the proxy refuses anyway
+    ///   (`allowed` in `internal/vpnproxy/proxy.go`), so nothing that worked stops working. WebKit has already turned other
+    ///   spellings, like `http://2130706433`, into these. Names always go to the proxy.
+    /// - `dns-prefetch` hints, which the phone looks up itself before iOS 27. WebKit checks them as type `ping`, so
+    ///   `sendBeacon` and `<a ping>` stop too.
+    static let vpnContentRules: String = {
+        let refused = [
+            #"0\\."#, #"10\\."#, #"127\\."#, #"169\\.254\\."#, #"192\\.168\\."#,
+            #"172\\.1[6-9]\\."#, #"172\\.2[0-9]\\."#, #"172\\.3[01]\\."#,
+            #"100\\.6[4-9]\\."#, #"100\\.[7-9][0-9]\\."#, #"100\\.1[01][0-9]\\."#, #"100\\.12[0-7]\\."#,
+        ].map { $0 + "[0-9.]+[:/]" } + [#"\\["#]
+        let addresses = refused.map { #"{"trigger":{"url-filter":"^[a-z]+://([^/]*@)?\#($0)"},"action":{"type":"block"}}"# }
+        return "[" + (addresses + [#"{"trigger":{"url-filter":".*","resource-type":["ping"]},"action":{"type":"block"}}"#]).joined(separator: ",") + "]"
+    }()
+
     /// A request for a new window (`target=_blank`, `window.open`) loads in the same tab, when its address may load at all.
     /// Opening it as a new tab needs WebKit's own configuration for the new web view (popups, `window.opener`): later.
     static func loadsNewWindowInPlace(_ url: URL?) -> Bool {

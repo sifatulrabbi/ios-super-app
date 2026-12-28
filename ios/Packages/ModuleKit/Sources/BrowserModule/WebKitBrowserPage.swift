@@ -42,10 +42,12 @@ import WebKit
         self.webView = webView
     }
 
-    /// A page on a new `WKWebView` with `configuration`, which carries the account's data store.
-    static func make(configuration: WKWebViewConfiguration) -> WebKitBrowserPage {
+    /// A page on a new `WKWebView` with `configuration`, which carries the account's data store. A VPN page has no link
+    /// previews (a long press): iOS loads them outside the page, on the phone's own connection.
+    static func make(configuration: WKWebViewConfiguration, isVPN: Bool = false) -> WebKitBrowserPage {
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        let delegate = WebKitPageDelegate.attach(to: webView)
+        let delegate = WebKitPageDelegate.attach(to: webView, isVPN: isVPN)
+        if isVPN { webView.allowsLinkPreview = false }
         #if os(iOS)
         webView.scrollView.keyboardDismissMode = .interactive
         #endif
@@ -135,13 +137,16 @@ import WebKit
 /// The page's `WKNavigationDelegate` and `WKUIDelegate`. It decides through `BrowserPolicy` and reports to the page.
 @MainActor final class WebKitPageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     weak var page: WebKitBrowserPage?
+    private let isVPN: Bool
+
+    private init(isVPN: Bool) { self.isVPN = isVPN }
 
     nonisolated(unsafe) private static var ownerKey: UInt8 = 0
 
     /// A new delegate, set as both of `webView`'s delegates and kept by `webView` itself (WebKit holds delegates weakly),
     /// so it can never go before the web view does.
-    static func attach(to webView: WKWebView) -> WebKitPageDelegate {
-        let delegate = WebKitPageDelegate()
+    static func attach(to webView: WKWebView, isVPN: Bool = false) -> WebKitPageDelegate {
+        let delegate = WebKitPageDelegate(isVPN: isVPN)
         objc_setAssociatedObject(webView, &ownerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         webView.navigationDelegate = delegate
         webView.uiDelegate = delegate
@@ -156,7 +161,7 @@ import WebKit
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { page?.contentProcessEnded() }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-        BrowserPolicy.allowsNavigation(to: navigationAction.request.url) ? .allow : .cancel
+        BrowserPolicy.navigation(to: navigationAction.request.url, isVPN: isVPN)
     }
 
     func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {

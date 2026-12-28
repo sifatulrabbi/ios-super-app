@@ -8,11 +8,13 @@ import WebKit
 /// `.default()` store and `.nonPersistent()` are never used, so accounts never share cookies or logins.
 ///
 /// A VPN engine (ISA-92) is on the account's VPN store. Its store gets the proxy before its first page is made, and its
-/// pages run in Lockdown Mode, which takes WebRTC and WebTransport away: both would go around the proxy.
+/// pages run in Lockdown Mode, which takes WebRTC and WebTransport away: both would go around the proxy. Content rules
+/// (`BrowserPolicy.vpnContentRules`) stop what else would.
 @MainActor final class WebKitBrowserEngine: BrowserVPNEngine {
     let storeID: UUID
     let isVPN: Bool
     private var proxy: ProxyConfiguration?
+    private var contentRules: WKContentRuleList?
     private var store: WKWebsiteDataStore?
     private var pages: [WeakPage] = []
     private var isShutDown = false
@@ -21,6 +23,11 @@ import WebKit
     nonisolated init(storeID: UUID, isVPN: Bool = false) {
         self.storeID = storeID
         self.isVPN = isVPN
+    }
+
+    func prepare() async throws {
+        guard isVPN, contentRules == nil else { return }
+        contentRules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "browser-vpn", encodedContentRuleList: BrowserPolicy.vpnContentRules)
     }
 
     func use(_ proxy: BrowserProxy) {
@@ -41,18 +48,19 @@ import WebKit
 
     func makePage() throws -> any BrowserPage {
         guard !isShutDown else { throw BrowserEngineError.shutDown }
-        guard !isVPN || proxy != nil else { throw BrowserEngineError.noProxy }
+        guard !isVPN || (proxy != nil && contentRules != nil) else { throw BrowserEngineError.noProxy }
         let store = self.store ?? WKWebsiteDataStore(forIdentifier: storeID)
         if let proxy { store.proxyConfigurations = [proxy] }
         self.store = store
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
         if isVPN { configuration.defaultWebpagePreferences.isLockdownModeEnabled = true }
+        if let contentRules { configuration.userContentController.add(contentRules) }
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = BrowserPolicy.playsVideoInline
         #endif
         configuration.mediaTypesRequiringUserActionForPlayback = BrowserPolicy.mediaRequiringUserAction
-        let page = WebKitBrowserPage.make(configuration: configuration)
+        let page = WebKitBrowserPage.make(configuration: configuration, isVPN: isVPN)
         pages.removeAll { $0.page == nil }
         pages.append(WeakPage(page: page))
         return page

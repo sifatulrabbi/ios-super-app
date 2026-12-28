@@ -28,6 +28,8 @@ import ModuleKit
     private(set) var proxies: [BrowserProxy] = []
     nonisolated init() {}
     var pages: [FakeBrowserPage] { base.pages }
+    var prepareError: (any Error)?
+    func prepare() async throws { if let prepareError { throw prepareError } }
     func use(_ proxy: BrowserProxy) { proxies.append(proxy) }
     func makePage() throws -> any BrowserPage {
         guard !proxies.isEmpty else { throw BrowserEngineError.noProxy }
@@ -178,6 +180,18 @@ import ModuleKit
         await ticks.fire()
     }
 
+    @Test(.timeLimit(.minutes(1))) func aVPNThatCantPrepareItsPagesMakesNone() async throws {
+        let vpn = FakeVPNEngine()
+        vpn.prepareError = CocoaError(.featureUnsupported)
+        let proxies = FakeProxies()
+        proxies.automatic = .success(proxy())
+        let connection = BrowserConnection(direct: FakeBrowserEngine(), vpn: vpn, proxies: proxies)
+        connection.setVPN(true)
+        await connection.connect()
+        #expect(connection.state == .failed(.unavailable))
+        #expect(throws: BrowserEngineError.noProxy) { try connection.makePage() }
+    }
+
     /// A timer the test fires by hand; one tick lets one sleep end.
     private actor Ticks {
         private var ready = 0
@@ -198,8 +212,12 @@ import ModuleKit
         #expect(try BrowserStoreID.uuid(forWorkspaceID: id) != vpn)
     }
 
-    @Test func theRealVPNEngineRefusesAPageWithoutAProxyAndNeverFailsOver() throws {
+    @Test func theRealVPNEngineRefusesAPageUntilItHasAProxyAndItsRulesAndNeverFailsOver() async throws {
+        let unprepared = WebKitBrowserEngine(storeID: UUID(), isVPN: true)
+        unprepared.use(proxy())
+        #expect(throws: BrowserEngineError.noProxy) { try unprepared.makePage() }
         let engine = WebKitBrowserEngine(storeID: UUID(), isVPN: true)
+        try await engine.prepare()
         #expect(throws: BrowserEngineError.noProxy) { try engine.makePage() }
         #expect(!WebKitBrowserEngine.configuration(for: proxy()).allowFailover)
     }

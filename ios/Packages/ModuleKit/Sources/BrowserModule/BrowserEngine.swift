@@ -72,8 +72,11 @@ enum BrowserEngineError: Error, Equatable {
     func shutDown()
 }
 
-/// An engine whose pages all go through a proxy. `makePage()` throws `noProxy` until `use(_:)` gave it one.
+/// An engine whose pages all go through a proxy. `makePage()` throws `noProxy` until `prepare()` succeeded and `use(_:)`
+/// gave it one.
 @MainActor protocol BrowserVPNEngine: BrowserEngine {
+    /// Gets what every page needs to stay on the proxy. Safe to repeat.
+    func prepare() async throws
     /// The proxy for every page from now on, open ones included; a renewed login comes this way too.
     func use(_ proxy: BrowserProxy)
 }

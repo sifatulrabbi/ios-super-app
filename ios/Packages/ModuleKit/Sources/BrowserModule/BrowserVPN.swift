@@ -121,8 +121,9 @@ enum BrowserSettings: ModuleSettingsDefinition {
     }
 
     private func fetch() async -> Result<BrowserProxy, BrowserProxyError> {
-        guard let proxies, vpn != nil else { return .failure(.unavailable) }
+        guard let proxies, let vpn else { return .failure(.unavailable) }
         do {
+            try await vpn.prepare()
             return .success(try await proxies.connect())
         } catch {
             return .failure(error as? BrowserProxyError ?? .unavailable)

@@ -266,6 +266,7 @@ extension BrowserWebKitStoreTests {
         let workspaceID = try ULID.new()
         let regular = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID))
         let vpn = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID, vpn: true), isVPN: true)
+        try await vpn.prepare()
         vpn.use(vpnLogin("one"))
         // In a block of its own, so nothing here still holds a web view (and with it a store) at the cleanup below.
         do {
@@ -277,6 +278,7 @@ extension BrowserWebKitStoreTests {
             let vpnPage = try vpn.makePage()
             let vpnWebView = try #require(vpnPage.hostView as? WKWebView)
             #expect(vpnWebView.configuration.defaultWebpagePreferences.isLockdownModeEnabled)
+            #expect(!vpnWebView.allowsLinkPreview, "iOS loads a preview outside the proxy")
             #expect(vpnWebView.configuration.websiteDataStore.identifier == vpn.storeID)
             #expect(vpnWebView.configuration.websiteDataStore.proxyConfigurations.count == 1)
             vpn.use(vpnLogin("two"))
@@ -287,11 +289,33 @@ extension BrowserWebKitStoreTests {
         try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa92", workspaceID: workspaceID))
     }
 
+    /// ISA-92: WebKit sends requests for the phone's own addresses around the store's proxy, so a VPN page must not load
+    /// them at all. The proxy here is dead, so anything that arrives came directly.
+    @Test(.timeLimit(.minutes(1)), arguments: ["127.0.0.1", "user@127.0.0.1", "2130706433"]) func aVPNPageCantReachThePhoneItself(_ host: String) async throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let workspaceID = try ULID.new()
+        let vpn = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID, vpn: true), isVPN: true)
+        try await vpn.prepare()
+        vpn.use(vpnLogin("one"))
+        do {
+            let page = try vpn.makePage()
+            var failed = false
+            page.onEvent = { if case .failed = $0 { failed = true } }
+            page.load(try #require(URL(string: "http://\(host):\(server.port)/one")))
+            #expect(await browserWait { failed || page.state.title == "Page one" })
+            #expect(failed && page.state.title != "Page one")
+        }
+        vpn.shutDown()
+        try await BrowserModule.cleanupExternalData(AccountContext(workosUserID: "user_isa92", workspaceID: workspaceID))
+    }
+
     /// ISA-92: Clear Data and the account erase remove the VPN store too, after a page used it through a proxy (here one
     /// that refuses the connection, so nothing leaves the simulator).
     @Test(.timeLimit(.minutes(1))) func theCleanupRemovesAVPNStoreAPageHasUsed() async throws {
         let workspaceID = try ULID.new()
         let vpn = WebKitBrowserEngine(storeID: try BrowserStoreID.uuid(forWorkspaceID: workspaceID, vpn: true), isVPN: true)
+        try await vpn.prepare()
         vpn.use(vpnLogin("one"))
         let page = try vpn.makePage()
         var failed = false
