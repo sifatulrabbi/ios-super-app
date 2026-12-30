@@ -1848,6 +1848,37 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page one"))
     }
 
+    /// ISA-57: another module calls the Browser's OpenURL (the Fixture's "Open in Browser"), and the Browser shows itself on
+    /// a new tab with that page, over the Fixture. Opening it that way still empties the shell's stack, so Back goes through
+    /// the tab's home screen to the shell's Home.
+    @MainActor
+    func testAnotherModuleOpensAPageInANewBrowserTabAndTheBrowserShowsIt() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        let field = app.textFields["fixtureNote"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(server.url("/two").absoluteString + "\n")
+        app.buttons["fixtureOpenInBrowser"].tap()
+
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The Browser shows the new tab's page")
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"), "A new tab, beside the one on page one")
+        assertAddress(app, server.url("/two"), "\"i\"")
+        let back = app.buttons["shellBack"]
+        back.tap()
+        XCTAssertTrue(app.textFields["browserSearch"].waitForExistence(timeout: 5), "The new tab has no page before it")
+        back.tap()
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "Back ends on the shell's Home")
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {
