@@ -217,7 +217,10 @@ recovery-code:
 	docker compose run --rm admin recovery issue $(if $(filter command line,$(origin USER)),--user '$(USER)') $(if $(INSTALLATION),--installation '$(INSTALLATION)')
 
 # The terminal host (compose.terminal.yaml), separate from everything above. Its settings live in .env.terminal.
-TERMINAL_COMPOSE := $(COMPOSE) --env-file .env.terminal --file compose.terminal.yaml
+TERMINAL_READ_TOKEN := sed -n 's/^TERMINAL_TOKEN=//p' .env.terminal | tail -n 1 | tr -d '\r\n'
+# The container gets only the token's hash, because an agent in it can read the container's environment.
+TERMINAL_COMPOSE := TERMINAL_TOKEN_SHA256=$$($(TERMINAL_READ_TOKEN) | openssl dgst -sha256 -r | cut -c 1-64) \
+	$(COMPOSE) --env-file .env.terminal --file compose.terminal.yaml
 
 # Build and start, and wait until it is healthy. A changed image or setting replaces the container, which ends
 # the running shell; the home folder stays.
@@ -227,13 +230,14 @@ terminal-up: terminal-token
 	@echo "Terminal host is at $$($(TERMINAL_COMPOSE) port terminal 8436), path /v1/terminal"
 
 terminal-down: terminal-token
-	$(TERMINAL_COMPOSE) down
+	@$(TERMINAL_COMPOSE) down
 
 terminal-logs: terminal-token
-	$(TERMINAL_COMPOSE) logs --follow terminal
+	@$(TERMINAL_COMPOSE) logs --follow terminal
 
-# Create .env.terminal (mode 0600), and a token when it has none. It never prints the token; printf is a shell
-# builtin, so the token does not show in `ps` either.
+# Create .env.terminal (mode 0600), and a token when it has none. A short token is refused: it guards a remote
+# shell, and the container could guess it from the hash. The token is never printed; printf is a shell builtin,
+# so it does not show in `ps` either.
 terminal-token:
 	@set -e; umask 077; file=.env.terminal; \
 	[ -e $$file ] || cp .env.terminal.example $$file; \
@@ -244,11 +248,13 @@ terminal-token:
 		rest=$$(grep -v '^TERMINAL_TOKEN=' $$file || true); \
 		printf '%s\nTERMINAL_TOKEN=%s\n' "$$rest" "$$token" > $$file; \
 		echo "Wrote a new TERMINAL_TOKEN to $$file."; \
-	fi
+	fi; \
+	token=$$($(TERMINAL_READ_TOKEN)); \
+	test $${#token} -ge 43 || { echo "TERMINAL_TOKEN in $$file is too short: delete that line and run 'make terminal-token'." >&2; exit 1; }
 
 # Prints the token on purpose, to paste into the app.
 terminal-show-token:
-	@token=$$(sed -n 's/^TERMINAL_TOKEN=//p' .env.terminal 2>/dev/null); \
+	@test -e .env.terminal && token=$$($(TERMINAL_READ_TOKEN)); \
 	test -n "$$token" || { echo "There is no token yet: run 'make terminal-token'." >&2; exit 1; }; \
 	echo "$$token"
 

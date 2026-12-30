@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,10 +27,6 @@ const (
 	// StatusReplaced closes a connection when a newer one takes over.
 	StatusReplaced websocket.StatusCode = 4000
 
-	// MinTokenLength is the length of 32 random bytes in unpadded base64url. The token guards a remote shell,
-	// so a shorter one is refused at startup.
-	MinTokenLength = 43
-
 	maxTextFrame   = 32 << 20
 	maxBinaryFrame = 1 << 20
 )
@@ -49,10 +46,12 @@ type Process interface {
 
 // Config holds the host's dependencies. Zero durations take the protocol's defaults.
 type Config struct {
-	Token  string
-	Start  func(Size) (Process, error)
-	NewID  func() (string, error)
-	Logger *slog.Logger
+	// TokenSHA256 is the hex SHA-256 of the app's bearer token. The host is never configured with the token
+	// itself, because an agent runs beside it as the same user.
+	TokenSHA256 string
+	Start       func(Size) (Process, error)
+	NewID       func() (string, error)
+	Logger      *slog.Logger
 
 	FirstResizeWait time.Duration // how long to wait for a size before starting at 80x24 (2 s)
 	PingInterval    time.Duration // 20 s; Cloudflare drops a socket that is idle for 100 s
@@ -72,8 +71,9 @@ type Host struct {
 
 // New checks the configuration and fills in the default durations.
 func New(cfg Config) (*Host, error) {
-	if len(cfg.Token) < MinTokenLength {
-		return nil, errors.New("the terminal token must be at least 43 characters (32 random bytes, base64url)")
+	digest, err := hex.DecodeString(cfg.TokenSHA256)
+	if err != nil || len(digest) != sha256.Size {
+		return nil, errors.New("the terminal token's SHA-256 must be 64 hex characters")
 	}
 	if cfg.Start == nil || cfg.NewID == nil || cfg.Logger == nil {
 		return nil, errors.New("Start, NewID and Logger are required")
@@ -87,7 +87,7 @@ func New(cfg Config) (*Host, error) {
 	setDefault(&cfg.PingInterval, 20*time.Second)
 	setDefault(&cfg.PingTimeout, 20*time.Second)
 	setDefault(&cfg.WriteTimeout, 30*time.Second)
-	return &Host{cfg: cfg, tokenDigest: sha256.Sum256([]byte(cfg.Token))}, nil
+	return &Host{cfg: cfg, tokenDigest: [sha256.Size]byte(digest)}, nil
 }
 
 // Handler serves GET /healthz and GET /v1/terminal.

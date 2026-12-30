@@ -3,6 +3,8 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -24,12 +26,13 @@ import (
 
 // The whole path: command line, Unix socket, host, WebSocket, app, and back.
 func TestTheCommandReachesTheAppThroughTheHost(t *testing.T) {
-	token := strings.Repeat("t", host.MinTokenLength)
+	const token = "test-token"
+	tokenHash := sha256.Sum256([]byte(token))
 	terminalHost, err := host.New(host.Config{
-		Token:  token,
-		Start:  ptyproc.Command{Args: []string{"cat"}, Env: os.Environ()}.Start,
-		NewID:  func() (string, error) { return ids.New(time.Now()) },
-		Logger: slog.New(slog.DiscardHandler),
+		TokenSHA256: hex.EncodeToString(tokenHash[:]),
+		Start:       ptyproc.Command{Args: []string{"cat"}, Env: os.Environ()}.Start,
+		NewID:       func() (string, error) { return ids.New(time.Now()) },
+		Logger:      slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal(err)

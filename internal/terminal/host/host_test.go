@@ -23,7 +23,11 @@ import (
 	"github.com/sifatulrabbi/ios-super-app/internal/terminal/ptyproc"
 )
 
-const testToken = "test-token-test-token-test-token-test-token"
+const (
+	testToken = "test-token-test-token-test-token-test-token"
+	// As the Makefile makes it: printf %s <token> | openssl dgst -sha256 -r
+	testTokenSHA256 = "e22026429bb9be96ff1bd93fceec94614b388a04cbfa8d3619b6fe8b5abe25d4"
+)
 
 // logBuffer is a bytes.Buffer that handler goroutines and the test may share.
 type logBuffer struct {
@@ -54,10 +58,10 @@ func newFixture(t *testing.T, change func(*host.Config), command ...string) fixt
 	t.Helper()
 	logs := &logBuffer{}
 	cfg := host.Config{
-		Token:  testToken,
-		Start:  ptyproc.Command{Args: command, Dir: t.TempDir(), Env: append(os.Environ(), "TERM=xterm-256color")}.Start,
-		NewID:  func() (string, error) { return ids.New(time.Now()) },
-		Logger: slog.New(slog.NewJSONHandler(logs, nil)),
+		TokenSHA256: testTokenSHA256,
+		Start:       ptyproc.Command{Args: command, Dir: t.TempDir(), Env: append(os.Environ(), "TERM=xterm-256color")}.Start,
+		NewID:       func() (string, error) { return ids.New(time.Now()) },
+		Logger:      slog.New(slog.NewJSONHandler(logs, nil)),
 	}
 	if change != nil {
 		change(&cfg)
@@ -186,6 +190,7 @@ func TestRefusesBeforeUpgradingWithoutTheToken(t *testing.T) {
 	f := newFixture(t, nil, "cat")
 	for name, header := range map[string]string{
 		"none": "", "wrong": "Bearer wrong-token", "bare": testToken, "other scheme": "Basic " + testToken, "empty": "Bearer ",
+		"the hash itself": "Bearer " + testTokenSHA256,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, response, err := websocket.Dial(testContext(t), f.url, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {header}}})
@@ -199,10 +204,16 @@ func TestRefusesBeforeUpgradingWithoutTheToken(t *testing.T) {
 	}
 }
 
-func TestRefusesAWeakToken(t *testing.T) {
-	for _, token := range []string{"", "short"} {
-		if _, err := host.New(host.Config{Token: token}); err == nil {
-			t.Fatalf("token %q was accepted", token)
+func TestRefusesToStartWithoutAValidTokenHash(t *testing.T) {
+	for _, hash := range []string{"", testToken, testTokenSHA256[:62], testTokenSHA256 + "00", "zz" + testTokenSHA256[2:]} {
+		_, err := host.New(host.Config{
+			TokenSHA256: hash,
+			Start:       func(host.Size) (host.Process, error) { return nil, errors.New("unused") },
+			NewID:       func() (string, error) { return "", errors.New("unused") },
+			Logger:      slog.New(slog.DiscardHandler),
+		})
+		if err == nil {
+			t.Fatalf("hash %q was accepted", hash)
 		}
 	}
 }

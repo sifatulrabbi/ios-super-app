@@ -1,9 +1,12 @@
 // Command terminal-host runs inside the terminal container. It serves the app's terminal WebSocket and the
 // Unix-socket API behind the superapp command.
 //
-//	TERMINAL_TOKEN   required, the bearer token the app sends (make terminal-token creates one)
-//	LISTEN_ADDR      default 127.0.0.1:8436
-//	SUPERAPP_BRIDGE  the socket's path, default ~/.superapp/bridge.sock
+//	TERMINAL_TOKEN_SHA256  required, the hex SHA-256 of the bearer token the app sends (make terminal-up sets it)
+//	LISTEN_ADDR            default 127.0.0.1:8436
+//	SUPERAPP_BRIDGE        the socket's path, default ~/.superapp/bridge.sock
+//
+// An agent in the shell runs as the same user and reads untrusted web pages, so it must not learn the token:
+// the environment has only its hash, and protectMemory hides the copy that each connection brings.
 package main
 
 import (
@@ -25,10 +28,7 @@ import (
 	"github.com/sifatulrabbi/ios-super-app/internal/terminal/ptyproc"
 )
 
-const (
-	tokenEnvVar       = "TERMINAL_TOKEN"
-	defaultListenAddr = "127.0.0.1:8436"
-)
+const defaultListenAddr = "127.0.0.1:8436"
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -39,6 +39,9 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
+	if err := protectMemory(); err != nil {
+		return err
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -59,10 +62,10 @@ func run(logger *slog.Logger) error {
 		Env:  shellEnv(os.Environ(), socket),
 	}
 	terminalHost, err := host.New(host.Config{
-		Token:  os.Getenv(tokenEnvVar),
-		Start:  shell.Start,
-		NewID:  func() (string, error) { return ids.New(time.Now()) },
-		Logger: logger,
+		TokenSHA256: os.Getenv("TERMINAL_TOKEN_SHA256"),
+		Start:       shell.Start,
+		NewID:       func() (string, error) { return ids.New(time.Now()) },
+		Logger:      logger,
 	})
 	if err != nil {
 		return err
@@ -104,13 +107,12 @@ func run(logger *slog.Logger) error {
 	return errors.Join(shutdownErrors...)
 }
 
-// shellEnv is the shell's environment: everything of ours except the token, which only the app and this
-// process need.
+// shellEnv is our environment with the shell's terminal type and the bridge's path.
 func shellEnv(environ []string, socket string) []string {
 	env := make([]string, 0, len(environ)+2)
 	for _, entry := range environ {
 		switch name, _, _ := strings.Cut(entry, "="); name {
-		case tokenEnvVar, "TERM", bridge.EnvVar:
+		case "TERM", bridge.EnvVar:
 		default:
 			env = append(env, entry)
 		}

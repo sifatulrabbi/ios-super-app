@@ -128,7 +128,7 @@ make terminal-down         # stops it; the home folder stays in its volume
 
 - **Simulator:** `ws://127.0.0.1:8436/v1/terminal`.
 - **iPhone:** add a route to `http://127.0.0.1:8436` in the Cloudflare Tunnel and use `wss://<hostname>/v1/terminal`. Or set `TERMINAL_BIND` in `.env.terminal` to another address of the Mac, such as its Tailscale IP; that connection is a plain `ws://`. `TERMINAL_PORT` changes the port.
-- Whoever has the token gets a shell in the container and, while the app is connected, control of its browser. To replace it, delete the `TERMINAL_TOKEN` line, then run `make terminal-token terminal-up`.
+- Whoever has the token gets a shell in the container and, while the app is connected, control of its browser. The token stays in `.env.terminal`: the container gets only its SHA-256, so an agent that a web page has tricked cannot leak it. It could still leak what is in the container, such as `OPENROUTER_API_KEY`. To replace the token, delete the `TERMINAL_TOKEN` line, then run `make terminal-token terminal-up`.
 
 The shell is a tmux session, so it and a running agent survive a lost connection. They end when the container is replaced, which `make terminal-up` does after a change to the code or to `.env.terminal`. Everything in `/home/agent` survives that too: installed agents, logins, history, and `~/workspace`. The first start puts opencode's settings and the agents' instructions there and never overwrites a file that exists, so an update of those reaches an existing volume only after you delete the old file.
 
