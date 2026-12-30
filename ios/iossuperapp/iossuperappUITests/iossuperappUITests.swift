@@ -1879,6 +1879,32 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "Back ends on the shell's Home")
     }
 
+    /// ISA-76: Settings > Browser picks the search engine, DuckDuckGo by default, and the choice is kept. (Where a search
+    /// goes is checked in the Browser's package tests; a real search needs the internet.)
+    @MainActor
+    func testBrowserSettingsChooseTheSearchEngine() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.browser"], "Ready"))
+        app.buttons["shellSettings"].tap()
+        let link = app.buttons["moduleSettings.core.browser"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(screenTitle(app, "Browser").waitForExistence(timeout: 5))
+        let duckDuckGo = app.buttons["DuckDuckGo"]
+        let google = app.buttons["Google"]
+        XCTAssertTrue(duckDuckGo.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForSelected(duckDuckGo), "DuckDuckGo by default")
+
+        google.tap()
+        XCTAssertTrue(waitForSelected(google))
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(waitForSelected(app.buttons["Google"]), "The choice was saved")
+        XCTAssertFalse(app.buttons["DuckDuckGo"].isSelected)
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {
