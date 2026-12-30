@@ -24,6 +24,8 @@ import Observation
     /// The last navigation's failure and the address that failed (what Retry loads), shown over the page until the next
     /// navigation starts.
     private(set) var shownFailure: (reason: BrowserLoadFailure, url: URL?)?
+    /// How many navigations the tab's pages have begun, so an action can tell that it started one.
+    @ObservationIgnored private(set) var navigationsStarted = 0
     /// Taken when the page is let go to free memory, given to the next page. Never saved.
     @ObservationIgnored private var history: BrowserHistory?
     /// When the tab was last shown, on the screen model's counter; the least recent live page is let go first.
@@ -80,6 +82,9 @@ import Observation
         if let host = (state.url ?? savedURL)?.host(), !host.isEmpty { return host }
         return Self.newTabTitle
     }
+
+    /// The address the tab shows, or last showed; nil at home.
+    var shownURL: URL? { isAtHome ? nil : (state.url ?? savedURL) }
 
     static let newTabTitle = "New Tab"
 
@@ -143,6 +148,7 @@ import Observation
             state = newState
             keepIfGood(newState)
         case .started:
+            navigationsStarted += 1
             shownFailure = nil
         case let .failed(reason, url):
             shownFailure = (reason, url)

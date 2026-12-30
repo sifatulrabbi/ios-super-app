@@ -46,6 +46,8 @@ public final class BrowserModule: ShellModule {
     let screen: SessionScreenModel<BrowserScreenModel>
     /// The saved search engine, followed from `start()` to `stop()`; every screen model searches with it.
     let searchEngine = BrowserSearchEngineSetting()
+    /// The handlers of every capability but OpenURL (ISA-106).
+    let actions: BrowserActions
 
     /// Builds nothing heavy and touches no files: the host builds one instance per start attempt. Deriving the store ID is
     /// pure and cheap; the engine opens the store only when the first page needs it, and the tabs file opens in `start()`.
@@ -58,13 +60,14 @@ public final class BrowserModule: ShellModule {
         )
     }
 
-    /// `engine`, `repository`, `liveLimit` and `tabLimit` are for tests, which pass fakes and small limits.
+    /// `engine`, `repository` and the limits are for tests, which pass fakes and small limits.
     init(
         context: ModuleContext,
         engine: (any BrowserEngine)?,
         repository: any BrowserTabRepository,
         liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
-        tabLimit: Int = BrowserScreenModel.defaultTabLimit
+        tabLimit: Int = BrowserScreenModel.defaultTabLimit,
+        actionLimits: BrowserActions.Limits = BrowserActions.Limits()
     ) {
         self.context = context
         self.engine = engine
@@ -83,6 +86,7 @@ public final class BrowserModule: ShellModule {
                 model.close()
             }
         )
+        actions = BrowserActions(screen: screen, shell: shell, tabWriter: writer, searchEngine: searchEngine, limits: actionLimits)
     }
 
     /// Fails when the account's store can't be named, or when the tabs file can't be read (a newer build's, say), which is
@@ -100,6 +104,7 @@ public final class BrowserModule: ShellModule {
         try await context.capabilities.register(OpenURL.self) { input in
             try await Self.openURL(input, screen: screen, shell: shell)
         }
+        try await registerActions(on: context.capabilities)
         context.logger.info("Browser started")
     }
 

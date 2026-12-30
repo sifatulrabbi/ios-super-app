@@ -226,6 +226,19 @@ import BrowserContracts
         tabsChanged()
     }
 
+    /// The agent's page actions (ISA-106): selects tab `id` with the tabs window and the "i" sheet closed, and makes its
+    /// page if it has none. `opening` is the session the shell showed it in; when a later opening came meanwhile, that one
+    /// keeps the screen, as with `openTab(id:loading:opening:)`. Nil when the tab is gone. Call it after `load()`.
+    func bringForward(id: String, opening: Int) -> BrowserTab? {
+        guard !isClosed, let tab = tabs.first(where: { $0.id == id }) else { return nil }
+        guard latestOpening.map({ opening >= $0 }) ?? true else { return tab }
+        latestOpening = opening
+        showingInfo = false
+        selectTab(id: id)
+        show(tab)
+        return tab
+    }
+
     /// Selects the tab and closes the tabs window.
     func selectTab(id: String) {
         guard !isClosed, let tab = tabs.first(where: { $0.id == id }) else { return }
@@ -349,15 +362,23 @@ import BrowserContracts
         case .refused:
             refusedAddress = true
         case let .load(url):
+            load(url, in: tab)
+        }
+    }
+
+    /// Loads `url` in the tab, leaving its home screen. In the selected tab it replaces an address being typed.
+    func load(_ url: URL, in tab: BrowserTab) {
+        guard !isClosed else { return }
+        if tab.id == selectedTabID {
             refusedAddress = false
             isEditingAddress = false
             addressDraft = Self.display(url)
-            let wasAtHome = tab.isAtHome
-            tab.leaveHome()
-            show(tab)
-            tab.load(url)
-            if wasAtHome { tabsChanged() }
         }
+        let wasAtHome = tab.isAtHome
+        tab.leaveHome()
+        show(tab)
+        tab.load(url)
+        if wasAtHome { tabsChanged() }
     }
 
     /// The field gaining focus starts an edit. Focus leaving the "i" sheet's address while still editing (a tap elsewhere,

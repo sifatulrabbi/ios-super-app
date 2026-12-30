@@ -74,14 +74,15 @@ import BrowserContracts
         #expect(engine.storeID == UUID(uuidString: "D1D34229-EEEB-B778-6776-E76FF20FDF64"))
     }
 
-    /// The real module: its start makes the tabs file and nothing else, registers OpenURL alone, and prompts for nothing.
-    @Test(.timeLimit(.minutes(1))) func startMakesOnlyTheTabsFileRegistersOpenURLAndPromptsForNothing() async throws {
+    /// The real module: its start makes the tabs file and nothing else, registers its capabilities, and prompts for nothing.
+    @Test(.timeLimit(.minutes(1))) func startMakesOnlyTheTabsFileRegistersItsCapabilitiesAndPromptsForNothing() async throws {
         let services = try TestServices()
         let module = BrowserModule(context: services.context())
         #expect(try FileManager.default.contentsOfDirectory(atPath: services.root.path).isEmpty, "init touches no files")
         try await module.start()
         #expect(try FileManager.default.contentsOfDirectory(atPath: services.root.path) == [BrowserSchema.fileName])
-        #expect(services.capabilities.registered == [OpenURL.id])
+        #expect(Set(services.capabilities.registered) == [OpenURL.id, ListTabs.id, SearchWeb.id, NavigateTab.id, GoBack.id, ReadPage.id, ScreenshotPage.id, ClickElement.id, TypeText.id])
+        #expect(services.capabilities.registered.count == 9)
         #expect(services.permissions.promptCount == 0)
         #expect(services.notifications.posted == 0)
         await module.stop()

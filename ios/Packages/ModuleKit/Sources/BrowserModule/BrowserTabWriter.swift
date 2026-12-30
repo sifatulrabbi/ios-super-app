@@ -53,6 +53,12 @@ import Foundation
         }
     }
 
+    /// The tabs as saved, after every save already handed in, for a caller that only looks: no owner changes.
+    func savedTabs() async throws -> SavedTabs {
+        await flush()
+        return try await repository.load()
+    }
+
     /// Whether `owner` is the model that loaded last.
     func isOwner(_ owner: Owner) -> Bool { owner == self.owner }
 
