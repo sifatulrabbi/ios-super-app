@@ -21,6 +21,9 @@ import ModuleKit
 /// - **Memory**: at most `liveLimit` tabs keep a page; showing another lets the least recently shown one go, and a memory
 ///   warning lets every page go but the selected tab's. A tab let go keeps its history in memory and gets it back when
 ///   shown again.
+/// - **Media** (ISA-90): the selected tab's audio and video keep playing when the screen goes away (the shell's Home,
+///   Recents, a lock) and when the app leaves the foreground. A tab left behind pauses: another tab shown, a new tab, or
+///   Back to its home screen. A page let go (`close()`, the live limit) stops with it.
 /// - **Recents**: the selected tab's title (else its host, else "New Tab") is the session's activity title.
 /// - `close()` lets every page go and ignores everything after; the saved tabs stay.
 @MainActor @Observable final class BrowserScreenModel {
@@ -368,11 +371,11 @@ import ModuleKit
 
     func reload() { page?.reload() }
     func stopLoading() { page?.stopLoading() }
-    /// The screen went away (Home, Recents, a lock): its audio and video pause, so a page nobody sees doesn't keep playing.
+    /// The screen went away (the shell's Home, Recents, a lock): the "i" sheet closes. Audio and video play on (ISA-90),
+    /// in the background and over the PIN gate; only a tab left behind inside the Browser pauses (`pauseMedia()`).
     func screenDisappeared() {
         guard !isClosed else { return }
         showingInfo = false
-        page?.pauseMedia()
     }
 
     /// Loads the address that failed, or reloads when the failure didn't name one.

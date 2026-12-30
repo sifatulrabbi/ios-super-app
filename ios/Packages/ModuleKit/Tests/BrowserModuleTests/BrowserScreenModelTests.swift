@@ -215,14 +215,15 @@ import Testing
         #expect(model.failure == nil)
     }
 
-    /// Leaving the screen (Home, Recents, a lock) pauses the page's audio and video; before there's a page, nothing happens.
-    @Test(.timeLimit(.minutes(1))) func leavingTheScreenPausesItsMedia() async throws {
+    /// ISA-90: leaving the screen (the shell's Home, Recents, a lock) leaves the page's audio and video playing, so they
+    /// carry on in the background and over the PIN gate. Before there's a page, nothing happens.
+    @Test(.timeLimit(.minutes(1))) func leavingTheScreenKeepsItsMediaPlaying() async throws {
         let (model, engine) = await model()
         model.screenDisappeared()
         #expect(engine.pages.isEmpty, "Leaving makes no page")
         model.preparePage()
         model.screenDisappeared()
-        #expect(try #require(engine.pages.first).calls == [.pauseMedia])
+        #expect(try #require(engine.pages.first).calls == [], "No pause, no stop")
     }
 
     @Test(.timeLimit(.minutes(1))) func leavingAfterCloseTouchesNothing() async throws {

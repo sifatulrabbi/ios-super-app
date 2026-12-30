@@ -205,6 +205,27 @@ import ModuleHost
         #expect(engine.pages.isEmpty)
     }
 
+    // MARK: Background playback (ISA-90)
+
+    /// Nothing the shell tells the module pauses the page on show: not the app leaving (Home, a lock) or coming back, and
+    /// not a memory warning, which lets only hidden pages go.
+    @Test(.timeLimit(.minutes(1))) func theBackgroundTheReturnAndAMemoryWarningLeaveTheShownPagePlaying() async throws {
+        let services = try TestServices()
+        let (module, engine, _) = makeModule(services)
+        try await module.start()
+        let model = try await shownModel(module)
+        search(model, for: one)
+
+        await module.appDidEnterBackground()
+        await module.appWillEnterForeground()
+        await module.didReceiveMemoryWarning()
+        model.screenDisappeared()
+
+        #expect(engine.pages.count == 1)
+        #expect(engine.pages[0].calls == [.load(one)], "No pause, no stop, no close")
+        await module.stop()
+    }
+
     // MARK: Lifecycle hooks
 
     @Test(.timeLimit(.minutes(1))) func everyHookIsSafeInAnyOrderRepeatedAndBeforeAStart() async throws {
