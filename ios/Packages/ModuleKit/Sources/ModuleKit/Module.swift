@@ -54,7 +54,8 @@ public protocol ShellModule: AnyObject, Sendable {
 /// One visible session of a module. Its ID is stable across restarts; V1 has at most one open session per module.
 public struct ModuleSession: Hashable, Sendable {
     public let id: String
-    /// Where to start inside the module, when the screen was opened from a notification and the module accepted it.
+    /// Where to start inside the module, when the screen was opened at a destination (a notification tap, the module's own
+    /// `ShellInteraction.open(destination:)`) and the module accepted it.
     public let destination: String?
 
     public init(id: String, destination: String? = nil) {

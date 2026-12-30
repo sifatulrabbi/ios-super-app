@@ -48,7 +48,8 @@ public enum OpenURL: ModuleAction {
         case unsupportedURL
         /// Longer than `Input.maxURLLength`.
         case urlTooLong
-        /// The Browser already has as many tabs as it keeps (50); the user closes some first. Nothing was shown.
+        /// The Browser already has as many tabs as it keeps (50); the user closes some first. Nothing was shown when the
+        /// Browser's screen had read its tabs before the call; otherwise the Browser was shown on its selected tab first.
         case tabLimitReached
         /// The Browser couldn't make the tab: its saved tabs couldn't be read, or no tab ID could be made.
         case couldNotOpen

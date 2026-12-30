@@ -108,7 +108,7 @@ public enum AppLifecycleEvent: Sendable, Hashable {
             if openModule != oldValue { openDestination = nil }
         }
     }
-    /// Where the open screen started, when it was opened from a notification. Ends with that screen.
+    /// Where the open screen started, when it was opened at a destination the module accepted. Ends with that screen.
     private var openDestination: String?
     /// Activity titles waiting to be saved, newest per session. One writer saves them, so titles never pile up in the session chain.
     private var pendingTitles: [String: String?] = [:]
@@ -254,10 +254,11 @@ public enum AppLifecycleEvent: Sendable, Hashable {
         case abandoned
     }
 
-    /// The shell's one way to show a module's screen at a destination (ISA-57): a notification tap, a module bringing its
-    /// own screen forward (`ShellInteraction.open(destination:)`), and later the in-app agent all come through here. A
-    /// destination the module doesn't accept (`ShellModuleRouting`, or none at all) opens its root instead. A module
-    /// still starting is waited for, up to the startup limit. It shows only in the account that was open when it was
+    /// The shell's one way to show a module's screen at a destination (ISA-57): a notification tap, and later the in-app
+    /// agent, come through here. A module bringing its own screen forward (`ShellInteraction.open(destination:)`) shares
+    /// its last step (`show`) but not the wait, since that module is already running. A destination the module doesn't
+    /// accept (`ShellModuleRouting`, or none at all) opens its root instead. A module still starting is waited for, up
+    /// to the startup limit. It shows only in the account that was open when it was
     /// called. The app's navigation follows `openModule` (see ShellView).
     public func route(to id: ModuleID, destination: String?) async -> RouteResult {
         guard let account = workspace?.account, active.contains(id), let lane = lanes[id] else { return .moduleUnavailable(id) }

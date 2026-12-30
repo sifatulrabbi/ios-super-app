@@ -1849,8 +1849,8 @@ final class IOSSuperAppUITests: XCTestCase {
     }
 
     /// ISA-57: another module calls the Browser's OpenURL (the Fixture's "Open in Browser"), and the Browser shows itself on
-    /// a new tab with that page, over the Fixture. Opening it that way still empties the shell's stack, so Back goes through
-    /// the tab's home screen to the shell's Home.
+    /// a new tab with that page, over the Fixture. Back goes through the tab's home screen to the shell's Home. (The stack
+    /// is already empty here, the Fixture having opened from Home, so this doesn't prove ShellView's `onChange` empties it.)
     @MainActor
     func testAnotherModuleOpensAPageInANewBrowserTabAndTheBrowserShowsIt() throws {
         let server = try LocalPageServer()
