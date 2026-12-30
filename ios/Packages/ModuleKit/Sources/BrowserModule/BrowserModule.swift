@@ -32,7 +32,7 @@ public final class BrowserModule: ShellModule {
         try await BrowserStoreCleanup(stores: WebKitBrowserStores()).run(for: account)
     }
 
-    private let context: ModuleContext
+    let context: ModuleContext
     /// The account's engine, or nil when the workspace ID isn't a ULID and so names no store; `start()` then fails.
     let engine: (any BrowserEngine)?
     /// The tabs file. Internal so tests can see it opened and closed.
@@ -44,6 +44,8 @@ public final class BrowserModule: ShellModule {
     /// Recents close, a new session, or `stop()`) first saves its tabs, then closes every page, which lets the web views
     /// go. The saved tabs stay: a Recents close frees memory only.
     let screen: SessionScreenModel<BrowserScreenModel>
+    /// The saved search engine, followed from `start()` to `stop()`; every screen model searches with it.
+    let searchEngine = BrowserSearchEngineSetting()
 
     /// Builds nothing heavy and touches no files: the host builds one instance per start attempt. Deriving the store ID is
     /// pure and cheap; the engine opens the store only when the first page needs it, and the tabs file opens in `start()`.
@@ -71,8 +73,11 @@ public final class BrowserModule: ShellModule {
         let writer = BrowserTabWriter(repository: repository, reportSaveFailure: { error in logger.error(BrowserTabWriter.saveFailureMessage(error)) })
         tabWriter = writer
         let shell = context.shell
+        let searchEngine = searchEngine
         screen = SessionScreenModel(
-            make: { _ in BrowserScreenModel(engine: engine, writer: writer, shell: shell, liveLimit: liveLimit, tabLimit: tabLimit) },
+            make: { _ in
+                BrowserScreenModel(engine: engine, writer: writer, shell: shell, liveLimit: liveLimit, tabLimit: tabLimit, searchEngine: { searchEngine.current })
+            },
             willDrop: { model in
                 await model.flush()
                 model.close()
@@ -86,6 +91,9 @@ public final class BrowserModule: ShellModule {
         guard engine != nil else { throw BrowserStoreIDError.invalidWorkspaceID }
         try await repository.open()
         try Task.checkCancellation()
+        // Settings this build can't read (a newer build's) fail the start here, on Home, and are left as they were.
+        try await searchEngine.start(following: context.settings)
+        try Task.checkCancellation()
         // Last, after everything that can fail, so a failed start never offered it.
         let screen = screen
         let shell = context.shell
@@ -98,6 +106,7 @@ public final class BrowserModule: ShellModule {
     /// Saves the tabs and closes every page (its model's `willDrop`), then shuts the engine down, which lets the store go so
     /// the cleanup can remove it, then closes the tabs file. Safe without a start, after a failed one, and when repeated.
     public func stop() async {
+        searchEngine.stop()
         await screen.drop()
         await engine?.shutDown()
         await repository.close()

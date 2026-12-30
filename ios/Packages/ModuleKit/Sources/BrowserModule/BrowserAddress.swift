@@ -1,21 +1,5 @@
 import Foundation
 
-/// A search engine: where words typed in the search field or the "i" sheet's address go. B1 has one, fixed; B3 makes it a setting.
-struct SearchEngine: Equatable, Sendable {
-    /// The query is appended, percent-encoded.
-    let queryPrefix: String
-
-    static let duckDuckGo = SearchEngine(queryPrefix: "https://duckduckgo.com/?q=")
-
-    /// Only unreserved characters stay as they are, so `+`, `&`, `#` and `=` reach the engine as typed.
-    private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-
-    func url(for query: String) -> URL? {
-        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: Self.unreserved) else { return nil }
-        return URL(string: queryPrefix + encoded)
-    }
-}
-
 /// What the Browser does with what was typed in its address fields.
 enum BrowserAddress {
     enum Resolution: Equatable {
@@ -31,7 +15,7 @@ enum BrowserAddress {
     /// - Text with no spaces that looks like a host (it has a dot, is `localhost`, or is `host:port`), with an optional
     ///   path, gets `https://` in front.
     /// - Any other scheme is refused.
-    /// - Anything else is a search.
+    /// - Anything else is a search, with `searchEngine` (the saved setting on the screen).
     static func resolve(_ typed: String, searchEngine: SearchEngine = .duckDuckGo) -> Resolution {
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .empty }

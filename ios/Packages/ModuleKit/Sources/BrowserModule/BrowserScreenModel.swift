@@ -70,6 +70,8 @@ import BrowserContracts
     @ObservationIgnored private(set) var loading: Task<Void, Never>?
     /// `ULID.new` in the app; tests make it fail.
     @ObservationIgnored private let makeTabID: () throws -> String
+    /// The search engine in use, read at each search (`BrowserSearchEngineSetting.current` in the app).
+    @ObservationIgnored private let searchEngine: @MainActor () -> SearchEngine
     @ObservationIgnored private var owner: BrowserTabWriter.Owner?
     @ObservationIgnored private var lastSaved: SavedTabs?
     @ObservationIgnored private var lastActivityTitle: String?
@@ -85,9 +87,11 @@ import BrowserContracts
         shell: ShellInteraction,
         liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
         tabLimit: Int = BrowserScreenModel.defaultTabLimit,
+        searchEngine: @escaping @MainActor () -> SearchEngine = { BrowserSettings.defaultValue.searchEngine },
         makeTabID: @escaping () throws -> String = ULID.new
     ) {
         self.makeTabID = makeTabID
+        self.searchEngine = searchEngine
         self.engine = engine
         self.writer = writer
         self.shell = shell
@@ -329,12 +333,12 @@ import BrowserContracts
         isEditingAddress = true
     }
 
-    /// Opens what was typed in the selected tab: a web address, or a search. From home it loads into the tab's page, so
+    /// Opens what was typed in the selected tab: a web address, or a search with the saved engine. From home it loads into the tab's page, so
     /// WebKit drops the page's forward list and Back revisits the page left behind. A refused scheme leaves the page as it
     /// is and says why.
     func submitAddress() {
         guard !isClosed, let tab = selectedTab else { return }
-        switch BrowserAddress.resolve(addressDraft) {
+        switch BrowserAddress.resolve(addressDraft, searchEngine: searchEngine()) {
         case .empty:
             return
         case .refused:
