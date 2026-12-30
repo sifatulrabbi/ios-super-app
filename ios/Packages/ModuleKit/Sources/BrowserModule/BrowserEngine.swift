@@ -48,7 +48,8 @@ struct BrowserHistory {
     func reload()
     func stopLoading()
     /// Pauses audio and video, for a tab left behind: another tab shown, a new tab, or Back to the tab's home screen.
-    /// Leaving the Browser's screen or the app doesn't pause (ISA-90).
+    /// The Browser doesn't call it when its screen or the app goes away (ISA-90); WebKit itself pauses a video playing in
+    /// the page while the app is away, but not audio or picture in picture.
     func pauseMedia()
     /// The page's history, to give a new page with `restore(_:)`; nil once closed, or when WebKit has none.
     func history() -> BrowserHistory?

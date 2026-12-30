@@ -215,8 +215,9 @@ import Testing
         #expect(model.failure == nil)
     }
 
-    /// ISA-90: leaving the screen (the shell's Home, Recents, a lock) leaves the page's audio and video playing, so they
-    /// carry on in the background and over the PIN gate. Before there's a page, nothing happens.
+    /// ISA-90: leaving the screen (the shell's Home, Recents, a lock) doesn't pause the page, so its audio, and a video in
+    /// picture in picture, carry on in the background and over the PIN gate (WebKit itself pauses a video playing in the
+    /// page while the app is away). Before there's a page, nothing happens.
     @Test(.timeLimit(.minutes(1))) func leavingTheScreenKeepsItsMediaPlaying() async throws {
         let (model, engine) = await model()
         model.screenDisappeared()
