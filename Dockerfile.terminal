@@ -1,0 +1,39 @@
+# The terminal container: terminal-host, the superapp command, tmux and the tools an AI agent needs. It is
+# separate from the API's image; compose.terminal.yaml runs it.
+FROM golang:1.27-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY internal/ids ./internal/ids
+COPY internal/terminal ./internal/terminal
+COPY cmd/terminal-host ./cmd/terminal-host
+COPY cmd/superapp ./cmd/superapp
+RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/terminal-host ./cmd/superapp
+
+# Debian slim with the Node 26 LTS release and npm.
+FROM node:26-trixie-slim
+RUN apt-get update \
+	&& apt-get install --no-install-recommends -y bash ca-certificates curl git less tmux \
+	&& rm -rf /var/lib/apt/lists/*
+# In /usr/local, not in the home volume, so a rebuilt image brings its own version.
+ARG OPENCODE_VERSION=2.7.0
+RUN npm install --global "@opencode/cli@${OPENCODE_VERSION}" && npm cache clean --force
+RUN userdel --remove node \
+	&& useradd --create-home --uid 1000 --shell /bin/bash agent \
+	&& install -d -o agent -g agent /home/agent/workspace
+
+COPY docker/terminal/tmux.conf /etc/tmux.conf
+COPY docker/terminal/profile.sh /etc/profile.d/superapp.sh
+COPY docker/terminal/opencode.json docker/terminal/agent-instructions.md /usr/local/share/superapp/
+COPY docker/terminal/entrypoint.sh /usr/local/bin/terminal-entrypoint
+COPY --from=build /out/ /usr/local/bin/
+
+USER agent
+WORKDIR /home/agent/workspace
+# The npm prefix is in the home volume, so `npm i -g` works without root and survives a new image.
+ENV LANG=C.UTF-8 SHELL=/bin/bash COLORTERM=truecolor \
+	NPM_CONFIG_PREFIX=/home/agent/.npm-global \
+	PATH=/home/agent/.local/bin:/home/agent/.npm-global/bin:/usr/local/bin:/usr/bin:/bin \
+	LISTEN_ADDR=0.0.0.0:8436
+EXPOSE 8436
+ENTRYPOINT ["/usr/local/bin/terminal-entrypoint"]

@@ -57,7 +57,7 @@ SWAP_IN = set -e; new=/data/.restore-new; old=/data/.restore-old; rm -rf $$new $
 	find $$new -mindepth 1 -maxdepth 1 -exec mv -t /data {} +; \
 	rm -rf $$old
 
-.PHONY: deploy up build backup promote migrate start rollback restore down logs status health need-repo recovery-pending recovery-code verify verify-go verify-modulekit
+.PHONY: deploy up build backup promote migrate start rollback restore down logs status health need-repo recovery-pending recovery-code terminal-up terminal-down terminal-logs terminal-token terminal-show-token verify verify-go verify-modulekit
 
 need-repo:
 	@test -n "$(IMAGE_REPO)" || { echo "Could not read the image name from compose; does .env set WORKOS_CLIENT_ID and WORKOS_API_KEY?" >&2; exit 1; }
@@ -216,8 +216,45 @@ recovery-pending:
 recovery-code:
 	docker compose run --rm admin recovery issue $(if $(filter command line,$(origin USER)),--user '$(USER)') $(if $(INSTALLATION),--installation '$(INSTALLATION)')
 
+# The terminal host (compose.terminal.yaml), separate from everything above. Its settings live in .env.terminal.
+TERMINAL_COMPOSE := $(COMPOSE) --env-file .env.terminal --file compose.terminal.yaml
+
+# Build and start, and wait until it is healthy. A changed image or setting replaces the container, which ends
+# the running shell; the home folder stays.
+terminal-up: terminal-token
+	@grep -Eq '^OPENROUTER_API_KEY=.' .env.terminal || echo "OPENROUTER_API_KEY is empty in .env.terminal: the shell works, opencode has no model." >&2
+	@$(TERMINAL_COMPOSE) up --detach --build --wait --wait-timeout 120 || { echo "The terminal host did not start: check 'make terminal-logs'." >&2; exit 1; }
+	@echo "Terminal host is at $$($(TERMINAL_COMPOSE) port terminal 8436), path /v1/terminal"
+
+terminal-down: terminal-token
+	$(TERMINAL_COMPOSE) down
+
+terminal-logs: terminal-token
+	$(TERMINAL_COMPOSE) logs --follow terminal
+
+# Create .env.terminal (mode 0600), and a token when it has none. It never prints the token; printf is a shell
+# builtin, so the token does not show in `ps` either.
+terminal-token:
+	@set -e; umask 077; file=.env.terminal; \
+	[ -e $$file ] || cp .env.terminal.example $$file; \
+	chmod 600 $$file; \
+	if ! grep -Eq '^TERMINAL_TOKEN=.' $$file; then \
+		token=$$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'); \
+		test $${#token} -eq 43 || { echo "Could not create a token with openssl." >&2; exit 1; }; \
+		rest=$$(grep -v '^TERMINAL_TOKEN=' $$file || true); \
+		printf '%s\nTERMINAL_TOKEN=%s\n' "$$rest" "$$token" > $$file; \
+		echo "Wrote a new TERMINAL_TOKEN to $$file."; \
+	fi
+
+# Prints the token on purpose, to paste into the app.
+terminal-show-token:
+	@token=$$(sed -n 's/^TERMINAL_TOKEN=//p' .env.terminal 2>/dev/null); \
+	test -n "$$token" || { echo "There is no token yet: run 'make terminal-token'." >&2; exit 1; }; \
+	echo "$$token"
+
 # The checks GitHub CI used to run, run locally before every PR and again on main after every merge: the Go
-# API (race tests, vet, build, and an image that carries CA certificates) and the ModuleKit package tests.
+# API and terminal host (race tests, vet, build, and both images with a quick look inside) and the ModuleKit
+# package tests.
 # DEVELOPER_DIR picks the full Xcode, since the package tests need its macOS 26 SDK.
 verify: verify-go verify-modulekit
 
@@ -227,6 +264,8 @@ verify-go:
 	go build ./...
 	docker build -t ios-super-app-api:verify .
 	docker run --rm --entrypoint /bin/sh ios-super-app-api:verify -c 'test -s /etc/ssl/certs/ca-certificates.crt'
+	docker build -f Dockerfile.terminal -t ios-super-app-terminal:verify .
+	docker run --rm --entrypoint /bin/bash ios-super-app-terminal:verify -lc 'set -e; superapp help >/dev/null; tmux -V; opencode --version; command -v terminal-host git curl npm >/dev/null'
 
 verify-modulekit:
 	cd ios/Packages/ModuleKit && DEVELOPER_DIR=$${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} swift test
