@@ -12,6 +12,9 @@ import Network
 ///   progress line and Stop meanwhile.
 /// - `/tall`: "Tall page", many lines ending in "End of page", with a fixed footer ("Fixed footer") at the bottom of the
 ///   viewport, for the page that runs behind the floating navigation bar.
+/// - `/sound`: "Sound page", whose "Play sound" button loops a second of silence (ISA-90) and whose status line says
+///   "Sound: playing" or "Sound: paused" as the page hears it. Silent, so a test run makes no noise, but to WebKit it is
+///   sound like any other: an audio track, not muted.
 ///
 /// Every response closes its connection. Plain http on loopback, so it shows the Browser loading pages, not App
 /// Transport Security (which doesn't apply to loopback).
@@ -111,6 +114,8 @@ final class LocalPageServer: @unchecked Sendable {
             body = page("Slow page", link: nil) + String(repeating: "<!-- padding -->", count: 400)
         case "/tall":
             body = tallPage()
+        case "/sound":
+            body = soundPage()
         case "/one":
             body = page("Page one", link: ("/two", "Go to page two"))
         case "/two":
@@ -147,6 +152,29 @@ final class LocalPageServer: @unchecked Sendable {
         let lines = (1...120).map { "<p>Line \($0)</p>" }.joined()
         let footer = "<div style=\"position:fixed;left:0;right:0;bottom:0;height:32px;background:#ddd\">Fixed footer</div>"
         return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>Tall page</title></head><body><h1>Tall page</h1>\(lines)<p>End of page</p>\(footer)</body></html>"
+    }
+
+    /// The sound is made in the page (a WAV of 8 kHz, 16-bit mono zeros, as a blob), so the server needs no media file
+    /// and no range requests.
+    private static func soundPage() -> String {
+        let script = """
+        function silence() {
+          const rate = 8000, bytes = rate * 2, buffer = new ArrayBuffer(44 + bytes), view = new DataView(buffer);
+          const text = (at, s) => { for (let i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i)); };
+          text(0, 'RIFF'); view.setUint32(4, 36 + bytes, true); text(8, 'WAVE'); text(12, 'fmt ');
+          view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+          view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true);
+          view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, bytes, true);
+          return new Blob([buffer], { type: 'audio/wav' });
+        }
+        const audio = new Audio(URL.createObjectURL(silence()));
+        audio.loop = true;
+        const status = document.getElementById('status');
+        audio.addEventListener('playing', () => { status.textContent = 'Sound: playing'; });
+        audio.addEventListener('pause', () => { status.textContent = 'Sound: paused'; });
+        document.getElementById('play').addEventListener('click', () => audio.play());
+        """
+        return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>Sound page</title></head><body><h1>Sound page</h1><button id=\"play\">Play sound</button><p id=\"status\">Sound: not started</p><script>\(script)</script></body></html>"
     }
 
     private static func page(_ title: String, link: (href: String, text: String)?) -> String {
