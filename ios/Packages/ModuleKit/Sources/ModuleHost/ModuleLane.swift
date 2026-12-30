@@ -35,6 +35,7 @@ enum LaneHook: Sendable, Hashable {
     private let onChange: @MainActor () -> Void
     private let onReturnHome: @MainActor (ModuleID) -> Void
     private let onActivityTitle: @MainActor (ModuleID, String?) -> Void
+    private let onOpen: @MainActor (ModuleID, String?) async -> ModuleSession?
     private let onNotificationPosted: @MainActor @Sendable () -> Void
     private let onFailure: @MainActor (ModuleID, ModuleFailure, AccountContext) -> Void
 
@@ -68,6 +69,7 @@ enum LaneHook: Sendable, Hashable {
         onChange: @escaping @MainActor () -> Void,
         onReturnHome: @escaping @MainActor (ModuleID) -> Void,
         onActivityTitle: @escaping @MainActor (ModuleID, String?) -> Void,
+        onOpen: @escaping @MainActor (ModuleID, String?) async -> ModuleSession?,
         onNotificationPosted: @escaping @MainActor @Sendable () -> Void,
         onFailure: @escaping @MainActor (ModuleID, ModuleFailure, AccountContext) -> Void
     ) {
@@ -80,6 +82,7 @@ enum LaneHook: Sendable, Hashable {
         self.onChange = onChange
         self.onReturnHome = onReturnHome
         self.onActivityTitle = onActivityTitle
+        self.onOpen = onOpen
         self.onNotificationPosted = onNotificationPosted
         self.onFailure = onFailure
     }
@@ -246,6 +249,12 @@ enum LaneHook: Sendable, Hashable {
                 setActivityTitle: { [weak self] title in
                     guard let self, !run.isClosed else { return }
                     self.onActivityTitle(descriptor.id, title)
+                },
+                open: { [weak self] destination in
+                    guard let self, !run.isClosed else { return nil }
+                    let session = await self.onOpen(descriptor.id, destination)
+                    // A run that ended meanwhile gets nothing to build on.
+                    return run.isClosed ? nil : session
                 }
             ),
             notifications: RunNotificationService(run: run, inbox: workspace.notificationInbox, workspaceID: workspace.account.workspaceID, system: systemNotifications, onPosted: onNotificationPosted),

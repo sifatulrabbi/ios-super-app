@@ -103,7 +103,7 @@ import ModuleKit
         let lane = ModuleLane(
             entry: entry, startupLimit: .seconds(30), sleep: timer.sleep, loggerSubsystem: "ModuleLaneStopTests",
             router: CapabilityRouter(), systemNotifications: NoSystemNotifications(),
-            onChange: {}, onReturnHome: { _ in }, onActivityTitle: { _, _ in }, onNotificationPosted: {},
+            onChange: {}, onReturnHome: { _ in }, onActivityTitle: { _, _ in }, onOpen: { _, _ in nil }, onNotificationPosted: {},
             onFailure: { id, failure, _ in failures.withLock { $0.append("\(id.rawValue):\(failure.code.rawValue)") } }
         )
         let workspace = CountingWorkspace()
