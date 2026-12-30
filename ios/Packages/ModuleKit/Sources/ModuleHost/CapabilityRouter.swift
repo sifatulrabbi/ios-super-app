@@ -17,13 +17,22 @@ final class ModuleRun: Sendable {
 /// The shell's capability table. Each registration belongs to one run and disappears when that run closes.
 actor CapabilityRouter {
     typealias Handler = @Sendable (any Sendable) async throws -> any Sendable
+    /// The same handler with the contract's input and output as JSON. Built at registration, the one place the contract's
+    /// types are known.
+    typealias JSONHandler = @Sendable (Data) async throws -> Data
 
-    private var registrations: [CapabilityID: (run: ModuleRun, handler: Handler)] = [:]
+    private struct Registration {
+        let run: ModuleRun
+        let handler: Handler
+        let jsonHandler: JSONHandler
+    }
 
-    func register(_ id: CapabilityID, run: ModuleRun, handler: @escaping Handler) throws {
+    private var registrations: [CapabilityID: Registration] = [:]
+
+    func register(_ id: CapabilityID, run: ModuleRun, handler: @escaping Handler, jsonHandler: @escaping JSONHandler) throws {
         guard !run.isClosed else { throw CapabilityError.registrationClosed }
         guard registrations[id] == nil else { throw CapabilityError.conflict(id) }
-        registrations[id] = (run, handler)
+        registrations[id] = Registration(run: run, handler: handler, jsonHandler: jsonHandler)
     }
 
     /// Closes `run` and removes everything it registered.
@@ -35,6 +44,11 @@ actor CapabilityRouter {
     func handler(for id: CapabilityID) throws -> Handler {
         guard let registration = registrations[id] else { throw CapabilityError.unavailable(id) }
         return registration.handler
+    }
+
+    func jsonHandler(for id: CapabilityID) throws -> JSONHandler {
+        guard let registration = registrations[id] else { throw CapabilityError.unavailable(id) }
+        return registration.jsonHandler
     }
 
     func registeredIDs() -> Set<CapabilityID> { Set(registrations.keys) }
@@ -49,6 +63,10 @@ struct RunCapabilityBus: CapabilityBus {
         try await router.register(A.id, run: run) { input in
             guard let typed = input as? A.Input else { throw CapabilityError.contractMismatch(A.id) }
             return try await handler(typed)
+        } jsonHandler: { input in
+            // A coder per call: neither is Sendable, and both are cheap.
+            let typed = try JSONDecoder().decode(A.Input.self, from: input)
+            return try await JSONEncoder().encode(handler(typed))
         }
     }
 
@@ -57,5 +75,10 @@ struct RunCapabilityBus: CapabilityBus {
         let handler = try await router.handler(for: A.id)
         guard let output = try await handler(input) as? A.Output else { throw CapabilityError.contractMismatch(A.id) }
         return output
+    }
+
+    func performJSON(_ id: CapabilityID, input: Data) async throws -> Data {
+        // Outside the router too, like `perform`.
+        try await router.jsonHandler(for: id)(input)
     }
 }
