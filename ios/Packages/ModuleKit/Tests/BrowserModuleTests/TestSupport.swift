@@ -369,7 +369,7 @@ struct NoSessions: ModuleSessionStore {
 /// A web view under the real `WebKitBrowserPage`, recording calls in order.
 @MainActor final class FakeWebView: BrowserWebView {
     enum Call: Equatable {
-        case open(URL), back, forward, reloadPage, stop, pauseMedia, clear, detach
+        case open(URL), back, forward, reloadPage, stop, pauseMedia, closeMediaPresentations, clear, detach
     }
 
     private(set) var calls: [Call] = []
@@ -383,6 +383,7 @@ struct NoSessions: ModuleSessionStore {
     func reloadPage() { calls.append(.reloadPage) }
     func stop() { calls.append(.stop) }
     func pauseMedia() { calls.append(.pauseMedia) }
+    func closeMediaPresentations() { calls.append(.closeMediaPresentations) }
     func clear() { calls.append(.clear) }
     func detach() { calls.append(.detach) }
 }

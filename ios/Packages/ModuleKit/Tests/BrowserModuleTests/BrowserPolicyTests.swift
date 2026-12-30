@@ -22,6 +22,12 @@ struct BrowserPolicyTests {
         #expect(BrowserPolicy.mediaRequiringUserAction == .audio)
     }
 
+    /// ISA-90: a video may go into a picture-in-picture window (its own control, or WebKit's full-screen player when the
+    /// app leaves the foreground), so it keeps playing outside the Browser and outside the app.
+    @Test func videosMayPlayInPictureInPicture() {
+        #expect(BrowserPolicy.allowsPictureInPicture)
+    }
+
     /// `URLCredentialStorage` is shared by the whole app, not kept per data store, so the Browser never answers a challenge
     /// with a credential of its own (which could be saved for every account); WebKit's default handling decides.
     @Test func authChallengesGetTheDefaultHandling() {

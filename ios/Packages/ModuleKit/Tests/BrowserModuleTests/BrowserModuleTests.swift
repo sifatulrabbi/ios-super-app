@@ -133,7 +133,9 @@ import ModuleHost
     }
 
     /// Stop saves the tabs, then closes every tab's page through the model, then shuts the engine down (so nothing holds
-    /// the WebKit store the cleanup may remove next), then closes the tabs file.
+    /// the WebKit store the cleanup may remove next), then closes the tabs file. Every way the shell ends the Browser's run
+    /// (sign-out, erase, Clear Data, turning it off) is a stop, and closing a page ends its media (ISA-90; see
+    /// `WebKitBrowserPageTests`), so nothing keeps playing after it.
     @Test(.timeLimit(.minutes(1))) func stopSavesClosesEveryPageThenShutsDownTheEngineThenClosesTheFile() async throws {
         let services = try TestServices()
         let saved = SavedTabs(tabs: [SavedTab(id: "01J9ZQ3M6V8X0B2C4D5E6F7G8A", url: one, title: "One"), SavedTab(id: "01J9ZQ3M6V8X0B2C4D5E6F7G8B", url: two, title: "Two")], selectedID: "01J9ZQ3M6V8X0B2C4D5E6F7G8A")
