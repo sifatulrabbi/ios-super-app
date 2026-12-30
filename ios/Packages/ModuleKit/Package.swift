@@ -26,8 +26,9 @@ let package = Package(
     targets: [
         .target(name: "ModuleKit"),
         .target(name: "ModuleHost", dependencies: ["ModuleKit"]),
-        // Calls Notes' CreateNote ("Save to Notes") through its contract, never NotesModule itself.
-        .target(name: "FixtureModule", dependencies: ["ModuleKit", "NotesContracts"]),
+        // Calls Notes' CreateNote ("Save to Notes") and the Browser's OpenURL ("Open in Browser") through their contracts,
+        // never NotesModule or BrowserModule themselves.
+        .target(name: "FixtureModule", dependencies: ["ModuleKit", "NotesContracts", "BrowserContracts"]),
         // The smallest correct module, to copy when starting a new one (see AUTHORING.md). The app doesn't register it.
         .target(name: "TemplateModule", dependencies: ["ModuleKit"]),
         // The capabilities Notes provides (CreateNote). Callers (the Fixture, later the Browser) depend on this alone.
@@ -39,7 +40,7 @@ let package = Package(
         // The web browser: tabs on a WebKit data store of its own for each account (ISA-74), saved in one SQLite file under
         // its storage root (ISA-75). The store lives with WebKit, so it has an external cleanup.
         .target(name: "BrowserModule", dependencies: ["ModuleKit", "BrowserContracts", .product(name: "GRDB", package: "GRDB.swift")]),
-        .testTarget(name: "ModuleKitTests", dependencies: ["ModuleKit", "ModuleHost", "FixtureModule", "NotesContracts"]),
+        .testTarget(name: "ModuleKitTests", dependencies: ["ModuleKit", "ModuleHost", "FixtureModule", "NotesContracts", "BrowserContracts"]),
         .testTarget(name: "TemplateModuleTests", dependencies: ["ModuleKit", "ModuleHost", "TemplateModule"]),
         // Only the contract, so these tests prove a caller needs nothing else.
         .testTarget(name: "NotesContractsTests", dependencies: ["ModuleKit", "NotesContracts"]),
