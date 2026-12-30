@@ -160,7 +160,7 @@ import BrowserContracts
     }
 
     /// What the screen calls with its session's destination each time it is built (ISA-76). A `tab:<ulid>` not yet followed
-    /// selects that tab once the tabs are read, closing the tabs window. A tab that is gone leaves the Browser where it is
+    /// selects that tab once the tabs are read, closing the tabs window and the "i" sheet. A tab that is gone leaves the Browser where it is
     /// and isn't remembered, so a tab OpenURL is adding right then still gets selected when it arrives (it marks itself
     /// followed). nil (an opening from Home) forgets the last one, so a later route to the same tab works again.
     func follow(destination: String?) async {
@@ -172,6 +172,7 @@ import BrowserContracts
         await load()
         guard !isClosed, id != followedTabID, tabs.contains(where: { $0.id == id }) else { return }
         followedTabID = id
+        showingInfo = false
         selectTab(id: id)
     }
 
@@ -200,8 +201,8 @@ import BrowserContracts
     /// The tab list is read and has no room for another tab.
     var isFull: Bool { loadState == .ready && !isClosed && tabs.count >= tabLimit }
 
-    /// OpenURL (ISA-76): a new tab `id` after the last one, selected, on `url`'s page, with the tabs window closed; the tab
-    /// left behind pauses, as with any new tab. The tab keeps `url` from the start, so it is saved with it and loads it
+    /// OpenURL (ISA-76): a new tab `id` after the last one, selected, on `url`'s page, with the tabs window and the "i"
+    /// sheet closed; the tab left behind pauses, as with any new tab. The tab keeps `url` from the start, so it is saved with it and loads it
     /// whenever its page is made, even if no page can be made right now. It counts as followed, so the screen's follow of
     /// `tab:<id>` (before or after this) leaves it selected and a lock's rebuild doesn't select it again. Call it after
     /// `load()`: unread or unreadable tabs can't take it (`couldNotOpen`), and neither can a full list (`tabLimitReached`).
@@ -216,6 +217,7 @@ import BrowserContracts
         selectedTabID = id
         followedTabID = id
         showingTabs = false
+        showingInfo = false
         endEditing()
         show(tab)
         tabsChanged()
