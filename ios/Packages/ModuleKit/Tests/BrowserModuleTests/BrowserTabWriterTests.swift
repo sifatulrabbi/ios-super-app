@@ -118,7 +118,7 @@ import Testing
     }
 
     /// A failed save (the file can't be written while the device is locked, say) is written by the next flush, even with
-    /// nothing handed in since, so the trip to the background or a stop saves it once the file can be written again.
+    /// nothing handed in since, so the trip to the background or back, or a stop, saves it once the file can be written again.
     @Test(.timeLimit(.minutes(1))) func aFailedSaveIsWrittenByTheNextFlush() async throws {
         let repository = try await openRepository()
         let writer = BrowserTabWriter(repository: repository)

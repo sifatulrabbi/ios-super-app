@@ -15,8 +15,8 @@ import Foundation
 ///   new model would vanish). Snapshots the old model handed in before the new load are already waiting, and the load
 ///   waits for them, so nothing it saved is lost. A load that fails leaves no owner, so nothing is saved over a file
 ///   that couldn't be read.
-/// - A save that fails is reported (by the error's type) and kept: the next flush (the trip to the background, a load,
-///   `willDrop`) writes it again, once, unless a newer list came in first. The app now runs while the device is locked
+/// - A save that fails is reported (by the error's type) and kept: the next flush (the trip to the background or back, a
+///   load, `willDrop`) writes it again, once, unless a newer list came in first. The app now runs while the device is locked
 ///   when a page plays (ISA-90), and `.complete` data protection fails every write then, so the next change may never
 ///   come. A save after `stop()` closed the file is dropped without a report.
 @MainActor final class BrowserTabWriter {

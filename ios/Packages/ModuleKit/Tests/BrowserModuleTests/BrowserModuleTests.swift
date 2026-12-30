@@ -252,11 +252,11 @@ import ModuleHost
         search(model, for: one)
         await module.appDidEnterBackground()
         let saved = repository.saves.count
-        let started = repository.savesStarted
 
         repository.failNextSave()
         model.openTab()
-        #expect(await eventually { repository.savesStarted == started + 1 })
+        // Waits for the failing write without retrying it, so the list is kept for the next flush.
+        await model.flush()
         #expect(repository.saves.count == saved, "The locked save failed")
 
         await module.appWillEnterForeground()
