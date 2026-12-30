@@ -333,9 +333,9 @@ import BrowserContracts
         isEditingAddress = true
     }
 
-    /// Opens what was typed in the selected tab: a web address, or a search with the saved engine. From home it loads into the tab's page, so
-    /// WebKit drops the page's forward list and Back revisits the page left behind. A refused scheme leaves the page as it
-    /// is and says why.
+    /// Opens what was typed in the selected tab: a web address, or a search with the saved engine. From home it loads into
+    /// the tab's page, so WebKit drops the page's forward list and Back revisits the page left behind. A refused scheme
+    /// leaves the page as it is and says why.
     func submitAddress() {
         guard !isClosed, let tab = selectedTab else { return }
         switch BrowserAddress.resolve(addressDraft, searchEngine: searchEngine()) {
