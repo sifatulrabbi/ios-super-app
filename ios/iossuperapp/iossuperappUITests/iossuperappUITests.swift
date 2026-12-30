@@ -1922,6 +1922,9 @@ final class IOSSuperAppUITests: XCTestCase {
         token.typeText("test-token")
         app.buttons["terminalSave"].tap()
         XCTAssertTrue(app.staticTexts["terminalStatus"].waitForExistence(timeout: 10), "The form gives way to the terminal")
+        let grid = app.descendants(matching: .any)["terminalView"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(grid.frame.maxY, app.otherElements["shellNavigationBar"].frame.minY, "The last rows, where the prompt is, are above the bar")
         XCTAssertTrue(app.buttons["terminalReconnect"].waitForExistence(timeout: 20), "Nothing listens there, and the user can try again")
     }
 

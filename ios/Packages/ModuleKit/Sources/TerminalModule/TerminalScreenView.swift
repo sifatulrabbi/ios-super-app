@@ -7,6 +7,11 @@ struct TerminalScreenView: View {
     /// Owned by the module instance, so a plain property, never `@State`.
     let model: TerminalScreenModel
 
+    /// The shell's floating bar and the gap under it, measured from the safe area or the keyboard. The Terminal is the one
+    /// screen that makes room for the bar (Sifatul, ISA-107; see AUTHORING.md): the prompt is on the last rows, which can't
+    /// be scrolled out from under it. A UI test compares the two on screen.
+    private static let shellBarHeight: CGFloat = 56
+
     var body: some View {
         content
             .shellBack(canGoBack: model.canLeaveSetup) { model.leaveSetup() }
@@ -38,6 +43,7 @@ struct TerminalScreenView: View {
         VStack(spacing: 0) {
             TerminalStatusLine(status: model.link.status, reconnect: { model.reconnect() }, edit: { model.editConnection() })
             TerminalHost(display: model.display)
+                .padding(.bottom, Self.shellBarHeight)
         }
         .background(Color.black)
         .environment(\.colorScheme, .dark)
