@@ -1009,7 +1009,7 @@ final class IOSSuperAppUITests: XCTestCase {
         let signOut = app.buttons["settingsSignOut"]
         for _ in 0..<4 where !signOut.isHittable { app.swipeUp() }
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
-        signOut.tap()
+        tapClearOfTheBar(signOut)
         XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
 
         lockAndReturn(app)
@@ -1986,13 +1986,21 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["pinEntry"].waitForExistence(timeout: 10), "A new PIN is created for the fresh account")
     }
 
+    /// Taps a full-width row near its top-leading corner. Scrolling can leave a row at the bottom partly under the floating
+    /// navigation bar, which then takes a tap at the row's middle (seen with Sign out once Settings gained the Browser's
+    /// row: the row at y 759–811, the bar's Home at y 788); the bar is centered and starts lower, so this corner is clear.
+    @MainActor
+    private func tapClearOfTheBar(_ row: XCUIElement) {
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.2)).tap()
+    }
+
     @MainActor
     private func signOut(_ app: XCUIApplication, keep: Bool) {
         app.buttons["shellSettings"].tap()
         let signOut = app.buttons["settingsSignOut"]
         for _ in 0..<4 where !signOut.isHittable { app.swipeUp() }
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
-        signOut.tap()
+        tapClearOfTheBar(signOut)
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons[keep ? "Sign out, keep data on this iPhone" : "Sign out and erase this account's data…"].tap()
