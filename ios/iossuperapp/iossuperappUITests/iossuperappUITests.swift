@@ -439,7 +439,7 @@ final class IOSSuperAppUITests: XCTestCase {
 
         app.buttons["shellSettings"].tap()
         XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 5))
-        app.buttons["settingsPermissions"].tap()
+        settingsRow(app, "settingsPermissions").tap()
         XCTAssertTrue(screenTitle(app, "Permissions").waitForExistence(timeout: 5))
         XCTAssertTrue(back.isEnabled)
 
@@ -462,7 +462,7 @@ final class IOSSuperAppUITests: XCTestCase {
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(app.buttons["shellSettings"].waitForExistence(timeout: 10))
         app.buttons["shellSettings"].tap()
-        app.buttons["settingsPermissions"].tap()
+        settingsRow(app, "settingsPermissions").tap()
         XCTAssertTrue(screenTitle(app, "Permissions").waitForExistence(timeout: 5))
 
         swipeFromEdge(app, left: true)
@@ -565,9 +565,7 @@ final class IOSSuperAppUITests: XCTestCase {
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(app.buttons["shellSettings"].waitForExistence(timeout: 10))
         app.buttons["shellSettings"].tap()
-        let diagnosticsLink = app.buttons["settingsDiagnostics"]
-        for _ in 0..<4 where !diagnosticsLink.isHittable { app.swipeUp() }
-        diagnosticsLink.tap()
+        settingsRow(app, "settingsDiagnostics").tap()
         XCTAssertTrue(screenTitle(app, "Diagnostics").waitForExistence(timeout: 5))
         let export = app.buttons["diagnosticsExport"]
         XCTAssertTrue(waitFor(export) { export.isEnabled }, "Export is ready once the report is written")
@@ -592,8 +590,7 @@ final class IOSSuperAppUITests: XCTestCase {
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.notes"], "Ready"))
         app.buttons["shellSettings"].tap()
-        let autoLock = app.buttons["settingsAutoLock"]
-        XCTAssertTrue(autoLock.waitForExistence(timeout: 5))
+        let autoLock = settingsRow(app, "settingsAutoLock")
         autoLock.tap()
         let fiveMinutes = app.buttons["After 5 minutes"]
         XCTAssertTrue(fiveMinutes.waitForExistence(timeout: 5), "The choices show as a menu")
@@ -606,7 +603,8 @@ final class IOSSuperAppUITests: XCTestCase {
         sort.buttons["Title"].tap()
         XCTAssertTrue(waitForSelected(sort.buttons["Title"]))
         app.buttons["shellBack"].tap()
-        XCTAssertTrue(autoLock.waitForExistence(timeout: 5), "Back from Notes settings is Settings")
+        XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 5), "Back from Notes settings is Settings")
+        _ = settingsRow(app, "settingsAutoLock")
         XCTAssertTrue(autoLock.label.contains("After 5 minutes"), "Still saved: \(autoLock.label)")
 
         app.buttons["shellHome"].tap()
@@ -754,7 +752,7 @@ final class IOSSuperAppUITests: XCTestCase {
         alert.buttons["Clear data"].tap()
         XCTAssertTrue(problem.waitForNonExistence(timeout: 10), "The retry succeeded, so the message is gone")
 
-        app.buttons["settingsDiagnostics"].tap()
+        settingsRow(app, "settingsDiagnostics").tap()
         let logged = app.staticTexts.matching(identifier: "diagnosticsRecentError").matching(NSPredicate(format: "label == %@", "module: external_cleanup_failed"))
         for _ in 0..<4 where !logged.firstMatch.exists { app.swipeUp() }
         XCTAssertTrue(logged.firstMatch.waitForExistence(timeout: 5), "The failure is listed under Recent errors")
@@ -939,9 +937,7 @@ final class IOSSuperAppUITests: XCTestCase {
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
         app.buttons["shellSettings"].tap()
-        let link = app.buttons["settingsDiagnostics"]
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        link.tap()
+        settingsRow(app, "settingsDiagnostics").tap()
 
         XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "ready"))
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "dev.fixture: ")).count, 0, "A healthy workspace lists no problems")
@@ -981,8 +977,7 @@ final class IOSSuperAppUITests: XCTestCase {
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
         app.buttons["shellSettings"].tap()
-        let picker = app.buttons["settingsAutoLock"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let picker = settingsRow(app, "settingsAutoLock")
         XCTAssertTrue(picker.label.contains("Immediately"), "Default: \(picker.label)")
         app.buttons["shellHome"].tap()
 
@@ -1006,28 +1001,23 @@ final class IOSSuperAppUITests: XCTestCase {
         createFirstPIN(app, pin: "004286")
         XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
         app.buttons["shellSettings"].tap()
-        let signOut = app.buttons["settingsSignOut"]
-        for _ in 0..<4 where !signOut.isHittable { app.swipeUp() }
-        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
-        tapClearOfTheBar(signOut)
+        tapClearOfTheBar(settingsRow(app, "settingsSignOut"))
         XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
 
         lockAndReturn(app)
         // Found here (ISA-32), older than it: the sign-out alert stayed above the gate, still tappable. A lock now closes it.
         XCTAssertFalse(app.alerts.firstMatch.exists, "No alert over the PIN gate")
         enterUnlockPIN(app, "004286")
-        XCTAssertTrue(app.buttons["settingsAutoLock"].waitForExistence(timeout: 10), "Settings is still open")
+        XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 10), "Settings is still open")
 
         // ISA-86: the shell's sub-screens are kept too. Before, Settings > Permissions came back as Settings.
-        let permissions = app.buttons["settingsPermissions"]
-        for _ in 0..<4 where !permissions.isHittable { app.swipeUp() }
-        permissions.tap()
+        settingsRow(app, "settingsPermissions").tap()
         XCTAssertTrue(screenTitle(app, "Permissions").waitForExistence(timeout: 5))
         lockAndReturn(app)
         enterUnlockPIN(app, "004286")
         XCTAssertTrue(screenTitle(app, "Permissions").waitForExistence(timeout: 10), "Permissions is still open")
         app.buttons["shellBack"].tap()
-        XCTAssertTrue(app.buttons["settingsAutoLock"].waitForExistence(timeout: 5), "and Back still leads to Settings")
+        XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 5), "and Back still leads to Settings")
 
         app.buttons["shellRecents"].tap()
         XCTAssertTrue(screenTitle(app, "Recents").waitForExistence(timeout: 5))
@@ -1905,6 +1895,36 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertFalse(app.buttons["DuckDuckGo"].isSelected)
     }
 
+    /// With nothing saved the Terminal asks for its server and token, refuses an address that isn't a WebSocket's, and
+    /// keeps what was typed across a lock. No server runs here, so a save only shows that it tries to connect.
+    @MainActor
+    func testTheTerminalAsksForItsServerAndTokenThenConnects() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.terminal"], "Ready"))
+        app.buttons["moduleOpen.core.terminal"].tap()
+        let address = app.textFields["terminalServerURL"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.tap()
+        address.typeText("http://127.0.0.1:1")
+        app.buttons["terminalSave"].tap()
+        XCTAssertTrue(app.staticTexts["terminalProblem"].waitForExistence(timeout: 5))
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        XCTAssertEqual(address.value as? String, "http://127.0.0.1:1")
+
+        address.tap()
+        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 18) + "ws://127.0.0.1:1/v1/terminal")
+        let token = app.secureTextFields["terminalToken"]
+        token.tap()
+        token.typeText("test-token")
+        app.buttons["terminalSave"].tap()
+        XCTAssertTrue(app.staticTexts["terminalStatus"].waitForExistence(timeout: 10), "The form gives way to the terminal")
+        XCTAssertTrue(app.buttons["terminalReconnect"].waitForExistence(timeout: 20), "Nothing listens there, and the user can try again")
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {
@@ -1997,21 +2017,27 @@ final class IOSSuperAppUITests: XCTestCase {
     @MainActor
     private func signOut(_ app: XCUIApplication, keep: Bool) {
         app.buttons["shellSettings"].tap()
-        let signOut = app.buttons["settingsSignOut"]
-        for _ in 0..<4 where !signOut.isHittable { app.swipeUp() }
-        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
-        tapClearOfTheBar(signOut)
+        tapClearOfTheBar(settingsRow(app, "settingsSignOut"))
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons[keep ? "Sign out, keep data on this iPhone" : "Sign out and erase this account's data…"].tap()
     }
 
+    /// A row of Settings, scrolled into view: the module list alone fills the first screen, and a row that is off screen
+    /// doesn't exist yet.
+    @MainActor
+    private func settingsRow(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        XCTAssertTrue(app.buttons["shellBack"].waitForExistence(timeout: 5))
+        let row = app.buttons[identifier]
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Settings has no \(identifier)")
+        return row
+    }
+
     @MainActor
     private func openPermissions(_ app: XCUIApplication) {
         app.buttons["shellSettings"].tap()
-        let link = app.buttons["settingsPermissions"]
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        link.tap()
+        settingsRow(app, "settingsPermissions").tap()
     }
 
     @MainActor
@@ -2096,7 +2122,7 @@ final class IOSSuperAppUITests: XCTestCase {
 
         // Settings, a module's own settings, Permissions and Diagnostics.
         app.buttons["shellSettings"].tap()
-        XCTAssertTrue(app.buttons["settingsAutoLock"].waitForExistence(timeout: 5))
+        XCTAssertTrue(screenTitle(app, "Settings").waitForExistence(timeout: 5))
         assertEveryControlIsLabeled(app, on: "Settings")
         app.swipeUp()
         assertEveryControlIsLabeled(app, on: "Settings, scrolled")
@@ -2105,11 +2131,11 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(app.switches["fixtureCountByTen"].waitForExistence(timeout: 5))
         assertEveryControlIsLabeled(app, on: "Fixture settings")
         app.buttons["shellBack"].tap()
-        app.buttons["settingsPermissions"].tap()
+        settingsRow(app, "settingsPermissions").tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["permissionStatus.notifications"], "Not asked yet"))
         assertEveryControlIsLabeled(app, on: "Permissions")
         app.buttons["shellBack"].tap()
-        app.buttons["settingsDiagnostics"].tap()
+        settingsRow(app, "settingsDiagnostics").tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["diagnosticsHealth.dev.fixture"], "ready"))
         XCTAssertTrue(app.buttons["diagnosticsExport"].waitForExistence(timeout: 5))
         assertEveryControlIsLabeled(app, on: "Diagnostics")
