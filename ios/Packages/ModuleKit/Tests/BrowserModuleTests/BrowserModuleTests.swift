@@ -242,6 +242,28 @@ import ModuleHost
         await module.stop()
     }
 
+    /// A tab change saved while the device was locked fails (the app runs then when a page plays, ISA-90); coming back to
+    /// the app writes it.
+    @Test(.timeLimit(.minutes(1))) func aSaveThatFailedWhileLockedIsWrittenOnTheReturn() async throws {
+        let services = try TestServices()
+        let (module, _, repository) = makeModule(services)
+        try await module.start()
+        let model = try await shownModel(module)
+        search(model, for: one)
+        await module.appDidEnterBackground()
+        let saved = repository.saves.count
+        let started = repository.savesStarted
+
+        repository.failNextSave()
+        model.openTab()
+        #expect(await eventually { repository.savesStarted == started + 1 })
+        #expect(repository.saves.count == saved, "The locked save failed")
+
+        await module.appWillEnterForeground()
+        #expect(repository.saves.count == saved + 1)
+        await module.stop()
+    }
+
     /// Nothing the shell tells the module pauses the page on show: not the app leaving (Home, a lock) or coming back, and
     /// not a memory warning, which lets only hidden pages go.
     @Test(.timeLimit(.minutes(1))) func theBackgroundTheReturnAndAMemoryWarningLeaveTheShownPagePlaying() async throws {

@@ -125,6 +125,12 @@ extension BrowserModule: ShellModuleLifecycle {
         await Self.flush(screen, tabWriter)
     }
 
+    /// A tab save that failed while the device was locked (the app keeps running then when a page plays, ISA-90) is
+    /// written on the way back, when the file can be written again.
+    public func appWillEnterForeground() async {
+        await Self.flush(screen, tabWriter)
+    }
+
     /// Every page but the selected tab's is let go; each keeps its history in memory for when it is shown again.
     public func didReceiveMemoryWarning() async {
         await Self.releaseHiddenPages(screen)
