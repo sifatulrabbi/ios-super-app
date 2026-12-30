@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -49,12 +50,28 @@ struct BrowserHistory {
     func stopLoading()
     /// Pauses audio and video, for when the screen goes away (Home, Recents, a lock).
     func pauseMedia()
+    /// The view is in a window with some size: the page is laid out, runs at full speed, and can be pictured. False while
+    /// the app is locked, since the lock takes the whole shell off screen.
+    var isOnScreen: Bool { get }
+    /// Runs `body` (an async JavaScript function's body, from `BrowserPageScript`) in the page's main frame, with
+    /// `arguments` as its variables, and answers with the text it returns. The script shares the page's DOM, not its
+    /// variables. A page that hangs never answers, so the caller sets a limit.
+    func runScript(_ body: String, arguments: [String: Any]) async throws -> String
+    /// A picture of what the view shows. May never answer for a view off screen, so the caller sets a limit.
+    func snapshot() async throws -> CGImage
     /// The page's history, to give a new page with `restore(_:)`; nil once closed, or when WebKit has none.
     func history() -> BrowserHistory?
     /// Puts back a history taken from another page and loads its current entry.
     func restore(_ history: BrowserHistory)
     /// Stops the page for good and lets its web view go, so the data store can be removed. Safe to repeat.
     func close()
+}
+
+enum BrowserPageError: Error, Equatable {
+    /// The page was closed, so there is nothing to run a script in or picture.
+    case closed
+    /// The script returned something other than text, or WebKit made no picture and gave no reason.
+    case noAnswer
 }
 
 enum BrowserEngineError: Error, Equatable {

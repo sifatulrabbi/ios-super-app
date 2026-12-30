@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Synchronization
 import ModuleKit
@@ -319,9 +320,38 @@ struct NoSessions: ModuleSessionStore {
     private(set) var isClosed = false
     private let view = PlatformView()
     var hostView: PlatformView? { isClosed ? nil : view }
+    /// Every load and Back finishes at once, with a history, as a fast site would; otherwise a test sends the events.
+    var loadsAtOnce = false
+    private var visited: [URL] = []
+    var isOnScreen = true
+    private(set) var scripts: [(body: String, arguments: [String: Any])] = []
+    /// What a script answers with; by default nothing readable.
+    var onScript: (String) async throws -> String = { _ in "" }
+    var onSnapshot: () async throws -> CGImage = { throw BrowserPageError.noAnswer }
 
-    func load(_ url: URL) { calls.append(.load(url)) }
-    func goBack() { calls.append(.goBack) }
+    func load(_ url: URL) {
+        calls.append(.load(url))
+        guard loadsAtOnce else { return }
+        visited.append(url)
+        arrive()
+    }
+    func goBack() {
+        calls.append(.goBack)
+        guard loadsAtOnce, visited.count > 1 else { return }
+        visited.removeLast()
+        arrive()
+    }
+    /// A navigation to the last visited address, done.
+    func arrive() {
+        guard let url = visited.last else { return }
+        send(.started)
+        send(.stateChanged(BrowserPageState(url: url, title: "Title of \(url.lastPathComponent)", canGoBack: visited.count > 1)))
+    }
+    func runScript(_ body: String, arguments: [String: Any]) async throws -> String {
+        scripts.append((body, arguments))
+        return try await onScript(body)
+    }
+    func snapshot() async throws -> CGImage { try await onSnapshot() }
     func goForward() { calls.append(.goForward) }
     func reload() { calls.append(.reload) }
     func stopLoading() { calls.append(.stopLoading) }
@@ -353,12 +383,15 @@ struct NoSessions: ModuleSessionStore {
     /// The most pages open at the same moment, counted as each page is made.
     private(set) var mostOpenAtOnce = 0
     var failMakingPages = false
+    /// Prepares each page as it is made, before its tab uses it.
+    var onMake: (FakeBrowserPage) -> Void = { _ in }
 
     nonisolated init() {}
 
     func makePage() throws -> any BrowserPage {
         if failMakingPages || shutDownCount > 0 { throw BrowserEngineError.shutDown }
         let page = FakeBrowserPage()
+        onMake(page)
         pages.append(page)
         mostOpenAtOnce = max(mostOpenAtOnce, pages.filter { !$0.isClosed }.count)
         return page
@@ -390,4 +423,12 @@ struct NoSessions: ModuleSessionStore {
     func pauseMedia() { calls.append(.pauseMedia) }
     func clear() { calls.append(.clear) }
     func detach() { calls.append(.detach) }
+    var isOnScreen = true
+    var scriptAnswer: Result<String, any Error> = .success("")
+    private(set) var scripts: [(body: String, arguments: [String: Any])] = []
+    func runScript(_ body: String, arguments: [String: Any], completion: @escaping @MainActor (Result<String, any Error>) -> Void) {
+        scripts.append((body, arguments))
+        completion(scriptAnswer)
+    }
+    func snapshot(completion: @escaping @MainActor (Result<CGImage, any Error>) -> Void) { completion(.failure(BrowserPageError.noAnswer)) }
 }

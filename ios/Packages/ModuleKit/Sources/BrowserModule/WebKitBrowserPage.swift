@@ -18,6 +18,11 @@ import WebKit
     var interactionState: Any? { get set }
     /// Takes the view out of whatever shows it.
     func detach()
+    var isOnScreen: Bool { get }
+    /// Answers later, once, rather than being `async`: an `async` call would keep the web view (and so the account's data
+    /// store) alive until a hung page answered, long after the page closed.
+    func runScript(_ body: String, arguments: [String: Any], completion: @escaping @MainActor (Result<String, any Error>) -> Void)
+    func snapshot(completion: @escaping @MainActor (Result<CGImage, any Error>) -> Void)
 }
 
 /// One tab on a `WKWebView`. It owns the web view; the screen model owns the page.
@@ -77,6 +82,22 @@ import WebKit
     func reload() { webView?.reloadPage() }
     func stopLoading() { webView?.stop() }
     func pauseMedia() { webView?.pauseMedia() }
+
+    var isOnScreen: Bool { webView?.isOnScreen ?? false }
+
+    func runScript(_ body: String, arguments: [String: Any]) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            guard let webView else { return continuation.resume(throwing: BrowserPageError.closed) }
+            webView.runScript(body, arguments: arguments) { continuation.resume(with: $0) }
+        }
+    }
+
+    func snapshot() async throws -> CGImage {
+        try await withCheckedThrowingContinuation { continuation in
+            guard let webView else { return continuation.resume(throwing: BrowserPageError.closed) }
+            webView.snapshot { continuation.resume(with: $0) }
+        }
+    }
 
     /// Taken before `close()`, which loads `about:blank` and so changes the history.
     func history() -> BrowserHistory? { webView?.interactionState.map(BrowserHistory.init) }
@@ -193,4 +214,25 @@ extension WKWebView: BrowserWebView {
     func pauseMedia() { pauseAllMediaPlayback(completionHandler: nil) }
     func clear() { load(URLRequest(url: URL(string: "about:blank")!)) }
     func detach() { removeFromSuperview() }
+    var isOnScreen: Bool { window != nil && !bounds.isEmpty }
+
+    /// In WebKit's `defaultClient` world, so the page's own scripts can't see or change what runs.
+    func runScript(_ body: String, arguments: [String: Any], completion: @escaping @MainActor (Result<String, any Error>) -> Void) {
+        callAsyncJavaScript(body, arguments: arguments, in: nil, in: .defaultClient) { result in
+            completion(result.flatMap { value in
+                (value as? String).map(Result.success) ?? .failure(BrowserPageError.noAnswer)
+            })
+        }
+    }
+
+    func snapshot(completion: @escaping @MainActor (Result<CGImage, any Error>) -> Void) {
+        takeSnapshot(with: nil) { image, error in
+            #if os(iOS)
+            let picture = image?.cgImage
+            #else
+            let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            #endif
+            completion(picture.map(Result.success) ?? .failure(error ?? BrowserPageError.noAnswer))
+        }
+    }
 }

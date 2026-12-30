@@ -1,0 +1,281 @@
+import Foundation
+import Testing
+import WebKit
+import BrowserContracts
+@testable import BrowserModule
+
+/// The agent's page scripts in a real `WKWebView`, through the real page (`WebKitBrowserPage`), on HTML given as text: no
+/// network, no window, and a data store that is never saved.
+@MainActor struct BrowserPageScriptTests {
+    /// A loaded page. Its own script can call `note(...)`, which `notes()` reads back.
+    private func page(_ body: String, title: String = "Test") async throws -> WebKitBrowserPage {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let page = WebKitBrowserPage.make(configuration: configuration)
+        let webView = try #require(page.webView as? WKWebView)
+        webView.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        webView.loadHTMLString(
+            """
+            <!doctype html><title>\(title)</title>
+            <script>const noted = []; function note(text) { noted.push(text); document.documentElement.dataset.notes = noted.join("|"); }</script>
+            <body>\(body)</body>
+            """,
+            baseURL: URL(string: "https://example.com/page")
+        )
+        #expect(await eventually { !webView.isLoading })
+        return page
+    }
+
+    private func notes(_ page: WebKitBrowserPage) async throws -> String { try await value("document.documentElement.dataset.notes ?? ''", in: page) }
+    private func value(_ expression: String, in page: WebKitBrowserPage) async throws -> String { try await page.runScript("return String(\(expression))", arguments: [:]) }
+
+    private struct Contents: Decodable {
+        let url: String, title: String, text: String, textTruncated: Bool, elements: [ReadPage.Element]
+        func ref(_ label: String) -> Int? { elements.first { $0.label == label }?.ref }
+    }
+
+    private func read(_ page: WebKitBrowserPage, maxTextLength: Int = 20_000, maxElements: Int = 300) async throws -> Contents {
+        let json = try await page.runScript(BrowserPageScript.read, arguments: ["maxTextLength": maxTextLength, "maxElements": maxElements])
+        return try JSONDecoder().decode(Contents.self, from: Data(json.utf8))
+    }
+
+    /// nil when it worked, else the failure's name.
+    private func act(_ script: String, _ page: WebKitBrowserPage, _ arguments: [String: Any]) async throws -> String? {
+        try JSONDecoder().decode([String: String].self, from: Data(try await page.runScript(script, arguments: arguments).utf8))["failure"]
+    }
+    private func click(_ page: WebKitBrowserPage, _ target: [String: Any]) async throws -> String? { try await act(BrowserPageScript.click, page, ["target": target]) }
+    private func type(_ page: WebKitBrowserPage, _ target: [String: Any], _ text: String, submit: Bool = false) async throws -> String? {
+        try await act(BrowserPageScript.type, page, ["target": target, "text": text, "submit": submit])
+    }
+
+    // MARK: Read
+
+    @Test(.timeLimit(.minutes(1))) func readListsWhatCanBeUsedWithItsKindLabelAndValue() async throws {
+        let page = try await page("""
+        <h1>Welcome</h1>
+        <a href="/next?a=1">Next   page</a> <a>no address</a>
+        <button aria-label="Close">×</button> <input type="submit" value="Send">
+        <label>Email <input type="email" name="email" value="a@b.c"></label>
+        <input type="password" placeholder="Password" value="secret">
+        <textarea title="Message">Dear</textarea>
+        <select aria-label="Size"><option>Small<option selected>Large</select>
+        <label><input type="checkbox" checked> Agree</label> <input type="radio" aria-label="Red">
+        <div role="button">Menu</div> <div onclick="1">Card</div> <div contenteditable="true" aria-label="Note">Rich</div>
+        <a href="#"><img alt="Logo" width="10" height="10"></a>
+        """)
+        let contents = try await read(page)
+        #expect(contents.url == "https://example.com/page")
+        #expect(contents.title == "Test")
+        #expect(contents.text.contains("Welcome"))
+        #expect(!contents.textTruncated)
+        let expected: [ReadPage.Element] = [
+            .init(ref: 1, kind: .link, label: "Next page", href: "https://example.com/next?a=1"),
+            .init(ref: 2, kind: .button, label: "Close"),
+            .init(ref: 3, kind: .button, label: "Send", inputType: "submit"),
+            .init(ref: 4, kind: .input, label: "Email", inputType: "email", value: "a@b.c"),
+            .init(ref: 5, kind: .input, label: "Password", inputType: "password"),
+            .init(ref: 6, kind: .textarea, label: "Message", value: "Dear"),
+            .init(ref: 7, kind: .select, label: "Size", value: "Large"),
+            .init(ref: 8, kind: .checkbox, label: "Agree", inputType: "checkbox", value: "checked"),
+            .init(ref: 9, kind: .radio, label: "Red", inputType: "radio", value: "unchecked"),
+            .init(ref: 10, kind: .button, label: "Menu"),
+            .init(ref: 11, kind: .other, label: "Card"),
+            .init(ref: 12, kind: .textarea, label: "Note", value: "Rich"),
+            .init(ref: 13, kind: .link, label: "Logo", href: "https://example.com/page#"),
+        ]
+        #expect(contents.elements == expected)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func readLeavesOutWhatIsHiddenButKeepsAStyledCheckbox() async throws {
+        let page = try await page("""
+        <button style="display:none">Gone</button> <button style="visibility:hidden">Unseen</button>
+        <div style="display:none"><a href="/x">Inside</a></div> <input type="hidden" name="token" value="t">
+        <button style="margin-top:5000px">Far down</button>
+        <label>Remember me <input type="checkbox" style="display:none"></label>
+        """)
+        let contents = try await read(page)
+        #expect(contents.elements.map(\.label) == ["Far down", "Remember me"])
+        #expect(try await click(page, ["ref": 2]) == nil)
+        #expect(try await read(page).elements.last?.value == "checked")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func readCutsTheTextAndTheListAndNumbersAfresh() async throws {
+        let page = try await page("<p>abc😀def</p><button>1</button><button>2</button><button>3</button>")
+        let cut = try await read(page, maxTextLength: 4, maxElements: 2)
+        #expect(cut.text == "abc", "An emoji is never cut in half")
+        #expect(cut.textTruncated)
+        #expect(cut.elements.map(\.label) == ["1", "2"])
+        _ = try await value("document.querySelector('button').remove()", in: page)
+        #expect(try await read(page).elements.map(\.label) == ["2", "3"])
+        #expect(try await value("[...document.querySelectorAll('[data-superapp-ref]')].map((e) => e.dataset.superappRef)", in: page) == "1,2")
+    }
+
+    /// Text that isn't well-formed would make the answer unreadable; a page's fields and variables must not reach the script.
+    @Test(.timeLimit(.minutes(1))) func readSurvivesOddAndHostilePages() async throws {
+        let page = try await page("""
+        <p id="odd"></p><form><input name="matches" aria-label="A"><input name="getBoundingClientRect" aria-label="B"><input name="checkVisibility" aria-label="C"></form>
+        <script>
+          document.getElementById("odd").textContent = "x\\ud800y";
+          JSON.stringify = () => "stolen"; Array.prototype.push = () => { throw 1; };
+          Element.prototype.matches = () => { throw 1; }; document.querySelectorAll = () => [];
+        </script>
+        """)
+        let contents = try await read(page)
+        #expect(contents.text.contains("x\u{FFFD}y"))
+        #expect(contents.elements.map(\.label) == ["A", "B", "C"])
+        #expect(try await click(page, ["text": "B"]) == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func openShadowRootsAreReached() async throws {
+        let page = try await page("""
+        <div id="host"></div><script>
+          document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<button onclick="note(1)">Inner</button><input aria-label="Field">';
+        </script>
+        """)
+        let contents = try await read(page)
+        #expect(contents.elements.map(\.label) == ["Inner", "Field"])
+        #expect(try await click(page, ["ref": try #require(contents.ref("Inner"))]) == nil)
+        #expect(try await notes(page) == "1")
+        #expect(try await type(page, ["ref": try #require(contents.ref("Field"))], "hi") == nil)
+        #expect(try await read(page).elements.last?.value == "hi")
+    }
+
+    // MARK: Click
+
+    @Test(.timeLimit(.minutes(1))) func clickFindsByRefSelectorAndText() async throws {
+        let page = try await page("""
+        <button onclick="note('hidden')" class="go" style="display:none">Go</button>
+        <button onclick="note('go')" class="go">Go</button> <button onclick="note('go on')">Go on</button>
+        <button onclick="note('close')" aria-label="Close">×</button> <div id="plain"><span>Plain text</span></div>
+        <script>document.getElementById("plain").addEventListener("click", () => note("plain"));</script>
+        """)
+        let contents = try await read(page)
+        #expect(try await click(page, ["ref": try #require(contents.ref("Go on"))]) == nil)
+        #expect(try await click(page, ["selector": ".go"]) == nil)
+        #expect(try await click(page, ["text": " GO "]) == nil)
+        #expect(try await click(page, ["text": "go o"]) == nil)
+        #expect(try await click(page, ["text": "close"]) == nil)
+        #expect(try await click(page, ["text": "×"]) == nil)
+        #expect(try await click(page, ["text": "plain text"]) == nil)
+        #expect(try await notes(page) == "go on|go|go|go on|close|close|plain")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func clickSendsWhatATapDoesInOrderAtTheElement() async throws {
+        let page = try await page("""
+        <button style="margin-top:3000px">Open</button><script>
+          const button = document.querySelector("button");
+          for (const type of ["pointerdown", "mousedown", "focus", "pointerup", "mouseup", "click"]) button.addEventListener(type, () => note(type));
+          button.addEventListener("pointerdown", (event) => note(document.elementFromPoint(event.clientX, event.clientY) === button));
+        </script>
+        """)
+        #expect(try await click(page, ["text": "Open"]) == nil)
+        #expect(try await notes(page).replacingOccurrences(of: "focus|", with: "") == "pointerdown|true|mousedown|pointerup|mouseup|click")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func clickSaysWhyItCant() async throws {
+        let page = try await page("<button disabled>Off</button><div role=button aria-disabled=true>Dim</div>")
+        #expect(try await click(page, ["ref": 1]) == "noSuchElement", "The page wasn't read yet")
+        #expect(try await click(page, ["selector": "#none"]) == "noSuchElement")
+        #expect(try await click(page, ["text": "None"]) == "noSuchElement")
+        #expect(try await click(page, ["selector": "a[["]) == "invalidSelector")
+        #expect(try await click(page, ["text": "Off"]) == "elementDisabled")
+        #expect(try await click(page, ["text": "Dim"]) == "elementDisabled")
+    }
+
+    // MARK: Type
+
+    /// React watches a field by replacing its `value` property and ignores an `input` event when the value it saw set is
+    /// the one there; this page does the same.
+    @Test(.timeLimit(.minutes(1))) func typingReplacesTheValueSoAReactStylePageNotices() async throws {
+        let page = try await page("""
+        <input id="q" value="old"><textarea></textarea><script>
+          for (const field of document.querySelectorAll("input, textarea")) {
+            const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value");
+            let tracked = field.value;
+            Object.defineProperty(field, "value", { get() { return own.get.call(this); }, set(text) { tracked = String(text); own.set.call(this, text); } });
+            field.addEventListener("input", () => { if (field.value !== tracked) note("input " + field.value); });
+            field.addEventListener("change", () => note("change " + field.value));
+          }
+        </script>
+        """)
+        #expect(try await type(page, ["selector": "#q"], "new \"text\"") == nil)
+        #expect(try await type(page, ["selector": "textarea"], "two\nlines") == nil)
+        #expect(try await notes(page) == "input new \"text\"|change new \"text\"|input two\nlines|change two\nlines")
+        #expect(try await type(page, ["selector": "#q"], "") == nil)
+        #expect(try await value("document.getElementById('q').value === ''", in: page) == "true")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func typingChoosesAnOptionAndEditsRichText() async throws {
+        let page = try await page("""
+        <select onchange="note(this.value)"><option value="s">Small</option><option value="l">Large size</option><option value="x" disabled>None</option></select>
+        <div contenteditable="true" oninput="note(this.innerText)">Old words</div>
+        """)
+        #expect(try await type(page, ["selector": "select"], "large  size") == nil)
+        #expect(try await type(page, ["selector": "select"], "s") == nil)
+        #expect(try await type(page, ["selector": "select"], "None") == "noSuchOption")
+        #expect(try await type(page, ["selector": "[contenteditable]"], "New") == nil)
+        #expect(try await notes(page) == "l|s|New")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func submitPressesEnterThenSubmitsTheFormOnce() async throws {
+        let page = try await page("""
+        <form id="with"><input id="a" name="q"><button name="submit" value="go">Go</button></form>
+        <form id="without"><input id="b" name="q"></form>
+        <form id="taken"><textarea id="c"></textarea><button>Go</button></form>
+        <form id="off"><input id="d"><button disabled>Go</button></form>
+        <input id="e"> <form id="area"><textarea id="f"></textarea><button>Go</button></form><script>
+          document.addEventListener("keydown", (event) => note(event.key + event.keyCode));
+          document.addEventListener("submit", (event) => { event.preventDefault(); note("submit " + event.target.getAttribute("id")); });
+          document.getElementById("c").addEventListener("keydown", (event) => event.preventDefault());
+        </script>
+        """)
+        for id in ["a", "b", "c", "d", "e", "f"] { #expect(try await type(page, ["selector": "#\(id)"], "x", submit: true) == nil) }
+        let noted = try await notes(page)
+        #expect(noted == "Enter13|submit with|Enter13|submit without|Enter13|Enter13|Enter13|Enter13|submit area")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func typingSaysWhyItCant() async throws {
+        let page = try await page("""
+        <button>B</button><input type="checkbox"><input id="ro" readonly><input id="off" disabled><input id="n" type="number"><p>Text</p>
+        """)
+        #expect(try await type(page, ["selector": "button"], "x") == "elementNotEditable")
+        #expect(try await type(page, ["selector": "[type=checkbox]"], "x") == "elementNotEditable")
+        #expect(try await type(page, ["selector": "p"], "x") == "elementNotEditable")
+        #expect(try await type(page, ["selector": "#ro"], "x") == "elementNotEditable")
+        #expect(try await type(page, ["selector": "#off"], "x") == "elementDisabled")
+        #expect(try await type(page, ["selector": "#n"], "abc") == "textNotAccepted")
+        #expect(try await type(page, ["selector": "#n"], "12") == nil)
+        #expect(try await type(page, ["ref": 9], "x") == "noSuchElement")
+    }
+
+    // MARK: The page itself
+
+    @Test(.timeLimit(.minutes(1))) func progressNamesTheDocument() async throws {
+        let page = try await page("Hi")
+        #expect(try await page.runScript(BrowserPageScript.progress, arguments: [:]) == #"{"url":"https://example.com/page","hasBody":true}"#)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aPictureShowsThePage() async throws {
+        let page = try await page("<style>body { background: rgb(255, 0, 0) }</style>")
+        let image = try await page.snapshot()
+        let snapshot = try #require(BrowserSnapshot(image, width: 390))
+        #expect(snapshot.width == 390)
+        #expect(snapshot.height == 700)
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        #expect(pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60, "Red, not blank: \(pixel)")
+        #expect(!page.isOnScreen, "The test's web view is in no window")
+    }
+
+    /// A web view still held would keep the account's store in use after a stop; a script that never answers must not.
+    @Test(.timeLimit(.minutes(1))) func closingFreesTheWebViewWhileAScriptIsWaiting() async throws {
+        let page = try await page("Hi")
+        weak let webView = page.webView as? WKWebView
+        let waiting = Task { try await page.runScript("await new Promise(() => {}); return ''", arguments: [:]) }
+        try await Task.sleep(for: .milliseconds(50))
+        page.close()
+        await #expect(throws: (any Error).self) { try await waiting.value }
+        #expect(await eventually { webView == nil })
+    }
+}

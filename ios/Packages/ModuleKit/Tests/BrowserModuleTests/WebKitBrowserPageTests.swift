@@ -88,6 +88,20 @@ import Testing
         page.restore(history!) // closed: reaches no web view
     }
 
+    @Test(.timeLimit(.minutes(1))) func aScriptReachesTheWebViewAndIsRefusedOnceClosed() async throws {
+        let (page, webView, _) = page()
+        webView.scriptAnswer = .success("answer")
+        #expect(try await page.runScript("return x", arguments: ["x": 1]) == "answer")
+        #expect(webView.scripts.first?.arguments["x"] as? Int == 1)
+        #expect(page.isOnScreen)
+
+        page.close()
+        await #expect(throws: BrowserPageError.closed) { try await page.runScript("return x", arguments: [:]) }
+        await #expect(throws: BrowserPageError.closed) { try await page.snapshot() }
+        #expect(!page.isOnScreen)
+        #expect(webView.scripts.count == 1)
+    }
+
     /// iOS may end a page's web content process (memory pressure, a crash), leaving a blank view: the page reloads.
     @Test func theContentProcessEndingReloadsThePage() {
         let (page, webView, recorder) = page()
