@@ -34,6 +34,7 @@ const (
 	CodeInvalidRequest  = "invalid_request"
 	CodeInternal        = "internal_error"
 	CodeHostUnavailable = "host_unavailable"
+	CodeInterrupted     = "interrupted"
 )
 
 // DefaultSocket is where the socket lives when EnvVar is not set.
@@ -196,7 +197,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, into 
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		return &terminal.Error{Code: CodeHostUnavailable, Message: fmt.Sprintf("terminal-host does not answer at %s", c.path)}
+		return failure(ctx, fmt.Sprintf("terminal-host does not answer at %s", c.path))
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
@@ -204,7 +205,15 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, into 
 		err = json.Unmarshal(data, into)
 	}
 	if err != nil {
-		return &terminal.Error{Code: CodeHostUnavailable, Message: fmt.Sprintf("terminal-host sent an unreadable answer (HTTP %d)", response.StatusCode)}
+		return failure(ctx, fmt.Sprintf("terminal-host sent an unreadable answer (HTTP %d)", response.StatusCode))
 	}
 	return nil
+}
+
+// failure blames the host, unless the caller stopped waiting.
+func failure(ctx context.Context, message string) error {
+	if ctx.Err() != nil {
+		return &terminal.Error{Code: CodeInterrupted, Message: "stopped waiting; the app may still finish the action"}
+	}
+	return &terminal.Error{Code: CodeHostUnavailable, Message: message}
 }

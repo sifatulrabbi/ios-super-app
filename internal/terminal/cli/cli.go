@@ -25,8 +25,10 @@ Usage:
   superapp browser navigate [--tab ID] <url>        Load a URL in an existing tab.
   superapp browser back [--tab ID]                  Go back one page.
   superapp browser read [--tab ID] [--max N]        Print the page's text and its elements as "[ref] kind label".
+                                                    N is the most characters of text: 20000 by default, up to 200000.
   superapp browser screenshot [--tab ID] [--width N] [--out PATH]
                                                     Save the visible page as a .jpg and print its path and size.
+                                                    N is the width in pixels: 750 by default, 200 to 1600.
   superapp browser click [--tab ID] (<ref> | --selector CSS | --text TEXT)
   superapp browser type [--tab ID] (<ref> | --selector CSS) [--submit] <text...>
                                                     Fill in a field; --submit also presses Enter.
@@ -34,7 +36,8 @@ Usage:
   superapp call <capability-id> [<json>|-]          Call any capability; - reads the JSON from stdin.
 
 Without --tab, browser commands use the selected tab. A <ref> comes from the latest "read" of that tab.
---json prints the raw JSON answer instead. Put -- before text that starts with --.
+--json prints the raw JSON answer instead; for a screenshot it has the saved file's path in place of the image.
+Put -- before text that starts with --.
 Failures print "error: <code>: <message>" on stderr and exit 1; a wrong command line exits 2.
 `
 
@@ -54,12 +57,14 @@ type Env struct {
 	Now    func() time.Time
 }
 
-// command is one capability subcommand. input builds the call's JSON from the arguments; show prints the answer.
+// command is one capability subcommand. input builds the call's JSON from the arguments; accept, if set, changes
+// the answer before it is printed; show prints it.
 type command struct {
 	capability string
 	flags      map[string]flagKind
 	input      func(arguments) (map[string]any, error)
-	show       func(Env, arguments, json.RawMessage) error
+	accept     func(Env, arguments, json.RawMessage) (json.RawMessage, error)
+	show       func(Env, json.RawMessage) error
 }
 
 var commands = map[string]command{
@@ -105,7 +110,8 @@ var commands = map[string]command{
 		capability: "browser.screenshot.v1",
 		flags:      map[string]flagKind{"tab": stringFlag, "width": intFlag, "out": stringFlag},
 		input:      noArguments,
-		show:       saveScreenshot,
+		accept:     saveScreenshot,
+		show:       showScreenshot,
 	},
 	"browser click": {
 		capability: "browser.click.v1",
@@ -153,7 +159,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if !errors.As(err, &callError) {
 		err = fmt.Errorf("internal: %w", err)
 	}
-	fmt.Fprintf(env.Stderr, "error: %s\n", err)
+	fmt.Fprintf(env.Stderr, "error: %s\n", withoutControls(err.Error()))
 	return 1
 }
 
@@ -219,10 +225,15 @@ func (c command) run(ctx context.Context, args []string, env Env) error {
 	if err != nil {
 		return err
 	}
+	if c.accept != nil {
+		if output, err = c.accept(env, parsed, output); err != nil {
+			return err
+		}
+	}
 	if parsed.has("json") {
 		return printJSON(env, output)
 	}
-	return c.show(env, parsed, output)
+	return c.show(env, output)
 }
 
 func runStatus(ctx context.Context, args []string, env Env) error {

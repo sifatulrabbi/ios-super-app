@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/sifatulrabbi/ios-super-app/internal/terminal"
 )
@@ -38,6 +40,23 @@ type screenshot struct {
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 	Data   string `json:"data"`
+	Path   string `json:"path"` // added by saveScreenshot
+}
+
+// printText prints what the app answered without its control characters: a web page could otherwise send escape
+// sequences to the terminal.
+func printText(env Env, text string) error {
+	_, err := io.WriteString(env.Stdout, withoutControls(text))
+	return err
+}
+
+func withoutControls(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, text)
 }
 
 func printJSON(env Env, output json.RawMessage) error {
@@ -62,11 +81,10 @@ func showStatus(env Env, status terminal.Status) error {
 	for _, capability := range status.Capabilities {
 		fmt.Fprintf(&out, "  %s\n", capability)
 	}
-	_, err := fmt.Fprint(env.Stdout, out.String())
-	return err
+	return printText(env, out.String())
 }
 
-func showTabs(env Env, _ arguments, output json.RawMessage) error {
+func showTabs(env Env, output json.RawMessage) error {
 	var answer struct {
 		Tabs []tab `json:"tabs"`
 	}
@@ -85,18 +103,16 @@ func showTabs(env Env, _ arguments, output json.RawMessage) error {
 		}
 		fmt.Fprintf(&out, "%s %s  %s  %s\n", mark, t.TabID, orDash(oneLine(t.Title)), urlOrDash(t.URL))
 	}
-	_, err := fmt.Fprint(env.Stdout, out.String())
-	return err
+	return printText(env, out.String())
 }
 
 // showSummary prints whichever of title, url and tab the answer has.
-func showSummary(env Env, _ arguments, output json.RawMessage) error {
+func showSummary(env Env, output json.RawMessage) error {
 	var t tab
 	if err := decode(output, &t); err != nil {
 		return err
 	}
-	_, err := fmt.Fprint(env.Stdout, summary(t))
-	return err
+	return printText(env, summary(t))
 }
 
 func summary(t tab) string {
@@ -111,7 +127,7 @@ func summary(t tab) string {
 	return out.String()
 }
 
-func showPage(env Env, _ arguments, output json.RawMessage) error {
+func showPage(env Env, output json.RawMessage) error {
 	var p page
 	if err := decode(output, &p); err != nil {
 		return err
@@ -128,8 +144,7 @@ func showPage(env Env, _ arguments, output json.RawMessage) error {
 	for _, e := range p.Elements {
 		out.WriteString(elementLine(e))
 	}
-	_, err := fmt.Fprint(env.Stdout, out.String())
-	return err
+	return printText(env, out.String())
 }
 
 // elementLine is "[ref] kind label → href", with an input's type and value in between.
@@ -150,45 +165,59 @@ func elementLine(e element) string {
 	return line + "\n"
 }
 
-func saveScreenshot(env Env, a arguments, output json.RawMessage) error {
+// saveScreenshot writes the image to a file and puts the file's path in the answer in place of the image, which
+// would fill an agent's context. The raw answer is still there through "superapp call".
+func saveScreenshot(env Env, a arguments, output json.RawMessage) (json.RawMessage, error) {
 	var shot screenshot
 	if err := decode(output, &shot); err != nil {
-		return err
+		return nil, err
+	}
+	var fields map[string]any
+	if err := decode(output, &fields); err != nil {
+		return nil, err
 	}
 	image, err := base64.StdEncoding.DecodeString(shot.Data)
 	if err != nil || len(image) == 0 {
-		return &terminal.Error{Code: "unexpected_output", Message: "the app's answer has no readable image"}
+		return nil, &terminal.Error{Code: "unexpected_output", Message: "the app's answer has no readable image"}
 	}
 	path := a.flags["out"]
 	if path == "" {
 		path = filepath.Join(env.Home, ".superapp", "screenshots", env.Now().UTC().Format("20060102T150405.000Z")+".jpg")
 	}
 	if path, err = filepath.Abs(path); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fileError(err)
+		return nil, fileError(err)
 	}
 	if err := os.WriteFile(path, image, 0o600); err != nil {
-		return fileError(err)
+		return nil, fileError(err)
 	}
-	_, err = fmt.Fprintf(env.Stdout, "%s\n%dx%d pixels\n", path, shot.Width, shot.Height)
-	return err
+	delete(fields, "data")
+	fields["path"] = path
+	return json.Marshal(fields)
+}
+
+func showScreenshot(env Env, output json.RawMessage) error {
+	var shot screenshot
+	if err := decode(output, &shot); err != nil {
+		return err
+	}
+	return printText(env, fmt.Sprintf("%s\n%dx%d pixels\n", shot.Path, shot.Width, shot.Height))
 }
 
 func fileError(err error) error {
 	return &terminal.Error{Code: "file", Message: err.Error()}
 }
 
-func showNote(env Env, _ arguments, output json.RawMessage) error {
+func showNote(env Env, output json.RawMessage) error {
 	var note struct {
 		NoteID string `json:"noteID"`
 	}
 	if err := decode(output, &note); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(env.Stdout, "note: %s\n", note.NoteID)
-	return err
+	return printText(env, fmt.Sprintf("note: %s\n", note.NoteID))
 }
 
 // oneLine keeps labels and titles from breaking the line-based output.
