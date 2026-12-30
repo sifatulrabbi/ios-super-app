@@ -124,7 +124,7 @@ import ModuleKit
         #expect((1...8).map { TerminalLink.retryDelay(afterFailures: $0) } == [1, 2, 4, 8, 16, 30, 30, 30].map { .seconds($0) })
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [TerminalDisconnect.unauthorized, .insecureAddress, .replaced])
+    @Test(.timeLimit(.minutes(1)), arguments: [TerminalDisconnect.unauthorized, .replaced])
     func aReasonThatNeedsTheUserIsNotRetriedUntilTheyAsk(_ reason: TerminalDisconnect) async {
         let transport = FakeTransport(failures: [reason])
         let link = link(transport)

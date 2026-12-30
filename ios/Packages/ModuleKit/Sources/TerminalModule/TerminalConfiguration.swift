@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Security
 import ModuleKit
 
@@ -16,13 +17,21 @@ enum TerminalSettings: ModuleSettingsDefinition {
 
 /// What the user typed, checked. Only the shape: whether the server is there shows when the terminal connects.
 enum TerminalInput {
-    /// A `ws://` or `wss://` address with a host, and no user, password or fragment, or nil.
+    /// A `ws://` or `wss://` address with a host, and no user, password or fragment, or nil. `ws://` sends the token
+    /// unencrypted, so it is taken only where the network is this device's, the home's or a VPN's; see `isPrivate`.
     static func serverURL(_ text: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: text, encodingInvalidCharacters: false), let scheme = url.scheme?.lowercased(), scheme == "ws" || scheme == "wss",
-              let host = url.host(), !host.isEmpty, url.user() == nil, url.password() == nil, url.fragment() == nil
+              let host = url.host(), !host.isEmpty, url.user() == nil, url.password() == nil, url.fragment() == nil,
+              scheme == "wss" || isPrivate(host: host.lowercased())
         else { return nil }
         return url
+    }
+
+    /// An IP address, a name with no domain (`localhost`, a machine on the home network), or a `.local` or Tailscale name.
+    /// Any other name is on the public internet. An IP address is taken as it is: a public one is the user's to know.
+    private static func isPrivate(host: String) -> Bool {
+        !host.contains(".") || host.hasSuffix(".local") || host.hasSuffix(".ts.net") || IPv4Address(host) != nil
     }
 
     /// Visible ASCII only, since the token goes into an HTTP header; nil for anything else, or nothing.

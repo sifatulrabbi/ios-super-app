@@ -67,10 +67,13 @@ import ModuleHost
         model.editConnection()
         #expect(model.phase == .setup && model.canLeaveSetup)
         #expect(model.setup.serverURL == testEndpoint.url.absoluteString)
+        model.setup.serverURL = "wss://typed.but.not.saved"
+        model.setup.token = "typed"
         model.leaveSetup()
 
         #expect(model.phase == .terminal && model.link.status == .connected)
         #expect(transport.connections.count == 1)
+        #expect(model.setup.serverURL == testEndpoint.url.absoluteString && model.setup.token.isEmpty, "The form forgets what wasn't saved")
     }
 
     @Test(.timeLimit(.minutes(1))) func aSaveInSettingsReconnectsTheOpenTerminal() async throws {
@@ -145,7 +148,6 @@ import ModuleHost
         typealias Connection = URLSessionTerminalConnection
         #expect(Connection.reason(status: 401, error: URLError(.badServerResponse)) == .unauthorized)
         #expect(Connection.reason(status: 404, error: URLError(.badServerResponse)) == .refused(status: 404))
-        #expect(Connection.reason(status: nil, error: URLError(.appTransportSecurityRequiresSecureConnection)) == .insecureAddress)
         guard case .unreachable = Connection.reason(status: nil, error: URLError(.cannotConnectToHost)) else { Issue.record("not unreachable"); return }
     }
 }

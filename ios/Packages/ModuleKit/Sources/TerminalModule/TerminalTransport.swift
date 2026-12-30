@@ -37,8 +37,6 @@ enum TerminalDisconnect: Error, Sendable, Equatable {
     case unauthorized
     /// The server answered the upgrade with another HTTP status.
     case refused(status: Int)
-    /// iOS blocks an unencrypted connection to a host name (App Transport Security).
-    case insecureAddress
     /// No answer; the system's own words for why.
     case unreachable(String)
     /// The connection dropped.
@@ -55,7 +53,7 @@ enum TerminalDisconnect: Error, Sendable, Equatable {
     var retriesByItself: Bool {
         switch self {
         case .refused, .unreachable, .lost, .closedByServer: true
-        case .unauthorized, .insecureAddress, .replaced, .shellExited: false
+        case .unauthorized, .replaced, .shellExited: false
         }
     }
 
@@ -64,7 +62,6 @@ enum TerminalDisconnect: Error, Sendable, Equatable {
         switch self {
         case .unauthorized: "The server refused the access token."
         case .refused(let status): "The server answered with HTTP \(status)."
-        case .insecureAddress: "iOS blocks ws:// to this address. Use wss://."
         case .unreachable(let reason): reason
         case .lost: "The connection was lost."
         case .closedByServer: "The server closed the connection."

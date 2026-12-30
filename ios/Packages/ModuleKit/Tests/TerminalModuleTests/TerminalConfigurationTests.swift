@@ -23,6 +23,16 @@ import ModuleKit
         }
     }
 
+    /// iOS doesn't stop these, and the token would cross the internet in the clear.
+    @Test func unencryptedAddressesAreTakenOnPrivateNetworksOnly() {
+        for good in ["ws://localhost:8436/v1", "ws://100.101.102.103:8436/v1", "ws://[::1]:8436/v1", "ws://mac:8436/v1", "ws://mac.local/v1", "ws://mac.tail1234.ts.net/v1"] {
+            #expect(TerminalInput.serverURL(good) != nil, "\(good)")
+        }
+        for bad in ["ws://shell.example.com/v1/terminal", "WS://Example.COM", "ws://mac.local.example.com", "ws://1.2.3.4.example.com"] {
+            #expect(TerminalInput.serverURL(bad) == nil, "\(bad)")
+        }
+    }
+
     @Test func aTokenIsVisibleASCII() {
         #expect(TerminalInput.token(" abc-_1 \n") == "abc-_1")
         for bad in ["", "  ", "a b", "a\r\nX-Evil: 1", "tökén"] { #expect(TerminalInput.token(bad) == nil, "\(bad)") }

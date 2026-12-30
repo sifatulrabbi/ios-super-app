@@ -1,8 +1,8 @@
 import Foundation
 import Synchronization
 
-/// The real transport. App Transport Security lets `URLSession` open `wss://` anywhere and `ws://` to `localhost` and IP
-/// addresses (checked with the app's Info.plist, iOS 27.3), and blocks `ws://` to host names.
+/// The real transport. App Transport Security doesn't stop `URLSession` from opening `ws://` to any host (checked with the
+/// app's Info.plist on iOS 27), so `TerminalInput.serverURL` is what keeps the token off unencrypted public connections.
 struct URLSessionTerminalTransport: TerminalTransport {
     func connect(to endpoint: TerminalEndpoint) async throws -> any TerminalConnection {
         let connection = URLSessionTerminalConnection(endpoint: endpoint)
@@ -142,9 +142,7 @@ final class URLSessionTerminalConnection: NSObject, TerminalConnection, URLSessi
     /// Why a handshake failed: the server's HTTP answer when there is one, else the system's error.
     static func reason(status: Int?, error: URLError?) -> TerminalDisconnect {
         if let status, status != 101 { return status == 401 ? .unauthorized : .refused(status: status) }
-        guard let error else { return .lost }
-        if error.code == .appTransportSecurityRequiresSecureConnection { return .insecureAddress }
-        return .unreachable(error.localizedDescription)
+        return error.map { .unreachable($0.localizedDescription) } ?? .lost
     }
 }
 

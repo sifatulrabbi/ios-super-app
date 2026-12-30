@@ -41,7 +41,7 @@ import Observation
     func save() async {
         guard !isSaving else { return }
         guard let url = TerminalInput.serverURL(serverURL) else {
-            problem = "Enter an address that starts with ws:// or wss://."
+            problem = "Enter an address that starts with wss://, or with ws:// for a server on your own network."
             return
         }
         let typed = TerminalInput.token(token)

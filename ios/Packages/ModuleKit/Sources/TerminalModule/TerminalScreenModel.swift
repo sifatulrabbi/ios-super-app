@@ -19,6 +19,8 @@ import Observation
     private(set) var setup: TerminalSetupModel!
 
     private let configuration: TerminalConfiguration
+    /// What was last read or saved, to put back in a form left without saving.
+    private var saved: TerminalConfiguration.Saved?
     private var isClosed = false
 
     init(configuration: TerminalConfiguration, link: TerminalLink, display: any TerminalDisplay) {
@@ -40,6 +42,7 @@ import Observation
         do {
             let saved = try await configuration.load()
             guard !isClosed else { return }
+            self.saved = saved
             setup.show(saved)
             if let endpoint = saved.endpoint {
                 phase = .terminal
@@ -66,6 +69,7 @@ import Observation
 
     func leaveSetup() {
         guard canLeaveSetup else { return }
+        if let saved { setup.show(saved) }
         phase = .terminal
     }
 
