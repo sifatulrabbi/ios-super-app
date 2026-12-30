@@ -68,7 +68,11 @@ final class TestServices {
 
     deinit { try? FileManager.default.removeItem(at: root) }
 
-    func context(workspaceID: String = BrowserStoreIDTests.workspaceA, shell: ShellInteraction = ShellInteraction(setBadge: { _ in }, returnHome: {})) -> ModuleContext {
+    func context(
+        workspaceID: String = BrowserStoreIDTests.workspaceA,
+        shell: ShellInteraction = ShellInteraction(setBadge: { _ in }, returnHome: {}),
+        capabilities: (any CapabilityBus)? = nil
+    ) -> ModuleContext {
         let id = BrowserModule.descriptor.id
         return ModuleContext(
             moduleID: id,
@@ -76,7 +80,7 @@ final class TestServices {
             storage: ModuleStorage(rootURL: root),
             logger: ModuleLogger(subsystem: "tests", moduleID: id),
             settings: ModuleSettings(storage: MemorySettingsStorage()),
-            capabilities: capabilities,
+            capabilities: capabilities ?? self.capabilities,
             shell: shell,
             notifications: notifications,
             permissions: permissions

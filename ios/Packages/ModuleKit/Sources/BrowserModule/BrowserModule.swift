@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import ModuleKit
+import BrowserContracts
 
 /// A web browser (ISA-74, B1; tabs ISA-75, B2). Each account browses on its own persistent WebKit data store, derived from
 /// its workspace ID (`BrowserStoreID`), so cookies and logins are never shared between accounts. The store lives with
@@ -85,6 +86,12 @@ public final class BrowserModule: ShellModule {
         guard engine != nil else { throw BrowserStoreIDError.invalidWorkspaceID }
         try await repository.open()
         try Task.checkCancellation()
+        // Last, after everything that can fail, so a failed start never offered it.
+        let screen = screen
+        let shell = context.shell
+        try await context.capabilities.register(OpenURL.self) { input in
+            try await Self.openURL(input, screen: screen, shell: shell)
+        }
         context.logger.info("Browser started")
     }
 
@@ -97,8 +104,9 @@ public final class BrowserModule: ShellModule {
         context.logger.info("Browser stopped")
     }
 
+    /// The destination comes from the session each time: it belongs to this opening of the screen, not to the model.
     @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
-        AnyView(BrowserView(model: screen.model(for: session)))
+        AnyView(BrowserView(model: screen.model(for: session), destination: session.destination))
     }
 }
 

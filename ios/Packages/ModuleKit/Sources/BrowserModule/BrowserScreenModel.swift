@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ModuleKit
+import BrowserContracts
 
 /// The Browser screen's state for its one shell session: every tab, which one is selected, the address being typed, and
 /// whether the tabs window shows. The shell knows nothing about tabs; they all live here. The module holds the model
@@ -73,6 +74,10 @@ import ModuleKit
     @ObservationIgnored private var lastSaved: SavedTabs?
     @ObservationIgnored private var lastActivityTitle: String?
     @ObservationIgnored private var showCounter = 0
+    /// The tab of the last destination followed (`tab:<ulid>`), or the last tab OpenURL made. The shell keeps a screen's
+    /// destination for as long as that screen is open, so a lock's rebuild hands it over again; this keeps it from
+    /// dragging the user back to a tab they left.
+    @ObservationIgnored private var followedTabID: String?
 
     init(
         engine: (any BrowserEngine)?,
@@ -150,6 +155,22 @@ import ModuleKit
         tabsChanged()
     }
 
+    /// What the screen calls with its session's destination each time it is built (ISA-76). A `tab:<ulid>` not yet followed
+    /// selects that tab once the tabs are read, closing the tabs window. A tab that is gone leaves the Browser where it is
+    /// and isn't remembered, so a tab OpenURL is adding right then still gets selected when it arrives (it marks itself
+    /// followed). nil (an opening from Home) forgets the last one, so a later route to the same tab works again.
+    func follow(destination: String?) async {
+        guard let destination else {
+            followedTabID = nil
+            return
+        }
+        guard let id = BrowserDestination.tabID(from: destination), id != followedTabID else { return }
+        await load()
+        guard !isClosed, id != followedTabID, tabs.contains(where: { $0.id == id }) else { return }
+        followedTabID = id
+        selectTab(id: id)
+    }
+
     /// Shows the selected tab, making its page if it has none. Safe to repeat; does nothing before the load.
     func preparePage() {
         guard let tab = selectedTab else { return }
@@ -168,6 +189,30 @@ import ModuleKit
         showingTabs = false
         endEditing()
         wantsAddressFocus = true
+        show(tab)
+        tabsChanged()
+    }
+
+    /// The tab list is read and has no room for another tab.
+    var isFull: Bool { loadState == .ready && !isClosed && tabs.count >= tabLimit }
+
+    /// OpenURL (ISA-76): a new tab `id` after the last one, selected, on `url`'s page, with the tabs window closed; the tab
+    /// left behind pauses, as with any new tab. The tab keeps `url` from the start, so it is saved with it and loads it
+    /// whenever its page is made, even if no page can be made right now. It counts as followed, so the screen's follow of
+    /// `tab:<id>` (before or after this) leaves it selected and a lock's rebuild doesn't select it again. Call it after
+    /// `load()`: unread or unreadable tabs can't take it (`couldNotOpen`), and neither can a full list (`tabLimitReached`).
+    /// A closed model (its module stopped) is `unavailable`, as the Browser is to the caller.
+    func openTab(id: String, loading url: URL) throws {
+        guard !isClosed else { throw CapabilityError.unavailable(OpenURL.id) }
+        guard loadState == .ready else { throw OpenURL.Failure.couldNotOpen }
+        guard !isFull else { throw OpenURL.Failure.tabLimitReached }
+        let tab = track(BrowserTab(id: id, url: url))
+        selectedTab?.page?.pauseMedia()
+        tabs.append(tab)
+        selectedTabID = id
+        followedTabID = id
+        showingTabs = false
+        endEditing()
         show(tab)
         tabsChanged()
     }
