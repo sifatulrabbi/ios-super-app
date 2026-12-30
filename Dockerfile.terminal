@@ -30,10 +30,12 @@ COPY --from=build /out/ /usr/local/bin/
 
 USER agent
 WORKDIR /home/agent/workspace
-# The npm prefix is in the home volume, so `npm i -g` works without root and survives a new image.
+# The npm prefix is in the home volume, so `npm i -g` works without root and survives a new image. PATH leaves
+# out the home folders on purpose: a file there could otherwise run in place of the entrypoint's programs. The
+# shell gets them from profile.sh and tmux.conf.
 ENV LANG=C.UTF-8 SHELL=/bin/bash COLORTERM=truecolor \
 	NPM_CONFIG_PREFIX=/home/agent/.npm-global \
-	PATH=/home/agent/.local/bin:/home/agent/.npm-global/bin:/usr/local/bin:/usr/bin:/bin \
+	PATH=/usr/local/bin:/usr/bin:/bin \
 	LISTEN_ADDR=0.0.0.0:8436
 EXPOSE 8436
 ENTRYPOINT ["/usr/local/bin/terminal-entrypoint"]

@@ -17,4 +17,4 @@ seed "$defaults/agent-instructions.md" "$HOME/.claude/CLAUDE.md"
 seed "$defaults/agent-instructions.md" "$HOME/.codex/AGENTS.md"
 
 umask 022
-exec terminal-host
+exec /usr/local/bin/terminal-host

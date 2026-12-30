@@ -272,6 +272,7 @@ verify-go:
 	docker run --rm --entrypoint /bin/sh ios-super-app-api:verify -c 'test -s /etc/ssl/certs/ca-certificates.crt'
 	docker build -f Dockerfile.terminal -t ios-super-app-terminal:verify .
 	docker run --rm --entrypoint /bin/bash ios-super-app-terminal:verify -lc 'set -e; superapp help >/dev/null; tmux -V; opencode --version; command -v terminal-host git curl npm >/dev/null'
+	docker run --rm --entrypoint /bin/sh ios-super-app-terminal:verify -c 'case "$$PATH" in *home*) echo "The image PATH must leave out the home volume" >&2; exit 1;; esac'
 
 verify-modulekit:
 	cd ios/Packages/ModuleKit && DEVELOPER_DIR=$${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} swift test
