@@ -3,12 +3,13 @@ import ModuleKit
 import ModuleHost
 import BrowserModule
 import NotesModule
+import TerminalModule
 #if FIXTURE_MODULE
 import FixtureModule
 #endif
 
-/// The modules compiled into this build. The Browser and Notes ship in every build. The fixture is present only when
-/// `FIXTURE_MODULE` is set (Debug), so a Release build ships the Browser and Notes alone.
+/// The modules compiled into this build. The Browser, Notes and the Terminal ship in every build. The fixture is present
+/// only when `FIXTURE_MODULE` is set (Debug), so a Release build ships those three alone.
 enum AppModules {
     /// Plain settings, built as the default argument of the nonisolated `entries(_:)`, so not main-actor state.
     nonisolated struct Options {
@@ -29,6 +30,8 @@ enum AppModules {
             ModuleEntry(descriptor: BrowserModule.descriptor, storageMigration: nil, cleanupExternalData: BrowserModule.cleanupExternalData) { BrowserModule(context: $0) },
             // Notes keeps everything under its storage root, so it has no external cleanup.
             ModuleEntry(descriptor: NotesModule.descriptor, storageMigration: NotesModule.storageMigration, cleanupExternalData: nil) { NotesModule(context: $0) },
+            // The Terminal's access token is in the Keychain, so Clear Data and the account erase remove it through its cleanup.
+            ModuleEntry(descriptor: TerminalModule.descriptor, storageMigration: nil, cleanupExternalData: TerminalModule.cleanupExternalData) { TerminalModule(context: $0) },
         ]
     }
 

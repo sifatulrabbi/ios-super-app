@@ -14,6 +14,7 @@
 		A17000000000000000000013 /* FixtureModule in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000023 /* FixtureModule */; };
 		A17000000000000000000014 /* NotesModule in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000024 /* NotesModule */; };
 		A17000000000000000000015 /* BrowserModule in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000025 /* BrowserModule */; };
+		A17000000000000000000016 /* TerminalModule in Frameworks */ = {isa = PBXBuildFile; productRef = A17000000000000000000026 /* TerminalModule */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -74,6 +75,7 @@
 				A17000000000000000000013 /* FixtureModule in Frameworks */,
 				A17000000000000000000014 /* NotesModule in Frameworks */,
 				A17000000000000000000015 /* BrowserModule in Frameworks */,
+				A17000000000000000000016 /* TerminalModule in Frameworks */,
 			);
 		};
 		DC7C40A03067A33E00FBD935 /* Frameworks */ = {
@@ -136,6 +138,7 @@
 				A17000000000000000000023 /* FixtureModule */,
 				A17000000000000000000024 /* NotesModule */,
 				A17000000000000000000025 /* BrowserModule */,
+				A17000000000000000000026 /* TerminalModule */,
 			);
 			productName = iossuperapp;
 			productReference = DC7C40963067A33D00FBD935 /* iossuperapp.app */;
@@ -220,6 +223,7 @@
 			packageReferences = (
 				A14000000000000000000002 /* XCRemoteSwiftPackageReference "workos-ios" */,
 				A15000000000000000000002 /* XCRemoteSwiftPackageReference "GRDB" */,
+				A16000000000000000000002 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -614,6 +618,14 @@
 				version = 7.11.1;
 			};
 		};
+		A16000000000000000000002 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
+			requirement = {
+				kind = exactVersion;
+				version = 1.99.6;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -651,6 +663,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */;
 			productName = BrowserModule;
+		};
+		A17000000000000000000026 /* TerminalModule */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A17000000000000000000001 /* XCLocalSwiftPackageReference "../Packages/ModuleKit" */;
+			productName = TerminalModule;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
