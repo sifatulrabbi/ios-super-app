@@ -12,7 +12,7 @@ struct BrowserView: View {
     @Bindable var model: BrowserScreenModel
     /// The session's destination (`tab:<ulid>`) and opening (`ModuleSession.opening`); the model follows each opening once.
     var destination: String?
-    var opening = 0
+    var opening: Int
     @FocusState private var searchFocused: Bool
 
     var body: some View {
