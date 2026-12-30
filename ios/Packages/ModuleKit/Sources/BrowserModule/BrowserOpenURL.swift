@@ -13,7 +13,8 @@ extension BrowserModule {
     ///    opening of the screen came meanwhile (the last call wins). A list found full only now (no screen was built
     ///    before) is still refused, with the Browser showing its selected tab.
     ///
-    /// The tab's page is made at once; its address is saved with the tab.
+    /// The selected tab's page is made at once; an overtaken call's tab gets its page when first selected. Either way its
+    /// address is saved with the tab.
     @MainActor static func openURL(
         _ input: OpenURL.Input,
         screen: SessionScreenModel<BrowserScreenModel>,
