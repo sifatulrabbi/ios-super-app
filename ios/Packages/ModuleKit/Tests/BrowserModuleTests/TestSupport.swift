@@ -387,3 +387,18 @@ struct NoSessions: ModuleSessionStore {
     func clear() { calls.append(.clear) }
     func detach() { calls.append(.detach) }
 }
+
+/// Stands in for the app's audio session: counts each setup, and fails each when told to.
+final class AudioSessionSpy: Sendable {
+    struct SetUpFailed: Error {}
+    private let calls = Mutex(0)
+    private let failing: Bool
+    var count: Int { calls.withLock { $0 } }
+
+    init(failing: Bool = false) { self.failing = failing }
+
+    @Sendable func setUp() throws {
+        calls.withLock { $0 += 1 }
+        if failing { throw SetUpFailed() }
+    }
+}

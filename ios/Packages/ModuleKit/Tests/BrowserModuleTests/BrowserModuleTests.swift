@@ -209,6 +209,39 @@ import ModuleHost
 
     // MARK: Background playback (ISA-90)
 
+    /// Start sets the app's audio session up for playback (with the app's audio background mode, that is what lets a
+    /// page's sound, and a video in picture in picture, carry on outside the app). Only once the tabs file opened: a start
+    /// that fails sets nothing up, and `init` touches nothing.
+    @Test(.timeLimit(.minutes(1))) func startSetsTheAudioSessionUpForPlayback() async throws {
+        let services = try TestServices()
+        let audio = AudioSessionSpy()
+        let module = BrowserModule(context: services.context(), engine: FakeBrowserEngine(), repository: InMemoryBrowserTabRepository(), setUpPlaybackAudio: audio.setUp)
+        #expect(audio.count == 0, "init touches nothing")
+        try await module.start()
+        #expect(audio.count == 1)
+        await module.stop()
+        #expect(audio.count == 1, "Stop leaves it: closing the pages already ended their media")
+
+        let unreadable = InMemoryBrowserTabRepository()
+        unreadable.failOpen()
+        let failing = BrowserModule(context: services.context(), engine: FakeBrowserEngine(), repository: unreadable, setUpPlaybackAudio: audio.setUp)
+        await #expect(throws: (any Error).self) { try await failing.start() }
+        await failing.stop()
+        #expect(audio.count == 1, "A failed start sets nothing up")
+    }
+
+    /// Background playback is a nicety: an audio session that can't be set up is logged, and the Browser still starts.
+    @Test(.timeLimit(.minutes(1))) func anAudioSessionThatCantBeSetUpStillStartsTheBrowser() async throws {
+        let services = try TestServices()
+        let audio = AudioSessionSpy(failing: true)
+        let module = BrowserModule(context: services.context(), engine: FakeBrowserEngine(), repository: InMemoryBrowserTabRepository(), setUpPlaybackAudio: audio.setUp)
+        try await module.start()
+        #expect(audio.count == 1)
+        let model = try await shownModel(module)
+        #expect(model.loadState == .ready)
+        await module.stop()
+    }
+
     /// Nothing the shell tells the module pauses the page on show: not the app leaving (Home, a lock) or coming back, and
     /// not a memory warning, which lets only hidden pages go.
     @Test(.timeLimit(.minutes(1))) func theBackgroundTheReturnAndAMemoryWarningLeaveTheShownPagePlaying() async throws {
