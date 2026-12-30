@@ -118,6 +118,21 @@ import ModuleKit
         #expect(session?.destination == nil)
     }
 
+    /// Every open is a new opening of the screen, even to the destination already showing, so the screen can tell a second
+    /// route from a lock's rebuild (which reads the same session again). The session itself stays.
+    @Test func eachRouteIsANewOpeningAndARebuildIsNot() async throws {
+        let (host, _) = try await readyHost()
+
+        #expect(await host.route(to: router, destination: "items/1") == .opened(router, destination: "items/1"))
+        let first = try #require(host.session(for: router))
+        #expect(host.session(for: router) == first, "A rebuild reads the same opening")
+        #expect(await host.route(to: router, destination: "items/1") == .opened(router, destination: "items/1"))
+        let second = try #require(host.session(for: router))
+
+        #expect(second.id == first.id)
+        #expect(second.opening > first.opening)
+    }
+
     /// The open keeps the session the shell already holds, so the module's screen model (one per session) stays.
     @Test func showingAgainReusesTheOpenSession() async throws {
         let (host, _) = try await readyHost()

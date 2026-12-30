@@ -2,8 +2,9 @@ import Foundation
 import ModuleKit
 
 /// Opens a web address in a new Browser tab, selected, and shows the Browser on that tab, over whatever the user was on
-/// (ISA-76, ISA-57). Answers with the new tab's ID. The Browser provides it while it runs; a caller (the Fixture's "Open in
-/// Browser" today, Tasks and the in-app agent later) depends on this target only, never on BrowserModule.
+/// (ISA-76, ISA-57). Answers with the new tab's ID; when calls overlap, the last one's tab is the one selected. The Browser
+/// provides it while it runs; a caller (the Fixture's "Open in Browser" today, Tasks and the in-app agent later) depends
+/// on this target only, never on BrowserModule.
 ///
 /// Callers must handle `CapabilityError.unavailable(OpenURL.id)`: the Browser may be turned off, failed, starting, or
 /// stopping, or the shell couldn't show it. Input the Browser refuses, or a tab it can't make, comes back as an

@@ -57,10 +57,16 @@ public struct ModuleSession: Hashable, Sendable {
     /// Where to start inside the module, when the screen was opened at a destination (a notification tap, the module's own
     /// `ShellInteraction.open(destination:)`) and the module accepted it.
     public let destination: String?
+    /// Which opening of the screen this is. The shell counts every open (a Home tile, Recents, a route, the module's own
+    /// `ShellInteraction.open`), and a rebuild of the same opening (every PIN lock) keeps the number. A screen that
+    /// follows its destination does so once per opening: a lock's rebuild doesn't drag the user back to where the screen
+    /// started, and a new route, even to the same destination, is a new opening and shows it again.
+    public let opening: Int
 
-    public init(id: String, destination: String? = nil) {
+    public init(id: String, destination: String? = nil, opening: Int = 0) {
         self.id = id
         self.destination = destination
+        self.opening = opening
     }
 }
 

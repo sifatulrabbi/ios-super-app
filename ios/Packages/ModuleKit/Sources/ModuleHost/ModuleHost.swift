@@ -110,6 +110,8 @@ public enum AppLifecycleEvent: Sendable, Hashable {
     }
     /// Where the open screen started, when it was opened at a destination the module accepted. Ends with that screen.
     private var openDestination: String?
+    /// The open screen's opening (`ModuleSession.opening`): every open adds one, so each counts as new to its screen.
+    private var opening = 0
     /// Activity titles waiting to be saved, newest per session. One writer saves them, so titles never pile up in the session chain.
     private var pendingTitles: [String: String?] = [:]
     private var titleWriter: Task<Void, Never>?
@@ -225,6 +227,7 @@ public enum AppLifecycleEvent: Sendable, Hashable {
                 host.publishRecents()
                 host.openModule = id
                 host.openDestination = destination
+                host.opening += 1
                 opened.withLock { $0 = true }
             } catch {
                 host.sessionProblem = "Could not open this module. Its data was not changed."
@@ -338,7 +341,9 @@ public enum AppLifecycleEvent: Sendable, Hashable {
 
     /// The open session of a module, for building its screen.
     public func session(for id: ModuleID) -> ModuleSession? {
-        sessionsByModule[id].map { ModuleSession(id: $0.id, destination: openModule == id ? openDestination : nil) }
+        sessionsByModule[id].map { record in
+            openModule == id ? ModuleSession(id: record.id, destination: openDestination, opening: opening) : ModuleSession(id: record.id)
+        }
     }
 
     /// Closes a session: it leaves Recents and its screen closes, but the module keeps running and keeps its data. Once

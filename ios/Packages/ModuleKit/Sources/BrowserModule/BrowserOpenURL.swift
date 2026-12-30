@@ -9,8 +9,9 @@ extension BrowserModule {
     ///    nothing is shown for a call that can't succeed.
     /// 2. The shell shows the Browser on `tab:<new id>` (`ShellInteraction.open`), over whatever the user was on, and hands
     ///    back the session showing. A shell that can't (the run ended, the session couldn't open) makes it `unavailable`.
-    /// 3. That session's model (the one the screen gets) reads its tabs, then opens the tab, selected. A list found full
-    ///    only now (no screen was built before) is still refused, with the Browser showing its selected tab.
+    /// 3. That session's model (the one the screen gets) reads its tabs, then opens the tab, selected unless a later
+    ///    opening of the screen came meanwhile (the last call wins). A list found full only now (no screen was built
+    ///    before) is still refused, with the Browser showing its selected tab.
     ///
     /// The tab's page is made at once; its address is saved with the tab.
     @MainActor static func openURL(
@@ -30,7 +31,7 @@ extension BrowserModule {
         }
         let model = screen.model(for: session)
         await model.load()
-        try model.openTab(id: tabID, loading: input.url)
+        try model.openTab(id: tabID, loading: input.url, opening: session.opening)
         return OpenURL.Output(tabID: tabID)
     }
 }

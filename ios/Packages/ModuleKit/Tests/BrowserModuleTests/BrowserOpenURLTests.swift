@@ -16,7 +16,8 @@ import BrowserContracts
     private let two = URL(string: "http://127.0.0.1:8080/two")!
     private let page = URL(string: "https://example.com/read?later=1")!
 
-    /// What the module asked the shell to show; the shell answers with session S1 (or nil when told to refuse).
+    /// What the module asked the shell to show; the shell answers with session S1 (or nil when told to refuse), counting
+    /// each open as the host does (`ModuleSession.opening`).
     @MainActor final class ShowRecorder {
         private(set) var shown: [String?] = []
         var refuses = false
@@ -24,7 +25,7 @@ import BrowserContracts
             ShellInteraction(setBadge: { _ in }, returnHome: {}, open: { [weak self] destination in
                 guard let self else { return nil }
                 shown.append(destination)
-                return refuses ? nil : ModuleSession(id: "S1", destination: destination)
+                return refuses ? nil : ModuleSession(id: "S1", destination: destination, opening: shown.count)
             })
         }
     }
@@ -92,13 +93,13 @@ import BrowserContracts
         #expect(model.selectedTabID == output.tabID)
         #expect(!model.showingTabs)
         #expect(left.calls.contains(.pauseMedia))
-        await model.follow(destination: "tab:\(output.tabID)")
+        await model.follow(destination: "tab:\(output.tabID)", opening: 1)
         #expect(model.selectedTabID == output.tabID)
         await browser.module.stop()
     }
 
     /// The screen can follow the destination before the handler has added the tab (both run on the main actor, in either
-    /// order); the tab is selected either way, and a lock's rebuild later doesn't drag the user back to it.
+    /// order); the tab is selected either way, and a lock's rebuild of that opening later doesn't drag the user back to it.
     @Test(.timeLimit(.minutes(1))) func aFollowThatRunsBeforeTheTabArrivesStillEndsOnIt() async throws {
         let services = try TestServices()
         let shows = ShowRecorder()
@@ -107,12 +108,12 @@ import BrowserContracts
         let model = browser.module.screen.model(for: ModuleSession(id: "S1"))
         let destination = BrowserDestination.make(tabID: b)
 
-        await model.follow(destination: destination)
+        await model.follow(destination: destination, opening: 1)
         #expect(model.selectedTabID == a, "Not there yet")
-        try model.openTab(id: b, loading: page)
+        try model.openTab(id: b, loading: page, opening: 1)
         #expect(model.selectedTabID == b)
         model.selectTab(id: a)
-        await model.follow(destination: destination)
+        await model.follow(destination: destination, opening: 1)
         #expect(model.selectedTabID == a, "The user's later choice stands")
         await browser.module.stop()
     }

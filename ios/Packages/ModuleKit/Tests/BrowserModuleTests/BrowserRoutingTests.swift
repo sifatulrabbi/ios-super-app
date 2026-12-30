@@ -58,7 +58,7 @@ import ModuleKit
         let model = await loadedModel(engine: engine, repository: try await openRepository(threeTabs))
         model.showTabs()
 
-        await model.follow(destination: "tab:\(c.lowercased())")
+        await model.follow(destination: "tab:\(c.lowercased())", opening: 1)
 
         #expect(model.selectedTabID == c)
         #expect(!model.showingTabs, "The tab shows, not the tabs window")
@@ -72,7 +72,7 @@ import ModuleKit
         repository.holdNextLoad(until: held)
         let model = BrowserScreenModel(engine: FakeBrowserEngine(), writer: BrowserTabWriter(repository: repository), shell: ShellInteraction(setBadge: { _ in }, returnHome: {}))
 
-        let following = Task { await model.follow(destination: "tab:\(b)") }
+        let following = Task { await model.follow(destination: "tab:\(b)", opening: 1) }
         #expect(await eventually { repository.loadsStarted == 1 })
         held.open()
         await following.value
@@ -84,23 +84,46 @@ import ModuleKit
     @Test(.timeLimit(.minutes(1))) func aTabThatIsGoneLeavesTheSelectionAlone() async throws {
         let model = await loadedModel(engine: FakeBrowserEngine(), repository: try await openRepository(threeTabs))
 
-        await model.follow(destination: "tab:01J9ZQ3M6V8X0B2C4D5E6F7G8D")
+        await model.follow(destination: "tab:01J9ZQ3M6V8X0B2C4D5E6F7G8D", opening: 1)
 
         #expect(model.selectedTabID == a)
     }
 
-    /// The shell keeps the destination while the screen is open, so a lock's rebuild follows it again; by then the user
-    /// may have moved on, and must not be dragged back.
-    @Test(.timeLimit(.minutes(1))) func aDestinationIsFollowedOnceUntilAnOpeningWithoutOne() async throws {
+    /// The shell keeps the destination while the screen is open, so a lock's rebuild follows the same opening again; by
+    /// then the user may have moved on, and must not be dragged back. A new route to the same tab is a new opening, and
+    /// shows it again (the in-app agent's "show me that page again").
+    @Test(.timeLimit(.minutes(1))) func aDestinationIsFollowedOncePerOpening() async throws {
         let model = await loadedModel(engine: FakeBrowserEngine(), repository: try await openRepository(threeTabs))
-        await model.follow(destination: "tab:\(b)")
+        await model.follow(destination: "tab:\(b)", opening: 1)
         model.selectTab(id: c)
 
-        await model.follow(destination: "tab:\(b)")
+        await model.follow(destination: "tab:\(b)", opening: 1)
         #expect(model.selectedTabID == c, "A lock's rebuild leaves the user where they went")
 
-        await model.follow(destination: nil)
-        await model.follow(destination: "tab:\(b)")
-        #expect(model.selectedTabID == b, "After an opening from Home, the same route works again")
+        await model.follow(destination: "tab:\(b)", opening: 2)
+        #expect(model.selectedTabID == b, "A second route to the same tab shows it again")
+
+        model.selectTab(id: c)
+        await model.follow(destination: nil, opening: 3)
+        await model.follow(destination: "tab:\(b)", opening: 2)
+        #expect(model.selectedTabID == c, "An older opening never comes back after a newer one")
+    }
+
+    /// A route waiting for the tabs is overtaken by a later opening of the screen (Home, another route): the later one wins.
+    @Test(.timeLimit(.minutes(1))) func aLaterOpeningWinsOverARouteStillWaitingForTheTabs() async throws {
+        let repository = try await openRepository(threeTabs)
+        let held = Gate()
+        repository.holdNextLoad(until: held)
+        let model = BrowserScreenModel(engine: FakeBrowserEngine(), writer: BrowserTabWriter(repository: repository), shell: ShellInteraction(setBadge: { _ in }, returnHome: {}))
+
+        let first = Task { await model.follow(destination: "tab:\(b)", opening: 1) }
+        #expect(await eventually { repository.loadsStarted == 1 })
+        let second = Task { await model.follow(destination: "tab:\(c)", opening: 2) }
+        for _ in 0..<20 { await Task.yield() }
+        held.open()
+        await first.value
+        await second.value
+
+        #expect(model.selectedTabID == c)
     }
 }

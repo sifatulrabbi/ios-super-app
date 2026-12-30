@@ -115,7 +115,7 @@ public final class BrowserModule: ShellModule {
 
     /// The destination comes from the session each time: it belongs to this opening of the screen, not to the model.
     @MainActor public func makeRootView(session: ModuleSession) -> AnyView {
-        AnyView(BrowserView(model: screen.model(for: session), destination: session.destination))
+        AnyView(BrowserView(model: screen.model(for: session), destination: session.destination, opening: session.opening))
     }
 }
 

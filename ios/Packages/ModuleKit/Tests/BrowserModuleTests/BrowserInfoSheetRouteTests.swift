@@ -12,7 +12,7 @@ import Testing
         let model = await loadedModel(engine: FakeBrowserEngine())
         search(model, for: page)
         model.showInfo()
-        try model.openTab(id: b, loading: page)
+        try model.openTab(id: b, loading: page, opening: 1)
         #expect(!model.showingInfo)
     }
 
@@ -21,7 +21,7 @@ import Testing
         let model = await loadedModel(engine: FakeBrowserEngine(), repository: repository)
         model.preparePage()
         model.showInfo()
-        await model.follow(destination: "tab:\(b)")
+        await model.follow(destination: "tab:\(b)", opening: 1)
         #expect(model.selectedTabID == b)
         #expect(!model.showingInfo)
     }
