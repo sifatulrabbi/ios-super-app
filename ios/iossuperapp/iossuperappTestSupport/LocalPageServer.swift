@@ -6,6 +6,7 @@ import Network
 /// loads in the app's web view. Pages:
 ///
 /// - `/one` and `/two`: titled "Page one" and "Page two", each linking to the other ("Go to page two", "Go to page one").
+/// - `/form`: "Form", one text field `q` with a button, which opens `/one?q=<text>`.
 /// - `/set-cookie?name=N&value=V`: sets the cookie `N=V` for a day and shows "Cookie set".
 /// - `/show-cookie`: shows the `Cookie` header it received ("Cookie: N=V"), or "Cookie: none".
 /// - `/slow`: "Slow page", its first half sent at once and the rest only after `slowDelay`, so the Browser shows its
@@ -115,6 +116,8 @@ final class LocalPageServer: @unchecked Sendable {
             body = page("Page one", link: ("/two", "Go to page two"))
         case "/two":
             body = page("Page two", link: ("/one", "Go to page one"))
+        case "/form":
+            body = page("Form", link: nil, content: "<form action=\"/one\"><input name=\"q\"><button>Search</button></form>")
         case "/set-cookie":
             let items = components?.queryItems ?? []
             let name = items.first { $0.name == "name" }?.value ?? "isa74"
@@ -149,9 +152,9 @@ final class LocalPageServer: @unchecked Sendable {
         return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>Tall page</title></head><body><h1>Tall page</h1>\(lines)<p>End of page</p>\(footer)</body></html>"
     }
 
-    private static func page(_ title: String, link: (href: String, text: String)?) -> String {
+    private static func page(_ title: String, link: (href: String, text: String)?, content: String = "") -> String {
         let anchor = link.map { "<p><a href=\"\($0.href)\">\($0.text)</a></p>" } ?? ""
-        return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>\(title)</title></head><body><h1>\(title)</h1>\(anchor)</body></html>"
+        return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>\(title)</title></head><body><h1>\(title)</h1>\(anchor)\(content)</body></html>"
     }
 }
 
