@@ -83,6 +83,24 @@ import Testing
         #expect(repository.saves == [two])
     }
 
+    /// A failed save (the file can't be written while the device is locked, say) is written by the next flush, even with
+    /// nothing handed in since, so the trip to the background or a stop saves it once the file can be written again.
+    @Test(.timeLimit(.minutes(1))) func aFailedSaveIsWrittenByTheNextFlush() async throws {
+        let repository = try await openRepository()
+        let writer = BrowserTabWriter(repository: repository)
+        let owner = try await writer.load().owner
+        repository.failNextSave()
+
+        writer.save(one, from: owner)
+        await writer.flush()
+        #expect(repository.saves == [])
+
+        await writer.flush()
+        #expect(repository.saves == [one])
+        await writer.flush()
+        #expect(repository.saves == [one], "Written once")
+    }
+
     /// A save that reaches the file after `stop()` closed it is dropped without a report: nothing is wrong.
     @Test(.timeLimit(.minutes(1))) func aSaveAfterTheFileClosedIsDroppedQuietly() async throws {
         let repository = try await openRepository()
