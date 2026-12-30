@@ -170,7 +170,7 @@ import BrowserContracts
         latestOpening = opening
         guard let destination, let id = BrowserDestination.tabID(from: destination) else { return }
         await load()
-        guard !isClosed, !Task.isCancelled, latestOpening == opening, tabs.contains(where: { $0.id == id }) else { return }
+        guard !isClosed, latestOpening == opening, tabs.contains(where: { $0.id == id }) else { return }
         showingInfo = false
         selectTab(id: id)
     }

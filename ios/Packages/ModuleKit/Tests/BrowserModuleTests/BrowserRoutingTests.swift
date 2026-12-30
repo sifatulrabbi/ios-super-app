@@ -65,6 +65,24 @@ import ModuleKit
         #expect(engine.pages.last?.calls == [.load(three)])
     }
 
+    /// A PIN lock that lands while a route waits for the first tab read cancels the screen's follow; the opening still
+    /// counts, so the rebuild after unlock won't follow it again. The cancelled follow must still select the tab.
+    @Test(.timeLimit(.minutes(1))) func aFollowCancelledDuringTheFirstTabReadStillSelectsItsTab() async throws {
+        let repository = try await openRepository(threeTabs)
+        let held = Gate()
+        repository.holdNextLoad(until: held)
+        let model = BrowserScreenModel(engine: FakeBrowserEngine(), writer: BrowserTabWriter(repository: repository), shell: ShellInteraction(setBadge: { _ in }, returnHome: {}))
+
+        let following = Task { await model.follow(destination: "tab:\(b)", opening: 1) }
+        #expect(await eventually { repository.loadsStarted == 1 })
+        following.cancel()
+        held.open()
+        await following.value
+        await model.follow(destination: "tab:\(b)", opening: 1)
+
+        #expect(model.selectedTabID == b)
+    }
+
     /// A route can arrive before the tabs are read (a notification right after unlock); it waits for them.
     @Test(.timeLimit(.minutes(1))) func aDestinationWaitsForTheTabsToLoad() async throws {
         let repository = try await openRepository(threeTabs)
