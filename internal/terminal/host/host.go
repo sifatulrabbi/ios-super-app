@@ -107,8 +107,11 @@ func (h *Host) serveTerminal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	var s *session
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		Subprotocols: []string{Subprotocol},
+		// Also a pong that comes after its ping timed out. Only s.run reads, so s is set by then.
+		OnPongReceived: func(context.Context, []byte) { s.received.Add(1) },
+		Subprotocols:   []string{Subprotocol},
 		// The origin check protects cookie logins from other websites. Here only the Authorization header
 		// counts, which a web page cannot set on a WebSocket, and a tunnel may rewrite Host.
 		InsecureSkipVerify: true,
@@ -118,7 +121,7 @@ func (h *Host) serveTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(maxTextFrame)
-	s := newSession(h.cfg, conn)
+	s = newSession(h.cfg, conn)
 	if !h.attach(s) {
 		_ = conn.Close(websocket.StatusGoingAway, "shutting down")
 		return

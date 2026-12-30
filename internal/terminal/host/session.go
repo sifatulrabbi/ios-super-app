@@ -58,12 +58,15 @@ type session struct {
 
 	input    chan []byte
 	resizes  chan Size    // holds only the newest size
-	received atomic.Int64 // bytes read so far, which prove the app is alive while a long frame delays its pong
+	received atomic.Int64 // grows with every byte and pong from the app, which proves that it is alive
 
 	mu           sync.Mutex
 	capabilities []string
 	pending      map[string]chan callResult
 }
+
+// maxMissedPings leaves time for a pong to wait behind output that a slow network has queued.
+const maxMissedPings = 5
 
 func newSession(cfg Config, conn *websocket.Conn) *session {
 	return &session{
@@ -250,11 +253,13 @@ func (s *session) pumpResizes(process Process) {
 	}
 }
 
-// keepAlive pings the app and drops it when it stops answering. A pong cannot overtake a big frame that the
-// app is still sending, such as a screenshot on a slow network, so received bytes count as an answer too.
+// keepAlive pings the app and drops it after maxMissedPings without a sign of life. A pong cannot overtake a big
+// frame that the app is still sending, such as a screenshot on a slow network, so received bytes count as an
+// answer too. Sent bytes do not: a write succeeds as soon as the system buffers it, even when the app is gone.
 func (s *session) keepAlive() {
 	ticker := time.NewTicker(s.cfg.PingInterval)
 	defer ticker.Stop()
+	missed := 0
 	for {
 		select {
 		case <-ticker.C:
@@ -265,7 +270,11 @@ func (s *session) keepAlive() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PingTimeout)
 		err := s.conn.Ping(ctx)
 		cancel()
-		if err != nil && s.received.Load() == before {
+		if err == nil || s.received.Load() != before {
+			missed = 0
+			continue
+		}
+		if missed++; missed == maxMissedPings {
 			if !s.hasEnded() {
 				s.cfg.Logger.Warn("the app stopped answering pings")
 			}
@@ -350,7 +359,7 @@ type countingReader struct {
 }
 
 func (r *countingReader) Read(p []byte) (int, error) {
-	n, err := r.reader.Read(p)
+	n, err := r.reader.Read(p[:min(len(p), 32<<10)]) // the library fills p before it returns
 	r.count.Add(int64(n))
 	return n, err
 }
