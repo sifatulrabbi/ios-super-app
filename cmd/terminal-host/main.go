@@ -83,7 +83,7 @@ func run(logger *slog.Logger) error {
 	defer listener.Close()
 	servers := []*http.Server{
 		{Handler: bridge.Handler(terminalHost), ReadHeaderTimeout: 5 * time.Second},
-		{Handler: terminalHost.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024},
+		appServer(terminalHost.Handler()),
 	}
 	failed := make(chan error, len(servers))
 	go func() { failed <- servers[0].Serve(bridgeListener) }()
@@ -105,6 +105,15 @@ func run(logger *slog.Logger) error {
 		shutdownErrors = append(shutdownErrors, server.Shutdown(ctx))
 	}
 	return errors.Join(shutdownErrors...)
+}
+
+// appServer faces the network. ReadTimeout cuts off a client that never sends the body it announced; it no longer
+// applies once a WebSocket has taken over the connection.
+func appServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second,
+		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024,
+	}
 }
 
 // shellEnv is our environment with the shell's terminal type and the bridge's path.

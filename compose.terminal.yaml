@@ -22,6 +22,9 @@ services:
     volumes:
       # Installed agents, their logins, history and the workspace.
       - home:/home/agent
+    # A runaway agent must not starve the API, which shares Docker's memory.
+    mem_limit: 4g
+    pids_limit: 1024
     # Reaps the processes that tmux and the agents leave behind.
     init: true
     restart: unless-stopped
