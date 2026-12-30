@@ -22,8 +22,9 @@ import ModuleKit
 ///   warning lets every page go but the selected tab's. A tab let go keeps its history in memory and gets it back when
 ///   shown again.
 /// - **Media** (ISA-90): the selected tab's audio and video keep playing when the screen goes away (the shell's Home,
-///   Recents, a lock) and when the app leaves the foreground. A tab left behind pauses: another tab shown, a new tab, or
-///   Back to its home screen. A page let go (`close()`, the live limit) stops with it.
+///   Recents, a lock). When the app leaves the foreground, audio plays on, and so does a video in picture in picture;
+///   WebKit pauses an inline video then and plays it again on the return. A tab left behind pauses: another tab shown, a
+///   new tab, or Back to its home screen. A page let go (`close()`, the live limit) stops with it.
 /// - **Recents**: the selected tab's title (else its host, else "New Tab") is the session's activity title.
 /// - `close()` lets every page go and ignores everything after; the saved tabs stay.
 @MainActor @Observable final class BrowserScreenModel {
@@ -372,7 +373,8 @@ import ModuleKit
     func reload() { page?.reload() }
     func stopLoading() { page?.stopLoading() }
     /// The screen went away (the shell's Home, Recents, a lock): the "i" sheet closes. Audio and video play on (ISA-90),
-    /// in the background and over the PIN gate; only a tab left behind inside the Browser pauses (`pauseMedia()`).
+    /// over the PIN gate too, and audio in the background (see the type's notes); only a tab left behind inside the
+    /// Browser pauses (`pauseMedia()`).
     func screenDisappeared() {
         guard !isClosed else { return }
         showingInfo = false

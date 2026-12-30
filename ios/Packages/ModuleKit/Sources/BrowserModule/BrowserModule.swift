@@ -6,8 +6,9 @@ import ModuleKit
 /// its workspace ID (`BrowserStoreID`), so cookies and logins are never shared between accounts. The store lives with
 /// WebKit, outside the module's storage root, so the entry carries `cleanupExternalData`. Every tab lives inside the
 /// module's one shell session, in one `BrowserScreenModel`; the tabs are saved in `browser.sqlite` under the storage root.
-/// Audio and video play on when the user leaves the Browser or the app (ISA-90): its start sets the app's audio session up
-/// for playback, and the app has the `audio` background mode. Stopping the module closes every page, which ends its media.
+/// Audio and video play on when the user leaves the Browser (ISA-90), and audio, or a video in picture in picture, when the
+/// user leaves the app: its start sets the app's audio session up for playback, and the app has the `audio` background
+/// mode. Stopping the module closes every page, which ends its media.
 /// Ships in Release. See AUTHORING.md.
 ///
 /// Clear Data: the shell stops the module, then runs the cleanup, then starts the module again. If the removal fails (the
