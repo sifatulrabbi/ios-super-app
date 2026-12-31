@@ -429,7 +429,7 @@ import BrowserContracts
         guard let tab = selectedTab, !tab.isAtHome else { return }
         // The live page's own history; with no page (none could be made), Back still reaches home and leaves.
         if let page = tab.page, page.state.canGoBack {
-            page.goBack()
+            tab.goBack()
         } else {
             tab.goHome()
             endEditing()
@@ -445,7 +445,7 @@ import BrowserContracts
             endEditing()
             tabsChanged()
         } else {
-            tab.page?.goForward()
+            tab.goForward()
         }
     }
 

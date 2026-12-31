@@ -138,6 +138,18 @@ import Observation
         return lastRead
     }
 
+    /// Back and forward drop a shown failure themselves: a history entry of the same document (`pushState`, a `#fragment`)
+    /// starts no navigation that would.
+    func goBack() {
+        shownFailure = nil
+        page?.goBack()
+    }
+
+    func goForward() {
+        shownFailure = nil
+        page?.goForward()
+    }
+
     func load(_ url: URL) {
         shownFailure = nil
         page?.load(url)

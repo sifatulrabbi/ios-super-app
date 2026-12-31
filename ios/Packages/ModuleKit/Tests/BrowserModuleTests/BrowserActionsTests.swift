@@ -504,6 +504,35 @@ import BrowserContracts
         await browser.module.stop()
     }
 
+    /// WebKit starts no navigation for a history entry of the same document, so nothing else drops the failure.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func backWithinADocumentDropsAnEarlierFailure(byAgent: Bool) async throws {
+        let browser = try await started()
+        _ = try await browser.perform(NavigateTab.self, NavigateTab.Input(url: next))
+        let page = browser.engine.pages[0]
+        page.send(.started)
+        page.send(.failed(.hostNotFound, failingURL: two))
+        page.loadsAtOnce = false
+
+        let model = try #require(browser.module.screen.current)
+        if byAgent { _ = try await browser.perform(GoBack.self, GoBack.Input()) } else { model.goBack() }
+        #expect(page.calls.last == .goBack)
+        #expect(model.failure == nil)
+        await browser.module.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func forwardWithinADocumentDropsAnEarlierFailure() async throws {
+        let browser = try await started()
+        let model = await browser.openScreen()
+        let page = browser.engine.pages[0]
+        page.send(.stateChanged(BrowserPageState(url: one, canGoForward: true)))
+        page.send(.failed(.hostNotFound, failingURL: two))
+
+        model.goForward()
+        #expect(page.calls.last == .goForward)
+        #expect(model.failure == nil)
+        await browser.module.stop()
+    }
+
     /// A tab not shown since the relaunch: replacing its saved page before that arrives would leave nothing to go back to.
     @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func navigateLetsATabsFirstPageArriveOrFailFirst(arrives: Bool) async throws {
         let browser = try await started(limits: Self.patient, page: { $0.state = BrowserPageState(isLoading: true) })

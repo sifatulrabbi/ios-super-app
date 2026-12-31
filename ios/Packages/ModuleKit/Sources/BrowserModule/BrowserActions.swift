@@ -122,7 +122,7 @@ extension BrowserModule {
             let page = try await self.shownPage(of: target)
             guard page.state.canGoBack else { throw BrowserActionFailure.nothingToGoBackTo }
             let started = target.tab.navigationsStarted
-            page.goBack()
+            target.tab.goBack()
             try await self.settle(target, since: started)
             return target.summary
         }
