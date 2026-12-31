@@ -21,12 +21,14 @@ log="$derived_data/check-release-config.log"
 mkdir -p "$derived_data"
 
 echo "Building Release for the iOS Simulator into $derived_data"
+# SwiftTerm has a build plugin, which xcodebuild refuses until it was trusted in Xcode on this Mac.
 if ! xcodebuild build \
   -project "$project_dir/iossuperapp.xcodeproj" \
   -scheme iossuperapp \
   -configuration Release \
   -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$derived_data" \
+  -skipPackagePluginValidation \
   "$@" > "$log" 2>&1; then
   grep -E "error:" "$log" | head -20
   echo "FAIL: the Release build failed; full log: $log"

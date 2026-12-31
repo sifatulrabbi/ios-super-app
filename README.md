@@ -119,6 +119,8 @@ The app reads two public values from its Info.plist: `APIHostname` (the API host
 
 To check a Release build, run `bash ios/iossuperapp/scripts/check-release-config.sh <derived-data-path>`. It builds Release for the iOS Simulator and fails unless the built Info.plist has a non-empty `APIHostname` and `WorkOSClientID` with no `$(` left in either. Run it after any change to the build configurations or xcconfig files.
 
+The Terminal's emulator, SwiftTerm, has a build plugin. Xcode asks once to trust it; pass `-skipPackagePluginValidation` to `xcodebuild` on the command line. The flag covers every package, so read the plugin again before you raise SwiftTerm's pinned version.
+
 When the backend gets a production host, add `ios/iossuperapp/Production.xcconfig` with the production `API_HOSTNAME` and `WORKOS_CLIENT_ID` (public values only; never `WORKOS_API_KEY`), add it to the project (in Xcode, drag it next to `Staging.xcconfig`, which also creates its file and group entries), and in the project's Info tab set it as the `iossuperapp` target's base configuration for Release. Debug keeps `Staging.xcconfig`. If a separate staging archive is still needed then, duplicate the Release configuration as `Staging-Release`, keep `Staging.xcconfig` on it, and pick it in a separate scheme. Rerun the check script afterwards.
 
 ## ISA-13 Go API
