@@ -20,7 +20,7 @@ struct CapabilityJSONTests {
 
     private func bus(_ router: CapabilityRouter, _ id: ModuleID) -> RunCapabilityBus { RunCapabilityBus(router: router, run: ModuleRun(moduleID: id)) }
 
-    @Test func decodesTheInputAndEncodesTheOutput() async throws {
+    @Test(.timeLimit(.minutes(1))) func decodesTheInputAndEncodesTheOutput() async throws {
         let router = CapabilityRouter()
         let received = Mutex<OpenPage.Input?>(nil)
         try await bus(router, provider).register(OpenPage.self) { input in
@@ -34,7 +34,7 @@ struct CapabilityJSONTests {
         #expect(String(decoding: output, as: UTF8.self) == #"{"tabID":"T1"}"#)
     }
 
-    @Test(arguments: ["{}", #"{"url":7}"#, "not json", ""])
+    @Test(.timeLimit(.minutes(1)), arguments: ["{}", #"{"url":7}"#, "not json", ""])
     func inputThatIsNotTheContractsIsADecodingErrorAndTheHandlerNeverRuns(_ input: String) async throws {
         let router = CapabilityRouter()
         try await bus(router, provider).register(OpenPage.self) { _ in
@@ -45,7 +45,7 @@ struct CapabilityJSONTests {
         await #expect(throws: DecodingError.self) { try await bus(router, caller).performJSON(OpenPage.id, input: Data(input.utf8)) }
     }
 
-    @Test func aHandlersErrorComesThroughUnchanged() async throws {
+    @Test(.timeLimit(.minutes(1))) func aHandlersErrorComesThroughUnchanged() async throws {
         struct Refused: Error, Equatable {}
         let router = CapabilityRouter()
         try await bus(router, provider).register(OpenPage.self) { _ in throw Refused() }
@@ -53,7 +53,7 @@ struct CapabilityJSONTests {
         await #expect(throws: Refused()) { try await bus(router, caller).performJSON(OpenPage.id, input: Data(#"{"url":"https://example.com"}"#.utf8)) }
     }
 
-    @Test func anIDNobodyProvidesIsUnavailableAndSoIsOneWhoseRunClosed() async throws {
+    @Test(.timeLimit(.minutes(1))) func anIDNobodyProvidesIsUnavailableAndSoIsOneWhoseRunClosed() async throws {
         let router = CapabilityRouter()
         let run = ModuleRun(moduleID: provider)
         await #expect(throws: CapabilityError.unavailable(OpenPage.id)) { try await bus(router, caller).performJSON(OpenPage.id, input: Data("{}".utf8)) }
@@ -64,7 +64,7 @@ struct CapabilityJSONTests {
     }
 
     /// A bus that only has the typed calls (another module's test fake) still conforms, and provides nothing by JSON.
-    @Test func aBusWithoutAJSONPathAnswersUnavailable() async throws {
+    @Test(.timeLimit(.minutes(1))) func aBusWithoutAJSONPathAnswersUnavailable() async throws {
         struct TypedOnlyBus: CapabilityBus {
             func register<A: ModuleAction>(_ action: A.Type, handler: @escaping @Sendable (A.Input) async throws -> A.Output) async throws {}
             func perform<A: ModuleAction>(_ action: A.Type, input: A.Input) async throws -> A.Output { throw CapabilityError.unavailable(A.id) }
