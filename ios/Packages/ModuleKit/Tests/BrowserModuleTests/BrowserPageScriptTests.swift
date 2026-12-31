@@ -235,10 +235,11 @@ import BrowserContracts
     /// Some pages keep a password field's `value` attribute equal to what it holds, as React does.
     @Test(.timeLimit(.minutes(1)), arguments: [
         #"input[value^="s"]"#, #"input[v\61lue^=s]"#, "input[ VALUE *= 's' i]", "input[/**/value/**/^=s]", "body:has([value^=s]) button", ":not([*|value^=x])", "button, [value]",
+        #":not(.a\")[value^=s]"#, #":not(#\"):is([value^=s])"#, #"input:not(:dir(a\"))[value^=s]"#,
     ]) func aSelectorCannotAskWhatAFieldHolds(selector: String) async throws {
-        let page = try await page("<input type=password value=secret><button data-value=s class='sm:flex' title='[value=s]'>Go</button>")
+        let page = try await page("<input type=password value=secret><button data-value=s class='sm:flex' title='value=s'>Go</button>")
         #expect(try await click(page, ["selector": selector]) == "invalidSelector")
-        #expect(try await click(page, ["selector": #".sm\:flex[data-value='s'][title="[value=s]"]"#]) == nil)
+        #expect(try await click(page, ["selector": #".sm\:flex[data-value='s'][title="value=s"]"#]) == nil)
     }
 
     @Test(.timeLimit(.minutes(1))) func clickSendsWhatATapDoesInOrderAtTheElement() async throws {
