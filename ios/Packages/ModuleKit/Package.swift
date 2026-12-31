@@ -55,7 +55,8 @@ let package = Package(
         // tests. The one exception is the cold-start exit tests, which call WebKit's static store calls in a child process.
         .testTarget(name: "BrowserModuleTests", dependencies: ["ModuleKit", "ModuleHost", "BrowserModule", "BrowserContracts", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "NotesModuleTests", dependencies: ["ModuleKit", "ModuleHost", "NotesModule", "NotesContracts", .product(name: "GRDB", package: "GRDB.swift")]),
-        // No sockets and no emulator view here: both are behind fakes. The Keychain runs in the app's tests.
+        // The real WebSocket runs here, against a server on 127.0.0.1. The emulator view is behind a fake, and the Keychain
+        // runs in the app's tests.
         .testTarget(name: "TerminalModuleTests", dependencies: ["ModuleKit", "ModuleHost", "TerminalModule"]),
     ]
 )

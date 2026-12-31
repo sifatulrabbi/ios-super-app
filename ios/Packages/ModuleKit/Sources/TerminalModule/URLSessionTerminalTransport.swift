@@ -17,6 +17,9 @@ final class URLSessionTerminalConnection: NSObject, TerminalConnection, URLSessi
     private static let connectTimeout: TimeInterval = 15
     private static let aliveInterval: Duration = .seconds(30)
     private static let pongLimit: Duration = .seconds(5)
+    /// A ping waits behind what was sent before it, a screenshot say, so it gets that long more: at the slowest upload
+    /// still taken for a working one (bytes a second), and at most this many seconds.
+    private static let slowestUpload = 32 * 1024, longestUpload = 120
     /// `replaced`: another connection took this one's place.
     private static let replacedCloseCode = 4000
 
@@ -29,6 +32,8 @@ final class URLSessionTerminalConnection: NSObject, TerminalConnection, URLSessi
 
     private let opening = Mutex(Opening.pending)
     private let keepAlive = Mutex<Task<Void, Never>?>(nil)
+    /// Frames received, bytes sent, and how many of those bytes had arrived at the last answered ping.
+    private let traffic = Mutex<(received: Int, sent: Int, arrived: Int)>((0, 0, 0))
     private let request: URLRequest
     private let socket = Mutex<URLSessionWebSocketTask?>(nil)
 
@@ -73,7 +78,9 @@ final class URLSessionTerminalConnection: NSObject, TerminalConnection, URLSessi
     func receive() async throws -> TerminalFrame {
         guard let task else { throw TerminalDisconnect.lost }
         do {
-            switch try await task.receive() {
+            let message = try await task.receive()
+            traffic.withLock { $0.received += 1 }
+            switch message {
             case .data(let data): return .binary(data)
             case .string(let text): return .text(text)
             @unknown default: throw TerminalDisconnect.lost
@@ -89,10 +96,11 @@ final class URLSessionTerminalConnection: NSObject, TerminalConnection, URLSessi
 
     func send(_ frame: TerminalFrame) {
         guard let task else { return }
-        let message: URLSessionWebSocketTask.Message = switch frame {
-        case .binary(let data): .data(data)
-        case .text(let text): .string(text)
+        let (message, bytes): (URLSessionWebSocketTask.Message, Int) = switch frame {
+        case .binary(let data): (.data(data), data.count)
+        case .text(let text): (.string(text), text.utf8.count)
         }
+        traffic.withLock { $0.sent += bytes }
         // `URLSession` sends in call order. A failed send ends the task, and `receive()` says why.
         task.send(message) { error in if error != nil { task.cancel() } }
     }
@@ -106,13 +114,25 @@ final class URLSessionTerminalConnection: NSObject, TerminalConnection, URLSessi
         task?.cancel(with: .normalClosure, reason: nil)
     }
 
-    /// A network that went away leaves a socket that looks open; only an unanswered ping tells.
+    /// A network that went away leaves a socket that looks open; only an unanswered ping tells. On a slow network the ping
+    /// waits behind what the app is sending and its answer behind the shell's output, so neither counts as silence.
     private func endUnlessAlive() async {
         guard let task else { return }
         let pong = PongFlag()
-        task.sendPing { error in if error == nil { pong.set() } }
-        try? await Task.sleep(for: Self.pongLimit)
-        if !Task.isCancelled, !pong.isSet { task.cancel() }
+        var last = traffic.withLock { $0 }
+        task.sendPing { [weak self, sent = last.sent] error in
+            guard error == nil else { return }
+            self?.traffic.withLock { $0.arrived = max($0.arrived, sent) }
+            pong.set()
+        }
+        var limit = Self.pongLimit + .seconds(min((last.sent - last.arrived) / Self.slowestUpload, Self.longestUpload))
+        while true {
+            try? await Task.sleep(for: limit)
+            if Task.isCancelled || pong.isSet { return }
+            let now = traffic.withLock { $0 }
+            guard now.received != last.received else { return task.cancel() }
+            (last, limit) = (now, Self.pongLimit)
+        }
     }
 
     private func settle(_ result: Result<Void, TerminalDisconnect>) {
