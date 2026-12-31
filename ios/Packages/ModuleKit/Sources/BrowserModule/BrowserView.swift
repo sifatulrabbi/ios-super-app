@@ -272,7 +272,7 @@ struct BrowserTabsWindow: View {
 
     private func row(_ tab: BrowserTab, at index: Int) -> some View {
         let selected = tab.id == model.selectedTabID
-        let address = tab.isAtHome ? nil : (tab.state.url ?? tab.saved.url)
+        let address = tab.shownURL
         return HStack {
             Button {
                 model.selectTab(id: tab.id)

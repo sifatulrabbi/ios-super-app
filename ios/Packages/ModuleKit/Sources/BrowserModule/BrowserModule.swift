@@ -51,6 +51,8 @@ public final class BrowserModule: ShellModule {
     private let setUpPlaybackAudio: @Sendable () throws -> Void
     /// The saved search engine, followed from `start()` to `stop()`; every screen model searches with it.
     let searchEngine = BrowserSearchEngineSetting()
+    /// The handlers of every capability but OpenURL (ISA-106).
+    let actions: BrowserActions
 
     /// Builds nothing heavy and touches no files: the host builds one instance per start attempt. Deriving the store ID is
     /// pure and cheap; the engine opens the store only when the first page needs it, and the tabs file opens in `start()`.
@@ -63,14 +65,14 @@ public final class BrowserModule: ShellModule {
         )
     }
 
-    /// `engine`, `repository`, `liveLimit`, `tabLimit` and `setUpPlaybackAudio` are for tests, which pass fakes and small
-    /// limits.
+    /// `engine`, `repository`, the limits and `setUpPlaybackAudio` are for tests, which pass fakes and small limits.
     init(
         context: ModuleContext,
         engine: (any BrowserEngine)?,
         repository: any BrowserTabRepository,
         liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
         tabLimit: Int = BrowserScreenModel.defaultTabLimit,
+        actionLimits: BrowserActions.Limits = BrowserActions.Limits(),
         setUpPlaybackAudio: @escaping @Sendable () throws -> Void = BrowserAudioSession.setUpForPlayback
     ) {
         self.context = context
@@ -91,6 +93,7 @@ public final class BrowserModule: ShellModule {
                 model.close()
             }
         )
+        actions = BrowserActions(screen: screen, shell: shell, tabWriter: writer, searchEngine: searchEngine, limits: actionLimits)
     }
 
     /// Fails when the account's store can't be named, or when the tabs file can't be read (a newer build's, say), which is
@@ -115,6 +118,7 @@ public final class BrowserModule: ShellModule {
         try await context.capabilities.register(OpenURL.self) { input in
             try await Self.openURL(input, screen: screen, shell: shell)
         }
+        try await registerActions(on: context.capabilities)
         context.logger.info("Browser started")
     }
 
