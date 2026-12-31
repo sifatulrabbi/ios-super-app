@@ -6,6 +6,9 @@ import ModuleKit
 /// its workspace ID (`BrowserStoreID`), so cookies and logins are never shared between accounts. The store lives with
 /// WebKit, outside the module's storage root, so the entry carries `cleanupExternalData`. Every tab lives inside the
 /// module's one shell session, in one `BrowserScreenModel`; the tabs are saved in `browser.sqlite` under the storage root.
+/// Audio and video play on when the user leaves the Browser (ISA-90), and audio, or a video in picture in picture, when the
+/// user leaves the app: its start sets the app's audio session up for playback, and the app has the `audio` background
+/// mode. Stopping the module closes every page, which ends its media.
 /// Ships in Release. See AUTHORING.md.
 ///
 /// Clear Data: the shell stops the module, then runs the cleanup, then starts the module again. If the removal fails (the
@@ -43,6 +46,8 @@ public final class BrowserModule: ShellModule {
     /// Recents close, a new session, or `stop()`) first saves its tabs, then closes every page, which lets the web views
     /// go. The saved tabs stay: a Recents close frees memory only.
     let screen: SessionScreenModel<BrowserScreenModel>
+    /// Sets the app's audio session up for playback (`BrowserAudioSession`); tests count it, or make it fail.
+    private let setUpPlaybackAudio: @Sendable () throws -> Void
 
     /// Builds nothing heavy and touches no files: the host builds one instance per start attempt. Deriving the store ID is
     /// pure and cheap; the engine opens the store only when the first page needs it, and the tabs file opens in `start()`.
@@ -55,17 +60,20 @@ public final class BrowserModule: ShellModule {
         )
     }
 
-    /// `engine`, `repository`, `liveLimit` and `tabLimit` are for tests, which pass fakes and small limits.
+    /// `engine`, `repository`, `liveLimit`, `tabLimit` and `setUpPlaybackAudio` are for tests, which pass fakes and small
+    /// limits.
     init(
         context: ModuleContext,
         engine: (any BrowserEngine)?,
         repository: any BrowserTabRepository,
         liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
-        tabLimit: Int = BrowserScreenModel.defaultTabLimit
+        tabLimit: Int = BrowserScreenModel.defaultTabLimit,
+        setUpPlaybackAudio: @escaping @Sendable () throws -> Void = BrowserAudioSession.setUpForPlayback
     ) {
         self.context = context
         self.engine = engine
         self.repository = repository
+        self.setUpPlaybackAudio = setUpPlaybackAudio
         let logger = context.logger
         let writer = BrowserTabWriter(repository: repository, reportSaveFailure: { error in logger.error(BrowserTabWriter.saveFailureMessage(error)) })
         tabWriter = writer
@@ -80,11 +88,18 @@ public final class BrowserModule: ShellModule {
     }
 
     /// Fails when the account's store can't be named, or when the tabs file can't be read (a newer build's, say), which is
-    /// then left exactly as it was. The WebKit store itself opens when the first page needs it.
+    /// then left exactly as it was. The WebKit store itself opens when the first page needs it. Then sets the audio session
+    /// up for playback in the background (ISA-90); if that fails, the Browser still runs and its media stops in the
+    /// background as before, so the failure is only logged (by the error's type).
     public func start() async throws {
         guard engine != nil else { throw BrowserStoreIDError.invalidWorkspaceID }
         try await repository.open()
         try Task.checkCancellation()
+        do {
+            try setUpPlaybackAudio()
+        } catch {
+            context.logger.error("Browser could not set up background playback: \(type(of: error))")
+        }
         context.logger.info("Browser started")
     }
 
@@ -107,6 +122,12 @@ extension BrowserModule: ShellModuleLifecycle {
     /// this hook, but the flush doesn't return early: it waits for the write in progress (one small transaction), so the
     /// stop's `close()` of the file comes only after it.
     public func appDidEnterBackground() async {
+        await Self.flush(screen, tabWriter)
+    }
+
+    /// A tab save that failed while the device was locked (the app keeps running then when a page plays, ISA-90) is
+    /// written on the way back, when the file can be written again.
+    public func appWillEnterForeground() async {
         await Self.flush(screen, tabWriter)
     }
 

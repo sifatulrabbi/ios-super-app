@@ -369,7 +369,7 @@ struct NoSessions: ModuleSessionStore {
 /// A web view under the real `WebKitBrowserPage`, recording calls in order.
 @MainActor final class FakeWebView: BrowserWebView {
     enum Call: Equatable {
-        case open(URL), back, forward, reloadPage, stop, pauseMedia, clear, detach
+        case open(URL), back, forward, reloadPage, stop, pauseMedia, closeMediaPresentations, clear, detach
     }
 
     private(set) var calls: [Call] = []
@@ -383,6 +383,22 @@ struct NoSessions: ModuleSessionStore {
     func reloadPage() { calls.append(.reloadPage) }
     func stop() { calls.append(.stop) }
     func pauseMedia() { calls.append(.pauseMedia) }
+    func closeMediaPresentations() { calls.append(.closeMediaPresentations) }
     func clear() { calls.append(.clear) }
     func detach() { calls.append(.detach) }
+}
+
+/// Stands in for the app's audio session: counts each setup, and fails each when told to.
+final class AudioSessionSpy: Sendable {
+    struct SetUpFailed: Error {}
+    private let calls = Mutex(0)
+    private let failing: Bool
+    var count: Int { calls.withLock { $0 } }
+
+    init(failing: Bool = false) { self.failing = failing }
+
+    @Sendable func setUp() throws {
+        calls.withLock { $0 += 1 }
+        if failing { throw SetUpFailed() }
+    }
 }

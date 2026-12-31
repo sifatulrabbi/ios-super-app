@@ -20,4 +20,11 @@ struct AppTransportSecurityTests {
             #expect(Bundle.main.object(forInfoDictionaryKey: key) == nil, "\(key) is declared")
         }
     }
+
+    /// The Browser's audio, and a video in picture in picture, play on after the user leaves the app only with the `audio`
+    /// background mode (ISA-90), and no other mode is declared. The simulator doesn't stop an app's sound without it, so
+    /// the Browser's UI test can't catch a missing mode; this does.
+    @Test func theOnlyBackgroundModeIsAudio() {
+        #expect(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] == ["audio"])
+    }
 }
