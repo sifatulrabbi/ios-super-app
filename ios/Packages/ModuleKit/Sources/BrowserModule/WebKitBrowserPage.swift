@@ -50,6 +50,8 @@ import WebKit
 
     /// A page on a new `WKWebView` with `configuration`, which carries the account's data store.
     static func make(configuration: WKWebViewConfiguration) -> WebKitBrowserPage {
+        // First, so it is there from each document's start, before any script of the page.
+        configuration.userContentController.addUserScript(WKUserScript(source: BrowserPageScript.watch, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         let webView = WKWebView(frame: .zero, configuration: configuration)
         let delegate = WebKitPageDelegate.attach(to: webView)
         #if os(iOS)

@@ -1,13 +1,41 @@
 import Foundation
 
-/// The JavaScript the agent's page actions run (`BrowserActions`), all of it. Each script is the body of an async
+/// The JavaScript the agent's page actions run (`BrowserActions`), all of it. Each script but `watch` is the body of an async
 /// function given to `BrowserPage.runScript`, which runs it in a content world of its own: it shares the page's DOM but not
 /// its variables, so the page can't see or replace anything here.
 ///
-/// Every script answers with JSON text: its result, or `{"failure": "<BrowserActionFailure case>"}`. Page text is made
+/// Every such script answers with JSON text: its result, or `{"failure": "<BrowserActionFailure case>"}`. Page text is made
 /// well-formed first, since a lone surrogate would make the whole answer unreadable. A document's or a form's members are
 /// reached with `own` and `call`, since the page's named elements hide them, in this world too (`<img name="title">`).
 enum BrowserPageScript {
+    /// What this world remembers of a document for as long as that lives, the back/forward cache included. Under a symbol,
+    /// since the page's named elements are found as variables here too (`<img name="kept">`), but only by a string.
+    private static let store = #"(globalThis[Symbol.for("superapp")] ??= { readID: undefined, listed: [], passwords: new WeakSet() })"#
+
+    /// Runs by itself at each document's start, in the same world, and remembers every password field: "Show password" turns
+    /// it into a text field, maybe before any other script here runs. In the document it sees each one come and change;
+    /// inside a shadow root, which a document's observer doesn't reach, it sees one that gets the focus or some input.
+    static let watch = #"""
+    (() => {
+      const { passwords } = \#(store);
+      const keep = (node) => {
+        if (node instanceof HTMLInputElement && node.type === "password") passwords.add(node);
+      };
+      new MutationObserver((records) => {
+        for (const { target, oldValue, addedNodes } of records) {
+          // Its type before the change: it may have come and changed before this ran.
+          if (/^password$/i.test(oldValue)) passwords.add(target);
+          keep(target);
+          for (const node of addedNodes) {
+            keep(node);
+            if (node instanceof Element) Element.prototype.querySelectorAll.call(node, "input[type=password]").forEach(keep);
+          }
+        }
+      }).observe(document, { subtree: true, childList: true, attributeFilter: ["type"], attributeOldValue: true });
+      for (const name of ["focusin", "input"]) addEventListener(name, (event) => keep(event.composedPath()[0]), { capture: true });
+    })();
+    """#
+
     /// Which document is there: `{url, hasBody}`. For a page that is still loading after the wait.
     static let progress = #"""
     return JSON.stringify({ url: location.href, hasBody: document.body !== null });
@@ -122,9 +150,8 @@ enum BrowserPageScript {
     """#
 
     private static let common = #"""
-    // Stays in this world as long as the document does, the back/forward cache included.
-    const kept = (globalThis.kept ??= { readID: undefined, listed: [], passwords: new WeakSet() });
-    // Remembered, since "Show password" turns the field into a text field.
+    const kept = \#(store);
+    // Those `watch` can't see: in a shadow root, and not used yet.
     for (const el of queryAll("input[type=password]")) kept.passwords.add(el);
     const INTERACTIVE = [
       "a[href]", "button", "input:not([type=hidden])", "textarea", "select", "summary",

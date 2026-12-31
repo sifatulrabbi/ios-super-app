@@ -104,6 +104,58 @@ import BrowserContracts
         #expect(contents.elements.compactMap(\.value) == ["Dhaka"])
     }
 
+    /// "Show password" was tapped before any of these scripts ran, on fields nothing else marks as passwords.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        "field.type = 'text'", "field.setAttribute('type', 'text')", "field.removeAttribute('type')",
+        "field.type = 'text'; field.name = ''; document.body.prepend(field)",
+        "const added = document.createElement('div'); added.innerHTML = '<input TYPE=Password>'; document.body.append(added); added.firstChild.value = 'secret'; added.firstChild.type = 'text'; field.remove()",
+    ]) func aPasswordShownBeforeTheFirstReadStaysOut(show: String) async throws {
+        let page = try await page("<input id=field type=password aria-label='Mot de passe' value=secret><input aria-label=City value=Dhaka>")
+        let webView = try #require(page.webView as? WKWebView)
+        _ = try await webView.evaluateJavaScript("(() => { \(show) })()")
+        let contents = try await read(page)
+        #expect(contents.elements.compactMap(\.value) == ["Dhaka"])
+        #expect(contents.elements.allSatisfy { $0.inputType == "text" })
+    }
+
+    /// The watcher doesn't see changes inside a shadow root, but does see what is entered there, also when the component was
+    /// set up late and the page keeps the event from everyone else.
+    @Test(.timeLimit(.minutes(1)), arguments: ["input", "focusin"]) func aPasswordEnteredInAShadowRootStaysOutOnceShown(event: String) async throws {
+        let page = try await page("""
+        <script>addEventListener("\(event)", (event) => event.stopImmediatePropagation(), { capture: true });</script><div id="host"></div>
+        """)
+        let webView = try #require(page.webView as? WKWebView)
+        _ = try await webView.evaluateJavaScript("""
+        const inner = document.getElementById("host").attachShadow({ mode: "open" });
+        inner.innerHTML = '<input type="password" aria-label="Mot de passe"><input aria-label="City" value="Dhaka">';
+        inner.firstChild.value = "secret";
+        inner.firstChild.dispatchEvent(new Event("\(event)", { bubbles: true, composed: true }));
+        inner.firstChild.type = "text"; 0
+        """)
+        let contents = try await read(page)
+        #expect(contents.elements.map(\.label) == ["Mot de passe", "City"])
+        #expect(contents.elements.map(\.value) == [nil, "Dhaka"])
+    }
+
+    /// Each document gets its own watcher, and the page can't tell that it is there.
+    @Test(.timeLimit(.minutes(1))) func theNextDocumentIsWatchedToo() async throws {
+        let page = try await page("First")
+        let webView = try #require(page.webView as? WKWebView)
+        webView.loadHTMLString("<title>Second</title><input id=field type=password aria-label=Code value=secret>", baseURL: URL(string: "https://example.com/second"))
+        #expect(await eventually { !webView.isLoading })
+        _ = try await webView.evaluateJavaScript("document.getElementById('field').type = 'text'")
+        #expect(try await read(page).elements == [ReadPage.Element(ref: 1, kind: .input, label: "Code", inputType: "text")])
+        #expect(try await webView.evaluateJavaScript("Object.getOwnPropertySymbols(globalThis).length") as? Int == 0)
+    }
+
+    /// The page's named elements are found as variables in every world.
+    @Test(.timeLimit(.minutes(1)), arguments: ["<img name=kept>", "<iframe name=kept></iframe>", "<form id=kept></form>", "<div id=kept></div>", "<img name=superapp>"])
+    func anElementNamedLikeTheScriptsStoreChangesNothing(element: String) async throws {
+        let page = try await page(element + "<input type=password aria-label=Secret value=secret>")
+        #expect(try await read(page).elements.map(\.label) == ["Secret"])
+        #expect(try await type(page, ["ref": 1], "new") == nil)
+    }
+
     @Test(.timeLimit(.minutes(1))) func readLeavesOutWhatIsHiddenButKeepsAStyledCheckbox() async throws {
         let page = try await page("""
         <button style="display:none">Gone</button> <button style="visibility:hidden">Unseen</button>

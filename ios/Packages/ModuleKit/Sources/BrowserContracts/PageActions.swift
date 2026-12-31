@@ -62,8 +62,9 @@ public enum ReadPage: ModuleAction {
         public let href: String?
         /// An `<input>`'s type.
         public let inputType: String?
-        /// What a field holds, a list's chosen option, or `checked` / `unchecked`. Left out for a password, also one
-        /// the page shows ("Show password").
+        /// What a field holds, a list's chosen option, or `checked` / `unchecked`. Left out for a password
+        /// field, also once "Show password" made it a text field, and for a field that says it holds a password. A page
+        /// that puts a password anywhere else, in another field or in its text, isn't noticed.
         public let value: String?
 
         public init(ref: Int, kind: Kind, label: String, href: String? = nil, inputType: String? = nil, value: String? = nil) {
