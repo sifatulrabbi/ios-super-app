@@ -55,7 +55,7 @@ func TestACallThatIsTooBigIsRefusedBeforeItReachesTheApp(t *testing.T) {
 		t.Fatalf("a call of exactly the limit: %v, the app got %d bytes", err, reached)
 	}
 	reached = 0
-	for _, size := range []int{limit, 8 << 20} { // just over the limit, and more than the host reads
+	for _, size := range []int{limit - len(name) - 1, 8 << 20} { // one byte over the limit, and more than the host reads
 		input := json.RawMessage(`"` + strings.Repeat("a", size) + `"`)
 		_, err := client.Call(t.Context(), name, input)
 		var callError *terminal.Error
