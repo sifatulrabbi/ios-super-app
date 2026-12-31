@@ -89,6 +89,21 @@ import BrowserContracts
         #expect(contents.elements == expected)
     }
 
+    @Test(.timeLimit(.minutes(1))) func readKeepsAPasswordToItselfWhenThePageShowsIt() async throws {
+        let page = try await page("""
+        <input id="seen" type="password" aria-label="Seen" value="secret"><button onclick="document.getElementById('seen').type = 'text'">Show</button>
+        <input autocomplete="section-a current-password" aria-label="Says so" value="secret">
+        <input name="user_passwd" aria-label="Named so" value="secret"> <label>Your password <input value="secret"></label>
+        <input style="-webkit-text-security: disc" aria-label="Masked by style" value="secret">
+        <input aria-label="City" value="Dhaka">
+        """)
+        #expect(try await click(page, ["text": "Show"]) == nil)
+        let contents = try await read(page)
+        #expect(contents.elements.first?.inputType == "text")
+        #expect(contents.elements.map(\.label) == ["Seen", "Show", "Says so", "Named so", "Your password", "Masked by style", "City"])
+        #expect(contents.elements.compactMap(\.value) == ["Dhaka"])
+    }
+
     @Test(.timeLimit(.minutes(1))) func readLeavesOutWhatIsHiddenButKeepsAStyledCheckbox() async throws {
         let page = try await page("""
         <button style="display:none">Gone</button> <button style="visibility:hidden">Unseen</button>
@@ -215,6 +230,15 @@ import BrowserContracts
         #expect(try await click(page, ["text": "×"]) == nil)
         #expect(try await click(page, ["text": "plain text"]) == nil)
         #expect(try await notes(page) == "go on|go|go|go on|close|close|plain")
+    }
+
+    /// Some pages keep a password field's `value` attribute equal to what it holds, as React does.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        #"input[value^="s"]"#, #"input[v\61lue^=s]"#, "input[ VALUE *= 's' i]", "input[/**/value/**/^=s]", "body:has([value^=s]) button", ":not([*|value^=x])", "button, [value]",
+    ]) func aSelectorCannotAskWhatAFieldHolds(selector: String) async throws {
+        let page = try await page("<input type=password value=secret><button data-value=s class='sm:flex' title='[value=s]'>Go</button>")
+        #expect(try await click(page, ["selector": selector]) == "invalidSelector")
+        #expect(try await click(page, ["selector": #".sm\:flex[data-value='s'][title="[value=s]"]"#]) == nil)
     }
 
     @Test(.timeLimit(.minutes(1))) func clickSendsWhatATapDoesInOrderAtTheElement() async throws {

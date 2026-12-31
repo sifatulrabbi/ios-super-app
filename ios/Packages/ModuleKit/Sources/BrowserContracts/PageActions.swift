@@ -62,7 +62,8 @@ public enum ReadPage: ModuleAction {
         public let href: String?
         /// An `<input>`'s type.
         public let inputType: String?
-        /// What a field holds, a list's chosen option, or `checked` / `unchecked`. Never what a password field holds.
+        /// What a field holds, a list's chosen option, or `checked` / `unchecked`. Left out for a password, also one
+        /// the page shows ("Show password").
         public let value: String?
 
         public init(ref: Int, kind: Kind, label: String, href: String? = nil, inputType: String? = nil, value: String? = nil) {
@@ -133,7 +134,7 @@ public enum ClickElement: ModuleAction {
     public typealias Failure = BrowserActionFailure
     public typealias Output = PageSummary
 
-    /// Exactly one of `ref` (from the latest ReadPage of that tab), `selector` (CSS), and `text` (an element's label or
+    /// Exactly one of `ref` (from the latest ReadPage of that tab), `selector` (CSS, without `[value]`), and `text` (an element's label or
     /// visible text, in any case; a whole match wins over part of one).
     public struct Input: Codable, Sendable, Equatable {
         public let tabID: String?
@@ -161,7 +162,7 @@ public enum TypeText: ModuleAction {
     public typealias Failure = BrowserActionFailure
     public typealias Output = PageSummary
 
-    /// Exactly one of `ref` (from the latest ReadPage of that tab) and `selector` (CSS).
+    /// Exactly one of `ref` (from the latest ReadPage of that tab) and `selector` (CSS, without `[value]`).
     public struct Input: Codable, Sendable, Equatable {
         public let tabID: String?
         public let ref: Int?

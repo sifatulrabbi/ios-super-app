@@ -119,7 +119,9 @@ enum BrowserPageScript {
 
     private static let common = #"""
     // Stays in this world as long as the document does, the back/forward cache included.
-    const kept = (globalThis.kept ??= { readID: undefined, listed: [] });
+    const kept = (globalThis.kept ??= { readID: undefined, listed: [], passwords: new WeakSet() });
+    // Remembered, since "Show password" turns the field into a text field.
+    for (const el of queryAll("input[type=password]")) kept.passwords.add(el);
     const INTERACTIVE = [
       "a[href]", "button", "input:not([type=hidden])", "textarea", "select", "summary",
       "[contenteditable='']", "[contenteditable=true]", "[contenteditable=plaintext-only]", "[onclick]",
@@ -212,10 +214,17 @@ enum BrowserPageScript {
       ];
       return cut(candidates.map(squash).find(Boolean) ?? "", MAX_LABEL);
     }
+    // Holds a password, even while the page shows it: one seen as a password field, or one that says so.
+    function holdsPassword(el) {
+      return kept.passwords.has(el) || getComputedStyle(el).webkitTextSecurity !== "none"
+        || /(current|new)-password/i.test(attribute(el, "autocomplete"))
+        || /passw|pwd|passcode/i.test([attribute(el, "name"), attribute(el, "id"), labelOf(el)].join(" "));
+    }
     function valueOf(el, kind) {
+      if ((kind === "input" || kind === "textarea") && holdsPassword(el)) return undefined;
       if (kind === "checkbox" || kind === "radio") return (el.checked ?? attribute(el, "aria-checked") === "true") ? "checked" : "unchecked";
       if (kind === "select") return squash([...el.selectedOptions].map((option) => option.text).join(", "));
-      if (kind === "input") return ["password", "file"].includes(el.type) ? undefined : el.value;
+      if (kind === "input") return el.type === "file" ? undefined : el.value;
       if (kind === "textarea") return own(el, "localName") === "textarea" ? el.value : own(el, "innerText");
       return undefined;
     }
@@ -229,6 +238,14 @@ enum BrowserPageScript {
         value: value === undefined ? undefined : cut(value, MAX_VALUE),
       };
     }
+    // Whether the selector asks about a `value` attribute. Some pages copy a password there, and which selectors match would
+    // then spell it out. Read in the engine's own spelling, so an escape or a comment hides nothing.
+    function asksForValue(selector) {
+      const sheet = new CSSStyleSheet();
+      sheet.insertRule(`${selector} {}`);
+      const unquoted = sheet.cssRules[0].selectorText.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+      return /\[(?:[^\]|]*\|)?value\s*(?:[~|^$*]?=|\])/i.test(unquoted);
+    }
     // `{el}`, or `{failure}`.
     function find({ ref, selector, text }) {
       let el;
@@ -238,7 +255,12 @@ enum BrowserPageScript {
         if (el && !own(el, "isConnected")) el = undefined;
       } else if (selector !== undefined) {
         let matches;
-        try { matches = queryAll(selector); } catch { return { failure: "invalidSelector" }; }
+        try {
+          matches = queryAll(selector);
+          if (asksForValue(selector)) return { failure: "invalidSelector" };
+        } catch {
+          return { failure: "invalidSelector" };
+        }
         el = matches.find(isShown) ?? matches[0];
       } else {
         el = findByText(squash(text).toLowerCase());
