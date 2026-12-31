@@ -119,11 +119,7 @@ struct TerminalSetupSections: View {
             }
         }
         Section {
-            // Not a SecureField: iOS offers to save what is typed in one as a password, whatever its content type (checked on
-            // iOS 27), and that copy, in the synced Passwords, is out of the module's cleanup's reach. So the token shows until
-            // it is saved, and never after.
-            TextField(model.hasSavedToken ? "Saved. Type to replace it." : "Access token", text: $model.token)
-                .tokenInput()
+            TerminalTokenField(placeholder: model.hasSavedToken ? "Saved. Type to replace it." : "Access token", token: $model.token)
                 .accessibilityLabel("Access token")
                 .accessibilityIdentifier("terminalToken")
         } header: {
@@ -189,20 +185,12 @@ private struct TerminalHost: View {
 #endif
 
 private extension View {
-    /// Without autocorrection the keyboard doesn't learn the token either.
-    func tokenInput() -> some View {
-        #if os(iOS)
-        keyboardType(.asciiCapable)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-        #else
-        autocorrectionDisabled()
-        #endif
-    }
-
+    /// Above a secure field iOS takes the address for a username and puts its Passwords row on the keyboard, which lifts the
+    /// shell's bar over Discard changes. This content type stops that; `.URL` doesn't (checked on iOS 27).
     func addressInput() -> some View {
         #if os(iOS)
-        keyboardType(.URL)
+        textContentType(.oneTimeCode)
+            .keyboardType(.URL)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
         #else

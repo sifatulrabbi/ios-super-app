@@ -1918,7 +1918,7 @@ final class IOSSuperAppUITests: XCTestCase {
 
         address.tap()
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 18) + "ws://127.0.0.1:1/v1/terminal")
-        let token = app.textFields["terminalToken"]
+        let token = app.secureTextFields["terminalToken"]
         token.tap()
         token.typeText("test-token")
         app.buttons["terminalSave"].tap()
@@ -1928,7 +1928,8 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertLessThanOrEqual(grid.frame.maxY, app.otherElements["shellNavigationBar"].frame.minY, "The last rows, where the prompt is, are above the bar")
         XCTAssertTrue(app.buttons["terminalReconnect"].waitForExistence(timeout: 20), "Nothing listens there, and the user can try again")
 
-        XCTAssertTrue(waitForHittable(app.buttons["shellHome"]), "iOS's Save Password? would cover the screen: the token must stay out of Passwords")
+        let savePassword = app.buttons["Not Now"]
+        XCTAssertFalse(savePassword.waitForExistence(timeout: 4), "iOS's Save Password? must not come: the token stays out of Passwords")
         app.buttons["shellHome"].tap()
         app.buttons["shellSettings"].tap()
         settingsRow(app, "moduleSettings.core.terminal").tap()
@@ -1940,6 +1941,15 @@ final class IOSSuperAppUITests: XCTestCase {
         app.buttons["terminalDiscard"].tap()
         XCTAssertTrue(app.staticTexts["terminalNotSaved"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(address.value as? String, "ws://127.0.0.1:1/v1/terminal")
+
+        token.tap()
+        token.typeText("another-token")
+        XCTAssertTrue(app.staticTexts["terminalTokenNotSaved"].waitForExistence(timeout: 5))
+        app.buttons["shellBack"].tap()
+        XCTAssertFalse(savePassword.waitForExistence(timeout: 4), "Nor for one that is only typed")
+        settingsRow(app, "moduleSettings.core.terminal").tap()
+        XCTAssertTrue(token.waitForExistence(timeout: 5))
+        XCTAssertEqual((token.value as? String)?.count, "another-token".count, "What was typed is still there, as dots")
     }
 
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
