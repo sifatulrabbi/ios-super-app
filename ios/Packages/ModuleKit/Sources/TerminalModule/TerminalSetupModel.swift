@@ -45,13 +45,20 @@ import Observation
             return
         }
         let typed = TerminalInput.token(token)
-        guard typed != nil || (token.isEmpty && hasSavedToken) else {
-            problem = token.isEmpty ? "Enter the access token." : "That isn't an access token: it has spaces or other characters a token can't have."
+        guard typed != nil || token.isEmpty else {
+            problem = "That isn't an access token: it has spaces or other characters a token can't have."
             return
         }
         isSaving = true
         defer { isSaving = false }
         do {
+            if typed == nil {
+                let saved = try await configuration.load()
+                guard saved.tokenBelongs(to: url) else {
+                    problem = saved.token == nil ? "Enter the access token." : "Enter the access token for this server. The saved one is for another."
+                    return
+                }
+            }
             try await configuration.save(serverURL: url, token: typed)
             token = ""
             hasSavedToken = true

@@ -19,19 +19,39 @@ enum TerminalSettings: ModuleSettingsDefinition {
 enum TerminalInput {
     /// A `ws://` or `wss://` address with a host, and no user, password or fragment, or nil. `ws://` sends the token
     /// unencrypted, so it is taken only where the network is this device's, the home's or a VPN's; see `isPrivate`.
+    /// The host is judged decoded, as `URLSession` connects to it: `evil%2Ecom` is `evil.com`.
     static func serverURL(_ text: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: text, encodingInvalidCharacters: false), let scheme = url.scheme?.lowercased(), scheme == "ws" || scheme == "wss",
-              let host = url.host(), !host.isEmpty, url.user() == nil, url.password() == nil, url.fragment() == nil,
+              let host = url.host(percentEncoded: false), !host.isEmpty, url.user() == nil, url.password() == nil, url.fragment() == nil,
               scheme == "wss" || isPrivate(host: host.lowercased())
         else { return nil }
         return url
     }
 
-    /// An IP address, a name with no domain (`localhost`, a machine on the home network), or a `.local` or Tailscale name.
-    /// Any other name is on the public internet. An IP address is taken as it is: a public one is the user's to know.
+    /// An IP address of a private network, a name with no domain (`localhost`, a machine on the home network), or a
+    /// `.local` or Tailscale name. Anything else is on the public internet.
     private static func isPrivate(host: String) -> Bool {
-        !host.contains(".") || host.hasSuffix(".local") || host.hasSuffix(".ts.net") || IPv4Address(host) != nil
+        if let address = IPv4Address(host) { return isPrivate(address) }
+        if let address = IPv6Address(host) { return isPrivate(address) }
+        guard host.utf8.allSatisfy({ (0x61...0x7A).contains($0) || (0x30...0x39).contains($0) || "-_.".utf8.contains($0) }) else { return false }
+        return !host.contains(".") || host.hasSuffix(".local") || host.hasSuffix(".ts.net")
+    }
+
+    private static func isPrivate(_ address: IPv4Address) -> Bool {
+        let bytes = [UInt8](address.rawValue)
+        return switch (bytes[0], bytes[1]) {
+        case (127, _), (10, _), (172, 16...31), (192, 168), (169, 254): true
+        // Tailscale's addresses, from the range set aside for carriers.
+        case (100, 64...127): true
+        default: false
+        }
+    }
+
+    /// This device, link-local (`fe80::/10`), or a unique local address (`fc00::/7`, which Tailscale's are in).
+    private static func isPrivate(_ address: IPv6Address) -> Bool {
+        let bytes = [UInt8](address.rawValue)
+        return address == .loopback || (bytes[0] == 0xFE && bytes[1] & 0xC0 == 0x80) || bytes[0] & 0xFE == 0xFC
     }
 
     /// Visible ASCII only, since the token goes into an HTTP header; nil for anything else, or nothing.
@@ -106,6 +126,19 @@ struct TerminalConfiguration: Sendable {
             guard let url = TerminalInput.serverURL(serverURL), let token else { return nil }
             return TerminalEndpoint(url: url, token: token)
         }
+
+        /// Whether the saved token may be sent to `url`: only to the server it was saved for, whatever the path. A token
+        /// with no address beside it was never sent anywhere, so it goes with the first one.
+        func tokenBelongs(to url: URL) -> Bool {
+            guard token != nil else { return false }
+            if serverURL.isEmpty { return true }
+            guard let saved = TerminalInput.serverURL(serverURL) else { return false }
+            func server(_ url: URL) -> [String] {
+                let scheme = url.scheme?.lowercased() ?? ""
+                return [scheme, url.host()?.lowercased() ?? "", String(url.port ?? (scheme == "wss" ? 443 : 80))]
+            }
+            return server(saved) == server(url)
+        }
     }
 
     let settings: ModuleSettings
@@ -115,7 +148,7 @@ struct TerminalConfiguration: Sendable {
         Saved(serverURL: try await settings.value(TerminalSettings.self).serverURL, token: try tokens.load())
     }
 
-    /// A nil token keeps the saved one. The token goes first: if the address then fails to save, the old address gets a
+    /// A nil token keeps the saved one; ask `Saved.tokenBelongs(to:)` first. The token goes first: if the address then fails to save, the old address gets a
     /// token it refuses, where the other order would send the old token to the new address.
     @concurrent func save(serverURL: URL, token: String?) async throws {
         if let token { try tokens.save(token) }

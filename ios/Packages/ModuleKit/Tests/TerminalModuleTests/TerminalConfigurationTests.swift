@@ -4,7 +4,7 @@ import ModuleKit
 @testable import TerminalModule
 
 @MainActor struct TerminalConfigurationTests {
-    @Test func theSavedSettingsShapeIsPinned() async throws {
+    @Test(.timeLimit(.minutes(1))) func theSavedSettingsShapeIsPinned() async throws {
         let storage = MemorySettingsStorage()
         let configuration = TerminalConfiguration(settings: ModuleSettings(storage: storage), tokens: MemoryTokenStore())
         try await configuration.save(serverURL: testEndpoint.url, token: "secret")
@@ -25,10 +25,12 @@ import ModuleKit
 
     /// iOS doesn't stop these, and the token would cross the internet in the clear.
     @Test func unencryptedAddressesAreTakenOnPrivateNetworksOnly() {
-        for good in ["ws://localhost:8436/v1", "ws://100.101.102.103:8436/v1", "ws://[::1]:8436/v1", "ws://mac:8436/v1", "ws://mac.local/v1", "ws://mac.tail1234.ts.net/v1"] {
+        for good in ["ws://localhost:8436/v1", "ws://127.0.0.1/v1", "ws://10.0.0.7/v1", "ws://172.31.0.1/v1", "ws://192.168.1.5/v1", "ws://169.254.3.4/v1",
+                     "ws://100.101.102.103:8436/v1", "ws://[::1]:8436/v1", "ws://[fe80::1]/v1", "ws://[fd7a:115c:a1e0::1]:8436/v1", "ws://mac:8436/v1", "ws://mac.local/v1", "ws://mac.tail1234.ts.net/v1"] {
             #expect(TerminalInput.serverURL(good) != nil, "\(good)")
         }
-        for bad in ["ws://shell.example.com/v1/terminal", "WS://Example.COM", "ws://mac.local.example.com", "ws://1.2.3.4.example.com"] {
+        for bad in ["ws://shell.example.com/v1/terminal", "WS://Example.COM", "ws://mac.local.example.com", "ws://1.2.3.4.example.com",
+                    "ws://8.8.8.8/v1", "ws://134744072/v1", "ws://172.32.0.1/v1", "ws://100.128.0.1/v1", "ws://[2606:4700::1111]/v1", "ws://[::ffff:8.8.8.8]/v1"] {
             #expect(TerminalInput.serverURL(bad) == nil, "\(bad)")
         }
     }
@@ -42,7 +44,7 @@ import ModuleKit
         TerminalSetupModel(configuration: TerminalConfiguration(settings: ModuleSettings(storage: settings), tokens: tokens), onSaved: onSaved)
     }
 
-    @Test func savingNeedsAnAddressAndAToken() async {
+    @Test(.timeLimit(.minutes(1))) func savingNeedsAnAddressAndAToken() async {
         let settings = MemorySettingsStorage(), tokens = MemoryTokenStore()
         let form = setup(settings, tokens) { Issue.record("saved") }
 
@@ -57,7 +59,7 @@ import ModuleKit
         #expect(settings.current == nil && tokens.current == nil)
     }
 
-    @Test func aSaveKeepsBothEmptiesTheFieldAndTellsTheTerminal() async {
+    @Test(.timeLimit(.minutes(1))) func aSaveKeepsBothEmptiesTheFieldAndTellsTheTerminal() async {
         let tokens = MemoryTokenStore()
         var told = 0
         let form = setup(MemorySettingsStorage(), tokens) { told += 1 }
@@ -70,18 +72,18 @@ import ModuleKit
         #expect(form.token.isEmpty && form.hasSavedToken && form.problem == nil && told == 1)
     }
 
-    @Test func leavingTheTokenEmptyKeepsTheSavedOne() async {
+    @Test(.timeLimit(.minutes(1))) func leavingTheTokenEmptyKeepsTheSavedOneForTheSameServer() async {
         let tokens = MemoryTokenStore("old")
         let form = setup(MemorySettingsStorage(), tokens)
         await form.load()
-        form.serverURL = "wss://shell.example.com/v1/terminal"
-
-        await form.save()
-
-        #expect(form.problem == nil && tokens.current == "old")
+        for address in ["wss://shell.example.com/v1/terminal", "wss://Shell.example.com:443/v2"] {
+            form.serverURL = address
+            await form.save()
+            #expect(form.problem == nil && tokens.current == "old", "\(address)")
+        }
     }
 
-    @Test func aKeychainThatRefusesIsSaidAndNothingElseIsSaved() async {
+    @Test(.timeLimit(.minutes(1))) func aKeychainThatRefusesIsSaidAndNothingElseIsSaved() async {
         let settings = MemorySettingsStorage(), tokens = MemoryTokenStore()
         tokens.setFails(true)
         let form = setup(settings, tokens) { Issue.record("saved") }
@@ -93,5 +95,31 @@ import ModuleKit
         #expect(form.problem == "Could not save. Try again.")
         #expect(form.token == "secret", "What was typed is kept")
         #expect(settings.current == nil)
+    }
+
+    /// `URLSession` decodes the host before it connects, so an encoded dot reaches a public name with the token in the clear.
+    @Test func aPercentEncodedHostIsNotTakenUnencrypted() {
+        for bad in ["ws://evil%2Ecom", "ws://shell%2Eexample%2Ecom:8436/v1/terminal", "ws://evil.com%23.local"] {
+            #expect(TerminalInput.serverURL(bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["wss://elsewhere.example/v1/terminal", "ws://127.0.0.1:9999/v1/terminal", "wss://127.0.0.1:8436/v1/terminal"])
+    func theSavedTokenIsNotSentToAnotherServer(_ address: String) async throws {
+        let settings = MemorySettingsStorage(), tokens = MemoryTokenStore()
+        let form = setup(settings, tokens)
+        form.serverURL = testEndpoint.url.absoluteString
+        form.token = "old"
+        await form.save()
+
+        form.serverURL = address
+        await form.save()
+
+        let saved = try await TerminalConfiguration(settings: ModuleSettings(storage: settings), tokens: tokens).load()
+        #expect(saved.endpoint == TerminalEndpoint(url: testEndpoint.url, token: "old"), "Nothing changed")
+        #expect(form.problem != nil && form.serverURL == address, "The form asks for a token and keeps what was typed")
+        form.token = "new"
+        await form.save()
+        #expect(form.problem == nil && tokens.current == "new")
     }
 }
