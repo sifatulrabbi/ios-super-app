@@ -101,6 +101,8 @@ private struct TerminalStatusLine: View {
 struct TerminalSetupSections: View {
     @Bindable var model: TerminalSetupModel
 
+    private var savedURL: String { model.savedURL ?? "" }
+
     var body: some View {
         Section {
             TextField(TerminalSetupModel.placeholder, text: $model.serverURL)
@@ -112,7 +114,7 @@ struct TerminalSetupSections: View {
         } footer: {
             // An address left here for days would pass for the one in use, and get the next token typed below it.
             if model.hasEditedURL {
-                Text(model.savedURL.isEmpty ? "Not saved yet." : "Not saved. The Terminal still uses \(model.savedURL)")
+                Text(savedURL.isEmpty ? "Not saved yet." : "Not saved. The Terminal still uses \(savedURL)")
                     .accessibilityIdentifier("terminalNotSaved")
             }
         }
@@ -127,7 +129,10 @@ struct TerminalSetupSections: View {
         } header: {
             Text("Access token")
         } footer: {
-            Text("Anyone with this token can use the shell. It is kept in this iPhone's Keychain.")
+            VStack(alignment: .leading) {
+                if !model.token.isEmpty { Text("Not saved yet.").accessibilityIdentifier("terminalTokenNotSaved") }
+                Text("Anyone with this token can use the shell. It is kept in this iPhone's Keychain.")
+            }
         }
         Section {
             Button("Save and connect") { Task { await model.save() } }

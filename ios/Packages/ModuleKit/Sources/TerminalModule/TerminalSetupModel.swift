@@ -5,6 +5,7 @@ import Observation
 /// Settings > Terminal after. The saved token is never shown, only that there is one.
 @MainActor @Observable final class TerminalSetupModel {
     static let placeholder = "ws://127.0.0.1:8436/v1/terminal"
+    private static let unreadable = "Could not read the Terminal's settings."
 
     var serverURL = ""
     /// What the user is typing; emptied once it is saved.
@@ -12,8 +13,8 @@ import Observation
     private(set) var isSaving = false
     private(set) var problem: String?
 
-    /// The address last read or saved, to tell what was typed since. The terminal uses this one until a save.
-    private(set) var savedURL = ""
+    /// The address last read or saved, to tell what was typed since; nil until one was. The terminal uses this one until a save.
+    private(set) var savedURL: String?
     private var savedToken: TerminalToken?
 
     private let configuration: TerminalConfiguration
@@ -27,7 +28,7 @@ import Observation
 
     /// Whether something typed isn't saved. The form says so: what is typed stays, and would pass for what is saved.
     var hasEdits: Bool { hasEditedURL || !token.isEmpty }
-    var hasEditedURL: Bool { serverURL != savedURL }
+    var hasEditedURL: Bool { serverURL != (savedURL ?? "") }
 
     /// Whether there is a saved token for the address in the field, which then needs none typed.
     var hasSavedToken: Bool {
@@ -41,10 +42,13 @@ import Observation
     func load() async {
         do {
             let saved = try await configuration.load()
-            guard !hasEdits || saved.serverURL != savedURL else { return }
-            show(saved)
+            let isAnotherSince = savedURL != nil && savedURL != saved.serverURL
+            guard hasEdits, !isAnotherSince else { return show(saved) }
+            if !hasEditedURL { serverURL = saved.serverURL }
+            (savedURL, savedToken) = (saved.serverURL, saved.token)
+            if problem == Self.unreadable { problem = nil }
         } catch {
-            problem = "Could not read the Terminal's settings."
+            problem = Self.unreadable
         }
     }
 
@@ -58,7 +62,7 @@ import Observation
 
     /// Back to what is saved, read again: a save that failed halfway may have changed it.
     func discardChanges() async {
-        (serverURL, token) = (savedURL, "")
+        (serverURL, token) = (savedURL ?? "", "")
         await load()
     }
 

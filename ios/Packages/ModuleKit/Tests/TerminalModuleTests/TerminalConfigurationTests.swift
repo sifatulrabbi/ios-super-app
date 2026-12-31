@@ -181,4 +181,40 @@ import ModuleKit
         #expect(!form.hasEdits && form.token.isEmpty && form.hasSavedToken)
         #expect(form.serverURL == testEndpoint.url.absoluteString)
     }
+
+    /// The first read failed, so the form never showed what is saved: what is typed into it stays through the next read.
+    @Test(.timeLimit(.minutes(1))) func whatIsTypedAfterAFailedReadSurvivesTheNextOne() async throws {
+        let settings = MemorySettingsStorage(), tokens = MemoryTokenStore(testToken)
+        try await TerminalConfiguration(settings: ModuleSettings(storage: settings), tokens: tokens).save(serverURL: testEndpoint.url, token: nil)
+        let form = setup(settings, tokens)
+        tokens.setFails(true)
+        await form.load()
+        #expect(form.problem != nil)
+        form.serverURL = "wss://typed.example/v1/terminal"
+        form.token = "typed"
+
+        tokens.setFails(false)
+        await form.load()
+
+        #expect(form.serverURL == "wss://typed.example/v1/terminal")
+        #expect(form.token == "typed")
+        #expect(form.savedURL == testEndpoint.url.absoluteString)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aReadThatSucceedsTakesBackTheFailedOnesProblem() async throws {
+        let settings = MemorySettingsStorage(), tokens = MemoryTokenStore(testToken)
+        try await TerminalConfiguration(settings: ModuleSettings(storage: settings), tokens: tokens).save(serverURL: testEndpoint.url, token: nil)
+        let form = setup(settings, tokens)
+        await form.load()
+        form.token = "typed"
+        tokens.setFails(true)
+        await form.load()
+        #expect(form.problem != nil)
+
+        tokens.setFails(false)
+        await form.load()
+
+        #expect(form.token == "typed")
+        #expect(form.problem == nil)
+    }
 }
