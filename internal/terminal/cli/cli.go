@@ -36,6 +36,7 @@ Usage:
   superapp call <capability-id> [<json>|-]          Call any capability; - reads the JSON from stdin.
 
 Without --tab, browser commands use the selected tab. A <ref> comes from the latest "read" of that tab.
+A call carries at most 64 KiB. Split a longer note into several; "type" replaces the field's text, so it cannot be split.
 --json prints the raw JSON answer instead; for a screenshot it has the saved file's path in place of the image.
 Put -- before text that starts with --.
 Failures print "error: <code>: <message>" on stderr and exit 1; a wrong command line exits 2.

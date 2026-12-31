@@ -24,9 +24,9 @@ const (
 
 	defaultTimeout = 60 * time.Second
 	maxTimeout     = 300 * time.Second
-	// A bigger call would hold up a slow connection's pings and output for minutes. Answers may be much bigger,
-	// because screenshots are.
-	maxCall = 1 << 20
+	// The app hangs up when neither a pong nor a whole message arrives for about 5 s, and one call frame keeps both
+	// back until it is through. 64 KiB takes 4 s at 16 KB/s. Answers may be much bigger, because screenshots are.
+	maxCall = 64 << 10
 	// Read well past maxCall, so a call that is too big gets an answer instead of a broken connection.
 	maxBody = 4 << 20
 )
@@ -129,7 +129,7 @@ func callTimeout(seconds float64) time.Duration {
 }
 
 func failTooBig(w http.ResponseWriter, size string) {
-	fail(w, http.StatusRequestEntityTooLarge, CodeInvalidRequest, fmt.Sprintf("the call's input is too big: %s, and the limit is %d bytes (1 MiB)", size, maxCall))
+	fail(w, http.StatusRequestEntityTooLarge, CodeInvalidRequest, fmt.Sprintf("the call is too big: %s, and the limit is %d bytes (64 KiB)", size, maxCall))
 }
 
 func fail(w http.ResponseWriter, status int, code, message string) {

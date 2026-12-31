@@ -48,7 +48,7 @@ func TestACallThatIsTooBigIsRefusedBeforeItReachesTheApp(t *testing.T) {
 	t.Cleanup(func() { _ = server.Close() })
 	client := bridge.NewClient(socket)
 
-	const limit, name = 1 << 20, "notes.create-note.v1"
+	const limit, name = 64 << 10, "notes.create-note.v1"
 	// "<" would take six bytes in Go's default encoding.
 	fits := json.RawMessage(`"` + strings.Repeat("<", limit-len(name)-2) + `"`)
 	if _, err := client.Call(t.Context(), name, fits); err != nil || reached != len(fits) {
@@ -59,7 +59,7 @@ func TestACallThatIsTooBigIsRefusedBeforeItReachesTheApp(t *testing.T) {
 		input := json.RawMessage(`"` + strings.Repeat("a", size) + `"`)
 		_, err := client.Call(t.Context(), name, input)
 		var callError *terminal.Error
-		if !errors.As(err, &callError) || callError.Code != bridge.CodeInvalidRequest || !strings.Contains(callError.Message, "1 MiB") {
+		if !errors.As(err, &callError) || callError.Code != bridge.CodeInvalidRequest || !strings.Contains(callError.Message, "64 KiB") {
 			t.Fatalf("%d bytes: got %v", size, err)
 		}
 	}
