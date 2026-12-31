@@ -214,7 +214,16 @@ extension WKWebView: BrowserWebView {
     func pauseMedia() { pauseAllMediaPlayback(completionHandler: nil) }
     func clear() { load(URLRequest(url: URL(string: "about:blank")!)) }
     func detach() { removeFromSuperview() }
-    var isOnScreen: Bool { window != nil && !bounds.isEmpty }
+    /// Only while the app is active: in the background the view keeps its window (a PIN lock comes only on the way back),
+    /// and in the app switcher `AppSwitcherCover` hides it.
+    var isOnScreen: Bool {
+        guard let window, !bounds.isEmpty else { return false }
+        #if os(iOS)
+        return window.windowScene?.activationState == .foregroundActive
+        #else
+        return true
+        #endif
+    }
 
     /// In WebKit's `defaultClient` world, so the page's own scripts can't see or change what runs.
     func runScript(_ body: String, arguments: [String: Any], completion: @escaping @MainActor (Result<String, any Error>) -> Void) {

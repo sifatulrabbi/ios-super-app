@@ -313,7 +313,68 @@ import BrowserContracts
         await browser.module.stop()
     }
 
+    /// Back from the background, the page shows for a moment before the PIN gate covers it.
+    @Test(.timeLimit(.minutes(1))) func aPageOnScreenForAMomentIsNotActedOn() async throws {
+        let browser = try await started(page: { page in
+            page.loadsAtOnce = true
+            page.firstLooks = [false, true]
+            page.isOnScreen = false
+        })
+        await #expect(throws: BrowserActionFailure.pageNotOnScreen) { try await browser.perform(ReadPage.self, ReadPage.Input()) }
+        #expect(browser.engine.pages[0].scripts.isEmpty)
+        await browser.module.stop()
+    }
+
+    /// A lock, or the user going elsewhere, while the action waits for the load.
+    @Test(.timeLimit(.minutes(1))) func aPageThatLeavesTheScreenWhileItLoadsIsNotActedOn() async throws {
+        var limits = Self.patient
+        limits.onScreen = .milliseconds(80)
+        let browser = try await started(limits: limits, page: { page in page.onScript = { _ in Self.contents } })
+        let reading = Task { try await browser.perform(ReadPage.self, ReadPage.Input()) }
+        #expect(await eventually { browser.engine.pages.first?.calls.contains(.load(one)) == true })
+        let page = browser.engine.pages[0]
+        page.send(.stateChanged(BrowserPageState(url: one, isLoading: true)))
+        try await Task.sleep(for: .milliseconds(20))
+
+        page.isOnScreen = false
+        page.send(.stateChanged(BrowserPageState(url: one, title: "One")))
+
+        await #expect(throws: BrowserActionFailure.pageNotOnScreen) { try await reading.value }
+        #expect(page.scripts.isEmpty)
+        await browser.module.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aPageThatLeavesTheScreenAtTheLoadLimitIsNotActedOn() async throws {
+        let browser = try await started(page: { page in
+            page.onScript = { [unowned page] _ in
+                page.isOnScreen = false
+                return #"{"url":"https://example.com/one","hasBody":true}"#
+            }
+        })
+        _ = await browser.openScreen()
+        let page = browser.engine.pages[0]
+        page.send(.stateChanged(BrowserPageState(url: one, isLoading: true)))
+
+        await #expect(throws: BrowserActionFailure.pageNotOnScreen) { try await browser.perform(ClickElement.self, ClickElement.Input(ref: 1)) }
+        #expect(page.scripts.map(\.body) == [BrowserPageScript.progress])
+        await browser.module.stop()
+    }
+
     // MARK: Navigate and go back
+
+    /// Behind the lock nothing loads, and a tab at the home screen goes back there.
+    @Test(.timeLimit(.minutes(1))) func navigateDoesNothingOffScreen() async throws {
+        let browser = try await started(page: { page in
+            page.loadsAtOnce = true
+            page.isOnScreen = false
+        })
+        for id in [a, c] {
+            await #expect(throws: BrowserActionFailure.pageNotOnScreen) { try await browser.perform(NavigateTab.self, NavigateTab.Input(tabID: id, url: next)) }
+        }
+        #expect(!browser.engine.pages.flatMap(\.calls).contains(.load(next)))
+        #expect(browser.module.screen.current?.isAtHome == true)
+        await browser.module.stop()
+    }
 
     @Test(.timeLimit(.minutes(1))) func navigateLoadsInTheGivenTab() async throws {
         let browser = try await started()

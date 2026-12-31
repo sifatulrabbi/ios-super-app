@@ -323,7 +323,13 @@ struct NoSessions: ModuleSessionStore {
     /// Every load and Back finishes at once, with a history, as a fast site would; otherwise a test sends the events.
     var loadsAtOnce = false
     private var visited: [URL] = []
-    var isOnScreen = true
+    /// What `isOnScreen` answers the first times it is asked, before the value it was set to.
+    var firstLooks: [Bool] = []
+    private var isShown = true
+    var isOnScreen: Bool {
+        get { firstLooks.isEmpty ? isShown : firstLooks.removeFirst() }
+        set { isShown = newValue }
+    }
     private(set) var scripts: [(body: String, arguments: [String: Any])] = []
     /// What a script answers with; by default nothing readable.
     var onScript: (String) async throws -> String = { _ in "" }

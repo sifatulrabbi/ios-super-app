@@ -366,6 +366,14 @@ import BrowserContracts
         }
     }
 
+    /// Shows the tab's page instead of its home screen, or its home screen again: an action needs the page on screen before
+    /// it loads anything there.
+    func setAtHome(_ atHome: Bool, _ tab: BrowserTab) {
+        guard !isClosed, tab.isAtHome != atHome else { return }
+        if atHome { tab.goHome() } else { tab.leaveHome() }
+        tabsChanged()
+    }
+
     /// Loads `url` in the tab, leaving its home screen. In the selected tab it replaces an address being typed.
     func load(_ url: URL, in tab: BrowserTab) {
         guard !isClosed else { return }

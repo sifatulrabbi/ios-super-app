@@ -25,7 +25,8 @@ extension BrowserModule {
 ///
 /// 1. The input is checked and the tab found, so nothing is shown for a call that can't succeed.
 /// 2. The shell shows the Browser on that tab, and the session's model selects it and makes its page, as OpenURL does.
-/// 3. An action on the page as it is (all but navigate) waits for it to be on screen and loaded.
+/// 3. It waits for the page to be on screen, and (all but navigate) loaded. The page must still be on screen right before
+///    step 4: a lock, or the user going elsewhere, during a wait ends the action.
 /// 4. It acts, and one that may leave the page waits for the navigation it started.
 ///
 /// These run one at a time, in the order they came: each needs its own tab on screen, so two at once would take it from
@@ -93,6 +94,15 @@ extension BrowserModule {
     func navigate(_ input: NavigateTab.Input) async throws -> NavigateTab.Output {
         try input.validate()
         return try await act(on: input.tabID, for: NavigateTab.id, needsPage: false) { target in
+            // At home the page is on no screen.
+            let wasAtHome = target.tab.isAtHome
+            target.model.setAtHome(false, target.tab)
+            do {
+                _ = try await self.shownPage(of: target)
+            } catch {
+                if wasAtHome { target.model.setAtHome(true, target.tab) }
+                throw error
+            }
             let started = target.tab.navigationsStarted
             target.model.load(input.url, in: target.tab)
             try await self.settle(target, since: started)
@@ -255,10 +265,23 @@ extension BrowserModule {
 
     // MARK: Waiting for the page
 
+    /// The tab's page once it is on screen. Seen there twice in a row: back from the background, the app is active for a
+    /// moment before the PIN gate covers the page.
+    private func shownPage(of target: Target) async throws -> any BrowserPage {
+        var wasOnScreen = false
+        let isShown = try await wait(limits.onScreen) {
+            let isOnScreen = try self.page(of: target).isOnScreen
+            defer { wasOnScreen = isOnScreen }
+            return wasOnScreen && isOnScreen
+        }
+        guard isShown else { throw BrowserActionFailure.pageNotOnScreen }
+        return try page(of: target)
+    }
+
     /// Step 3. A page that is still loading at the limit is used anyway once its own document is there: many never
     /// finish, held up by an ad or a stream.
     private func readyPage(of target: Target) async throws -> any BrowserPage {
-        guard try await wait(limits.onScreen, until: { try self.page(of: target).isOnScreen }) else { throw BrowserActionFailure.pageNotOnScreen }
+        _ = try await shownPage(of: target)
         let loaded = try await wait(limits.load) {
             let page = try self.page(of: target)
             if target.tab.failure != nil { throw BrowserActionFailure.pageNotLoaded }
@@ -271,7 +294,8 @@ extension BrowserModule {
             // Another address is the page before, with this one's server yet to answer.
             guard let progress, progress.hasBody, progress.url == page.state.url?.absoluteString else { throw BrowserActionFailure.pageNotLoaded }
         }
-        return page
+        // Again, since the waits above are long enough for a lock.
+        return try await shownPage(of: target)
     }
 
     /// Step 4: waits for a navigation begun since the count was `started`, if one begins, and for its load. A load still

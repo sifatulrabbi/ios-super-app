@@ -50,8 +50,8 @@ struct BrowserHistory {
     func stopLoading()
     /// Pauses audio and video, for when the screen goes away (Home, Recents, a lock).
     func pauseMedia()
-    /// The view is in a window with some size: the page is laid out, runs at full speed, and can be pictured. False while
-    /// the app is locked, since the lock takes the whole shell off screen.
+    /// The user can see the view: it is in a window with some size, and the app is active. False while the app is locked,
+    /// since the lock takes the whole shell off screen, and in the background.
     var isOnScreen: Bool { get }
     /// Runs `body` (an async JavaScript function's body, from `BrowserPageScript`) in the page's main frame, with
     /// `arguments` as its variables, and answers with the text it returns. The script shares the page's DOM, not its
