@@ -132,8 +132,8 @@ struct TerminalSetupSections: View {
 }
 
 struct TerminalSettingsView: View {
-    /// Made for this screen alone, so `@State` is right here.
-    @State var model: TerminalSetupModel
+    /// Owned by the module instance, so a plain property, never `@State`.
+    let model: TerminalSetupModel
 
     var body: some View {
         Form {

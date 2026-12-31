@@ -28,6 +28,8 @@ public final class TerminalModule: ShellModule {
     let context: ModuleContext
     let configuration: TerminalConfiguration
     let screen: SessionScreenModel<TerminalScreenModel>
+    /// The form in Settings > Terminal, once it was opened. See `makeSettingsView`.
+    @MainActor private(set) var settingsForm: TerminalSetupModel?
 
     /// Builds nothing heavy and touches no files: the host builds one instance per start attempt.
     public convenience init(context: ModuleContext) {
@@ -63,6 +65,7 @@ public final class TerminalModule: ShellModule {
     /// Disconnects (the model's `willDrop`). Safe without a start, after a failed one, and when repeated.
     public func stop() async {
         await screen.drop()
+        await MainActor.run { settingsForm = nil }
         context.logger.info("Terminal stopped")
     }
 
@@ -89,8 +92,11 @@ extension TerminalModule: ShellModuleLifecycle {
 
 /// Settings > Terminal: the server and the token.
 extension TerminalModule: ShellModuleSettingsUI {
-    /// A fresh model each time is fine here, unlike `makeRootView`: it shows what is saved. A save reaches the open terminal.
+    /// The same model each time, like `makeRootView`: this form has a Save button, so what is typed isn't saved yet when a lock
+    /// builds the screen again. A save reaches the open terminal.
     @MainActor public func makeSettingsView() -> AnyView {
-        AnyView(TerminalSettingsView(model: TerminalSetupModel(configuration: configuration) { [screen] in await screen.current?.configurationChanged() }))
+        let form = settingsForm ?? TerminalSetupModel(configuration: configuration) { [screen] in await screen.current?.configurationChanged() }
+        settingsForm = form
+        return AnyView(TerminalSettingsView(model: form))
     }
 }

@@ -160,3 +160,34 @@ func testContext(settings: MemorySettingsStorage = MemorySettingsStorage(), capa
 func json(_ text: String) -> NSDictionary? {
     try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? NSDictionary
 }
+
+struct TerminalNoSessions: ModuleSessionStore {
+    func openSessions() async throws -> [ModuleSessionRecord] { [] }
+    func openOrReuse(for moduleID: ModuleID) async throws -> ModuleSessionRecord {
+        ModuleSessionRecord(id: "session-1", moduleID: moduleID, activityTitle: nil, lastActiveAtMilliseconds: 0)
+    }
+    func close(_ sessionID: String) async throws {}
+    func setActivityTitle(_ title: String?, for sessionID: String) async throws {}
+}
+
+/// The smallest workspace a real `ModuleHost` can start modules in: every module enabled, each with its own temporary root.
+final class TerminalWorkspace: ModuleWorkspace {
+    let account = AccountContext(workosUserID: "user_01", workspaceID: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("terminal-workspace-\(UUID().uuidString)", isDirectory: true)
+    let settings = MemorySettingsStorage()
+    var sessions: any ModuleSessionStore { TerminalNoSessions() }
+
+    /// The host lets go of the workspace once `stopAll()` has stopped its modules.
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    func enabledModules(among descriptors: [ModuleDescriptor]) async throws -> Set<ModuleID> { Set(descriptors.map(\.id)) }
+
+    func storageRoot(for descriptor: ModuleDescriptor) async throws -> URL {
+        let folder = root.appendingPathComponent(descriptor.id.rawValue, isDirectory: true).appendingPathComponent("data-v\(descriptor.storageSchemaVersion)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    func settingsStorage(for descriptor: ModuleDescriptor) -> any ModuleSettingsStorage { settings }
+    func setEnabled(_ enabled: Bool, for id: ModuleID) async throws {}
+}

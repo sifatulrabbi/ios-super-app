@@ -13,6 +13,9 @@ import Observation
     private(set) var isSaving = false
     private(set) var problem: String?
 
+    /// The address last read or saved, to tell what was typed since.
+    private var savedURL = ""
+
     private let configuration: TerminalConfiguration
     /// Told after a save, so a running terminal connects with it.
     private let onSaved: @MainActor () async -> Void
@@ -22,10 +25,16 @@ import Observation
         self.onSaved = onSaved
     }
 
-    /// Reads what is saved. For the settings screen, which builds a fresh model; the Terminal's screen calls `show` instead.
+    private var hasEdits: Bool { serverURL != savedURL || !token.isEmpty }
+
+    /// Reads what is saved, unless something typed isn't saved yet: a lock builds the settings screen again, and leaving to
+    /// copy the token is what locks. For the settings screen; the Terminal's screen calls `show` instead.
     func load() async {
+        guard !hasEdits else { return }
         do {
-            show(try await configuration.load())
+            let saved = try await configuration.load()
+            guard !hasEdits else { return }
+            show(saved)
         } catch {
             problem = "Could not read the Terminal's settings."
         }
@@ -33,6 +42,7 @@ import Observation
 
     func show(_ saved: TerminalConfiguration.Saved) {
         serverURL = saved.serverURL
+        savedURL = saved.serverURL
         token = ""
         hasSavedToken = saved.token != nil
         problem = nil
@@ -60,6 +70,8 @@ import Observation
                 }
             }
             try await configuration.save(serverURL: url, token: typed)
+            serverURL = url.absoluteString
+            savedURL = serverURL
             token = ""
             hasSavedToken = true
             problem = nil

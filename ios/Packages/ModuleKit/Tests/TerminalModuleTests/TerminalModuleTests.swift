@@ -150,4 +150,58 @@ import ModuleHost
         #expect(Connection.reason(status: 404, error: URLError(.badServerResponse)) == .refused(status: 404))
         guard case .unreachable = Connection.reason(status: nil, error: URLError(.cannotConnectToHost)) else { Issue.record("not unreachable"); return }
     }
+
+    @Test(.timeLimit(.minutes(1))) func aRealHostStartsItToReadyAndAClosedSessionDisconnects() async throws {
+        let transport = FakeTransport(), display = FakeDisplay()
+        let tokens = MemoryTokenStore(testEndpoint.token)
+        let entry = ModuleEntry(descriptor: TerminalModule.descriptor, storageMigration: nil, cleanupExternalData: nil) {
+            TerminalModule(context: $0, tokens: tokens, transport: transport, makeDisplay: { display })
+        }
+        let id = TerminalModule.descriptor.id
+        let host = ModuleHost(registry: try ModuleRegistry([entry]))
+        await host.start(in: TerminalWorkspace())
+        #expect(await eventually { host.health(id) == .ready })
+
+        let module = try #require(host.module(id) as? TerminalModule)
+        try await module.configuration.save(serverURL: testEndpoint.url, token: nil)
+        await host.open(id)
+        let session = try #require(host.session(for: id))
+        let model = module.screen.model(for: session)
+        await model.appear()
+        #expect(await eventually { model.link.status == .connected })
+
+        await host.closeSession(session.id)
+        // A barrier: this hook runs after the close's in the module's lane.
+        await host.deliver(.didReceiveMemoryWarning)
+
+        #expect(transport.connections[0].isClosed && display.isClosed)
+        #expect(module.screen.current == nil)
+        #expect(host.health(id) == .ready)
+        await host.stopAll()
+    }
+
+    /// Leaving to copy the token locks the app, and the shell then builds the settings screen again.
+    @Test(.timeLimit(.minutes(1))) func whatIsTypedInSettingsOutlivesARebuildUntilItIsSaved() async throws {
+        let module = try await module()
+        _ = module.makeSettingsView()
+        let form = try #require(module.settingsForm)
+        await form.load()
+        #expect(form.serverURL == testEndpoint.url.absoluteString)
+        form.serverURL = "wss://typed.example/v1/terminal"
+        form.token = "typed"
+
+        _ = module.makeSettingsView()
+        await form.load()
+
+        #expect(module.settingsForm === form)
+        #expect(form.serverURL == "wss://typed.example/v1/terminal" && form.token == "typed")
+
+        await form.save()
+        try await module.configuration.save(serverURL: testEndpoint.url, token: "elsewhere")
+        await form.load()
+        #expect(form.serverURL == testEndpoint.url.absoluteString, "With nothing unsaved it shows what is saved now")
+
+        await module.stop()
+        #expect(module.settingsForm == nil)
+    }
 }
