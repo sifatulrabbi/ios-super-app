@@ -192,16 +192,16 @@ import Testing
         #expect(peer.texts.map(\.count) == screenshots)
     }
 
-    /// Screenshots that arrived long ago say nothing about how long the next ping may take.
-    @Test(.timeLimit(.minutes(1)), arguments: [1, 12]) func whatArrivedBeforeGivesADeadConnectionNoMoreTime(screenshots: Int) async throws {
+    /// Screenshots that arrived long ago, whole or in small frames, say nothing about how long the next ping may take.
+    @Test(.timeLimit(.minutes(1)), arguments: [1, 12, 1200]) func whatArrivedBeforeGivesADeadConnectionNoMoreTime(frames: Int) async throws {
         let server = try LoopbackWebSocketServer()
         defer { server.stop() }
         let (connection, peer) = try await connect(to: server)
         defer { connection.close() }
         // As the link does all along: `URLSession` reads the answers to its pings only while something waits for a frame.
         let receiving = Task { try await connection.receive() }
-        for _ in 0..<screenshots { connection.send(.text(String(repeating: "a", count: 1_200_000 / screenshots))) }
-        #expect(await eventually { peer.texts.count == screenshots })
+        for _ in 0..<frames { connection.send(.text(String(repeating: "a", count: 1_200_000 / frames))) }
+        #expect(await eventually { peer.texts.count == frames })
         // Time for the server's answers to come back.
         try await Task.sleep(for: .seconds(1))
 
@@ -227,5 +227,25 @@ import Testing
         var received = 0
         while case .binary(let bytes) = try await connection.receive() { received += bytes.count }
         #expect(received == 400_000)
+    }
+
+    /// A server busy sending a long output may give up on answering a ping. The output then ends, and the line is quiet but fine.
+    @Test(.timeLimit(.minutes(1))) func aPingTheServerSkippedIsAskedAgain() async throws {
+        let server = try LoopbackWebSocketServer()
+        defer { server.stop() }
+        let (connection, peer) = try await connect(to: server)
+        defer { connection.close() }
+        let receiving = Task { while true { _ = try await connection.receive() } }
+        defer { receiving.cancel() }
+
+        peer.goSilent()
+        connection.checkAlive()
+        #expect(await eventually { peer.pings == 1 })
+        peer.answerAgain()
+        peer.send(Data("the end of the output".utf8))
+        // Past the first round, which the output keeps going, and the second, which needs an answer.
+        try await Task.sleep(for: .seconds(13))
+
+        #expect(!peer.isOver)
     }
 }

@@ -145,6 +145,7 @@ final class LoopbackWebSocketServer: Sendable {
         func close(code: Int) { send(opcode: 0x8, Data([UInt8(code >> 8), UInt8(code & 0xFF)])) }
         /// From here on it still reads, but answers no more pings: to the app, a network that went away.
         func goSilent() { state.withLock { $0.isSilent = true } }
+        func answerAgain() { state.withLock { $0.isSilent = false } }
         /// Drops the line without a word.
         func drop() { output.async { [socket] in _ = shutdown(socket, SHUT_RDWR) } }
 

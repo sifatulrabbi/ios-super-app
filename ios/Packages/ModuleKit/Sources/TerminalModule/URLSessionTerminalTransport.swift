@@ -133,19 +133,18 @@ final class URLSessionTerminalConnection: NSObject, TerminalConnection, URLSessi
     }
 
     /// A network that went away leaves a socket that looks open; only an unanswered ping tells. On a slow network the ping
-    /// waits behind what the app is sending and its answer behind the shell's output, so neither counts as silence.
+    /// waits behind what the app is sending and its answer behind the shell's output, so neither counts as silence. Each round
+    /// asks again: a server may leave a ping unanswered when it is busy sending.
     private func endUnlessAlive() async {
         guard let task else { return }
         let pong = PongFlag()
-        var last = traffic.withLock { $0 }
-        ping(task, after: last.sent) { pong.set() }
-        var limit = Self.pongLimit + .seconds(min((last.sent - last.arrived) / Self.slowestUpload, Self.longestUpload))
         while true {
-            try? await Task.sleep(for: limit)
+            let asked = traffic.withLock { $0 }
+            ping(task, after: asked.sent) { pong.set() }
+            let upload = min((asked.sent - asked.arrived) / Self.slowestUpload, Self.longestUpload)
+            try? await Task.sleep(for: Self.pongLimit + .seconds(upload))
             if Task.isCancelled || pong.isSet { return }
-            let now = traffic.withLock { $0 }
-            guard now.received != last.received else { return task.cancel() }
-            (last, limit) = (now, Self.pongLimit)
+            guard traffic.withLock({ $0.received }) != asked.received else { return task.cancel() }
         }
     }
 
