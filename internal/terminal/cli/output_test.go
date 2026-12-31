@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,5 +59,28 @@ func TestAScreenshotOfAnUnknownShapeDoesNotSuggestJSON(t *testing.T) {
 		if got.code != 1 || !strings.HasPrefix(got.stderr, "error: unexpected_output: ") || strings.Contains(got.stderr, "--json") {
 			t.Fatalf("%v: got %+v", args, got)
 		}
+	}
+}
+
+// Runs the command the error suggests, with "superapp" standing in for the real one.
+func TestTheUnreadableScreenshotHintShowsWhatIsWrong(t *testing.T) {
+	image := strings.Repeat("aGVsbG8/", 1000)
+	for name, output := range map[string]string{
+		"the image comes first":   `{"data":"` + image + `","width":1.5}`,
+		"the image has a new key": `{"picture":"` + image + `","width":1.5}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := run(t, &fakeApp{output: output}, t.TempDir(), "", "browser", "screenshot")
+			_, hint, ok := strings.Cut(strings.TrimSpace(got.stderr), "look at it with: ")
+			if !ok {
+				t.Fatalf("no hint in %q", got.stderr)
+			}
+			shell := exec.Command("sh", "-c", `superapp() { printf '%s\n' "$ANSWER"; }; `+hint)
+			shell.Env = append(os.Environ(), "ANSWER="+output)
+			shown, err := shell.CombinedOutput()
+			if err != nil || !strings.Contains(string(shown), "1.5") || len(shown) > 1000 {
+				t.Fatalf("%q: %v, shows %d bytes: %.600s", hint, err, len(shown), shown)
+			}
+		})
 	}
 }

@@ -168,10 +168,10 @@ func elementLine(e element) string {
 // saveScreenshot writes the image to a file and puts the file's path in the answer in place of the image, which
 // would fill an agent's context. The raw answer is still there through "superapp call".
 func saveScreenshot(env Env, a arguments, output json.RawMessage) (json.RawMessage, error) {
-	// --json needs the image too, so it cannot show what is wrong. head keeps a good image out of the way.
+	// --json needs the image too, so it cannot show what is wrong. The command cuts the image short, wherever it is.
 	unreadable := &terminal.Error{
 		Code:    "unexpected_output",
-		Message: "the app's answer has no image this command can read; look at it with: superapp call browser.screenshot.v1 | head -c 500",
+		Message: `the app's answer has no image this command can read; look at it with: superapp call browser.screenshot.v1 | tr '"' '\n' | cut -c1-80`,
 	}
 	var shot screenshot
 	var fields map[string]any
