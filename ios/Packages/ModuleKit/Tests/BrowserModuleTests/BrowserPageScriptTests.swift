@@ -313,6 +313,14 @@ import BrowserContracts
         #expect(try await click(page, ["selector": selector]) == "invalidSelector")
     }
 
+    /// CSS closes what is open at the end of the text, so a selector can ask about `value` without closing its bracket.
+    @Test(.timeLimit(.minutes(1)), arguments: ["[value", "input[value", ":not([value", "body:has([*|value "])
+    func aQuestionAboutValueLeftOpenIsRefused(selector: String) async throws {
+        let page = try await page("<input type=password value=secret>")
+        #expect(try await click(page, ["selector": selector]) == "invalidSelector")
+        #expect(try await type(page, ["selector": selector], "x") == "invalidSelector")
+    }
+
     @Test(.timeLimit(.minutes(1))) func clickSendsWhatATapDoesInOrderAtTheElement() async throws {
         let page = try await page("""
         <button style="margin-top:3000px">Open</button><script>

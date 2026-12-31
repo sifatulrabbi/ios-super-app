@@ -281,7 +281,8 @@ enum BrowserPageScript {
         sheet.insertRule(`${selector} {}`);
         asked = sheet.cssRules[0].selectorText;
       }
-      return /\[\s*(?:[^\]|]*\|)?value\s*(?:[~|^$*]?=|\])/i.test(asked);
+      // The end of the text closes a bracket left open.
+      return /\[\s*(?:[^\]|]*\|)?value\s*(?:[~|^$*]?=|\]|$)/i.test(asked);
     }
     // `{el}`, or `{failure}`.
     function find({ ref, selector, text }) {
