@@ -376,6 +376,28 @@ func TestCallReachesTheAppAndReturnsItsOutput(t *testing.T) {
 	}
 }
 
+// Escaped, each of these takes six bytes, and a call within the limit could grow past what a slow connection carries.
+func TestACallIsSentWithoutHTMLEscaping(t *testing.T) {
+	f := newFixture(t, nil, "cat")
+	a := dial(t, f)
+	waitUntil(t, "connected", func() bool { return f.host.Status().Connected })
+	const input = `{"text":"<b>a&b</b>"}`
+	startCall(testContext(t), f.host, "browser.type-text.v1", input)
+	for {
+		kind, data, err := a.conn.Read(a.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind != websocket.MessageText {
+			continue
+		}
+		if !strings.Contains(string(data), input) {
+			t.Fatalf("the app got %s", data)
+		}
+		return
+	}
+}
+
 func TestConcurrentCallsGetTheirOwnAnswers(t *testing.T) {
 	f := newFixture(t, nil, "cat")
 	a := dial(t, f)
