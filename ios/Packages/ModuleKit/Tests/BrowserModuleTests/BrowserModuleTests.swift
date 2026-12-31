@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ModuleKit
 import ModuleHost
+import BrowserContracts
 @testable import BrowserModule
 
 /// What every module proves before it is registered, with a fake engine so no WebKit view is made, and (ISA-75) the tabs
@@ -73,14 +74,14 @@ import ModuleHost
         #expect(engine.storeID == UUID(uuidString: "D1D34229-EEEB-B778-6776-E76FF20FDF64"))
     }
 
-    /// The real module: its start makes the tabs file and nothing else, registers nothing, and prompts for nothing.
-    @Test(.timeLimit(.minutes(1))) func startMakesOnlyTheTabsFileRegistersNothingAndPromptsForNothing() async throws {
+    /// The real module: its start makes the tabs file and nothing else, registers OpenURL alone, and prompts for nothing.
+    @Test(.timeLimit(.minutes(1))) func startMakesOnlyTheTabsFileRegistersOpenURLAndPromptsForNothing() async throws {
         let services = try TestServices()
         let module = BrowserModule(context: services.context())
         #expect(try FileManager.default.contentsOfDirectory(atPath: services.root.path).isEmpty, "init touches no files")
         try await module.start()
         #expect(try FileManager.default.contentsOfDirectory(atPath: services.root.path) == [BrowserSchema.fileName])
-        #expect(services.capabilities.registered.isEmpty)
+        #expect(services.capabilities.registered == [OpenURL.id])
         #expect(services.permissions.promptCount == 0)
         #expect(services.notifications.posted == 0)
         await module.stop()

@@ -4,6 +4,7 @@ import Synchronization
 import SwiftUI
 import ModuleKit
 import NotesContracts
+import BrowserContracts
 
 /// Development-only module that proves the hosting contract. It is not a product module and is left out of Release builds.
 public final class FixtureModule: ShellModule {
@@ -320,6 +321,40 @@ actor FixtureCounter {
         }
     }
 
+    /// The ID of the tab the last "Open in Browser" made; nil before one, and after one that failed.
+    private(set) var openedTabID: String?
+
+    /// Whether an "Open in Browser" is under way. The button is disabled meanwhile, and a call that comes anyway returns
+    /// at once, so a double tap can't open two tabs.
+    private(set) var isOpeningInBrowser = false
+
+    /// "Open in Browser" (ISA-57): calls the Browser's OpenURL through the shell with the address typed in the note field,
+    /// the caller-side proof of the contract. The Browser opens a tab on it and shows itself; a call that works leaves this
+    /// screen behind. An address the contract would refuse isn't sent. Otherwise this screen shows the tab's ID, or a
+    /// short problem: the Browser not running (`unavailable`), a full tab list, or anything else.
+    func openInBrowser() async {
+        guard !isOpeningInBrowser else { return }
+        let typed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: typed), (try? OpenURL.Input(url: url).validate()) != nil else {
+            openedTabID = nil
+            problem = "Type a web address (https://…) first."
+            return
+        }
+        isOpeningInBrowser = true
+        defer { isOpeningInBrowser = false }
+        do {
+            openedTabID = try await context.capabilities.perform(OpenURL.self, input: OpenURL.Input(url: url)).tabID
+            problem = nil
+        } catch {
+            openedTabID = nil
+            problem = switch error {
+            case CapabilityError.unavailable: "The Browser isn't running."
+            case OpenURL.Failure.tabLimitReached: "The Browser has too many tabs."
+            default: "Could not open it in the Browser."
+            }
+        }
+    }
+
     func showBadge() { context.shell.setBadge(shownCount) }
     func returnHome() { context.shell.returnHome() }
 
@@ -379,8 +414,14 @@ struct FixtureView: View {
             Button("Add \(model.step)") { Task { await model.increment() } }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("fixtureIncrement")
-            Button("Ping through the shell") { Task { await model.ping() } }
-                .accessibilityIdentifier("fixturePing")
+            // One row with "Open in Browser" (it opens what the note field holds), since the screen doesn't scroll.
+            HStack {
+                Button("Ping through the shell") { Task { await model.ping() } }
+                    .accessibilityIdentifier("fixturePing")
+                Button("Open in Browser") { Task { await model.openInBrowser() } }
+                    .disabled(model.isOpeningInBrowser)
+                    .accessibilityIdentifier("fixtureOpenInBrowser")
+            }
             if let reply = model.reply {
                 Text(reply).accessibilityIdentifier("fixtureReply")
             }

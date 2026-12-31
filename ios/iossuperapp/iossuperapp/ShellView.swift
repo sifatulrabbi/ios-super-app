@@ -89,6 +89,12 @@ struct ShellView: View {
                 }
             }
         }
+        // A module screen can open from outside this view: a module bringing its own screen forward when another module
+        // called its capability (the Browser's OpenURL, ISA-57), and later the in-app agent. Opening a module empties the
+        // shell's stack, however it opened, so its Back ends on Home.
+        .onChange(of: host.openModule) { _, opened in
+            if opened != nil { navigation.showOpenedModule(isHome: isHome) }
+        }
         // Only once the return has been decided: a tap that wakes the app arrives before `.active`, where an auto-lock may
         // yet replace Home. Until then the route stays held; if no lock happens, the trigger changes and this runs again;
         // if one does, this view is gone and the route waits for the PIN (ISA-30 review).

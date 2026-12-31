@@ -149,7 +149,7 @@ V1 is complete when the behavior below works on an iPhone and its failure paths 
 ### Notifications, permissions, and diagnostics
 
 - The shell persists a per-account Notification Center with read/unread state and no V1 delete, clear-all, or automatic retention policy. A module may request iOS notification delivery through the shell; denied iOS permission does not disable the in-app record.
-- The shell owns notification routes and badge policy. A stale module destination falls back to the module root after unlock. Logout cancels future account notification work where possible while keeping history if local data is retained.
+- The shell owns notification routes and badge policy. A stale module destination falls back to the module root after unlock. The same shell route shows a module's screen when the module brings itself forward in answer to another module's capability call (the Browser's OpenURL, ISA-57); a module can show only its own screen. Logout cancels future account notification work where possible while keeping history if local data is retained.
 - The shell owns system-permission status and just-in-time prompts. Add usage descriptions and entitlements only when a real module needs them; the central screen cannot bypass iOS permission decisions.
 - Diagnostics shows app/build, account-safe identity, module versions and health, storage usage, migration history, and recent errors. Rotating exported logs must exclude tokens, passwords, PINs, OTPs, cookies, private module content, and authorization headers. Module-specific private attachments require a separate opt-in.
 

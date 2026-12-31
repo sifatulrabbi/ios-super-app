@@ -1009,7 +1009,7 @@ final class IOSSuperAppUITests: XCTestCase {
         let signOut = app.buttons["settingsSignOut"]
         for _ in 0..<4 where !signOut.isHittable { app.swipeUp() }
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
-        signOut.tap()
+        tapClearOfTheBar(signOut)
         XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
 
         lockAndReturn(app)
@@ -1883,6 +1883,63 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(paused.waitForExistence(timeout: 10), "The tab's home screen paused it")
     }
 
+    /// ISA-57: another module calls the Browser's OpenURL (the Fixture's "Open in Browser"), and the Browser shows itself on
+    /// a new tab with that page, over the Fixture. Back goes through the tab's home screen to the shell's Home. (The stack
+    /// is already empty here, the Fixture having opened from Home, so this doesn't prove ShellView's `onChange` empties it.)
+    @MainActor
+    func testAnotherModuleOpensAPageInANewBrowserTabAndTheBrowserShowsIt() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/one"))
+        XCTAssertTrue(webText(app, "Page one").waitForExistence(timeout: 15))
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.dev.fixture"], "Ready"))
+        openFixture(app)
+        let field = app.textFields["fixtureNote"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(server.url("/two").absoluteString + "\n")
+        app.buttons["fixtureOpenInBrowser"].tap()
+
+        XCTAssertTrue(webText(app, "Page two").waitForExistence(timeout: 15), "The Browser shows the new tab's page")
+        XCTAssertTrue(waitForValue(app.buttons["browserTabs"], "2 tabs"), "A new tab, beside the one on page one")
+        assertAddress(app, server.url("/two"), "\"i\"")
+        let back = app.buttons["shellBack"]
+        back.tap()
+        XCTAssertTrue(app.textFields["browserSearch"].waitForExistence(timeout: 5), "The new tab has no page before it")
+        back.tap()
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5), "Back ends on the shell's Home")
+    }
+
+    /// ISA-76: Settings > Browser picks the search engine, DuckDuckGo by default, and the choice is kept. (Where a search
+    /// goes is checked in the Browser's package tests; a real search needs the internet.)
+    @MainActor
+    func testBrowserSettingsChooseTheSearchEngine() throws {
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        XCTAssertTrue(waitForLabel(app.staticTexts["moduleStatus.core.browser"], "Ready"))
+        app.buttons["shellSettings"].tap()
+        let link = app.buttons["moduleSettings.core.browser"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(screenTitle(app, "Browser").waitForExistence(timeout: 5))
+        let duckDuckGo = app.buttons["DuckDuckGo"]
+        let google = app.buttons["Google"]
+        XCTAssertTrue(duckDuckGo.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForSelected(duckDuckGo), "DuckDuckGo by default")
+
+        google.tap()
+        XCTAssertTrue(waitForSelected(google))
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(waitForSelected(app.buttons["Google"]), "The choice was saved")
+        XCTAssertFalse(app.buttons["DuckDuckGo"].isSelected)
+    }
+
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.
     @MainActor
     private func lockAndReturn(_ app: XCUIApplication) {
@@ -1964,13 +2021,21 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["pinEntry"].waitForExistence(timeout: 10), "A new PIN is created for the fresh account")
     }
 
+    /// Taps a full-width row near its top-leading corner. Scrolling can leave a row at the bottom partly under the floating
+    /// navigation bar, which then takes a tap at the row's middle (seen with Sign out once Settings gained the Browser's
+    /// row: the row at y 759–811, the bar's Home at y 788); the bar is centered and starts lower, so this corner is clear.
+    @MainActor
+    private func tapClearOfTheBar(_ row: XCUIElement) {
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.2)).tap()
+    }
+
     @MainActor
     private func signOut(_ app: XCUIApplication, keep: Bool) {
         app.buttons["shellSettings"].tap()
         let signOut = app.buttons["settingsSignOut"]
         for _ in 0..<4 where !signOut.isHittable { app.swipeUp() }
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
-        signOut.tap()
+        tapClearOfTheBar(signOut)
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons[keep ? "Sign out, keep data on this iPhone" : "Sign out and erase this account's data…"].tap()

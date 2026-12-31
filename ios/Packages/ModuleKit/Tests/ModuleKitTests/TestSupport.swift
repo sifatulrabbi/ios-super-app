@@ -75,6 +75,8 @@ final class ModuleLog: Sendable {
     func stopsRunning(_ id: String) -> Int { state.withLock { $0.stopsRunning[id, default: 0] } }
     func live(_ id: String) -> Int { state.withLock { $0.live[id, default: 0] } }
     func context(_ id: String) -> ModuleContext? { state.withLock { $0.contexts[id] } }
+    /// Keeps the context of a module that isn't scripted, so a test can reach its services; counts nothing.
+    func record(_ context: ModuleContext) { state.withLock { $0.contexts[context.moduleID.rawValue] = context } }
     var violations: [String] { state.withLock { $0.violations } }
 
     fileprivate func recordMade(_ context: ModuleContext) {

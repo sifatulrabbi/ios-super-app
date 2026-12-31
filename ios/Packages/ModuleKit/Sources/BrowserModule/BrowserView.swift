@@ -10,6 +10,9 @@ import ModuleKit
 struct BrowserView: View {
     /// Owned by the module instance, so a plain property, never `@State`.
     @Bindable var model: BrowserScreenModel
+    /// The session's destination (`tab:<ulid>`) and opening (`ModuleSession.opening`); the model follows each opening once.
+    var destination: String?
+    var opening: Int
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -25,7 +28,14 @@ struct BrowserView: View {
                 await model.load()
                 model.preparePage()
             }
+            // Keyed to the model and the opening: the model follows each opening once (see `follow(destination:opening:)`).
+            .task(id: OpeningKey(model: ObjectIdentifier(model), opening: opening)) { await model.follow(destination: destination, opening: opening) }
             .onDisappear { model.screenDisappeared() }
+    }
+
+    private struct OpeningKey: Equatable {
+        let model: ObjectIdentifier
+        let opening: Int
     }
 
     @ViewBuilder private var content: some View {

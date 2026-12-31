@@ -42,7 +42,7 @@ import ModuleHost
 
         await host.open(id)
 
-        #expect(host.session(for: id) == first)
+        #expect(host.session(for: id)?.id == first?.id, "The same session, opened again (a new opening)")
         #expect(host.recents.count == 1)
     }
 

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ModuleKit
+import BrowserContracts
 
 /// The Browser screen's state for its one shell session: every tab, which one is selected, the address being typed, and
 /// whether the tabs window shows. The shell knows nothing about tabs; they all live here. The module holds the model
@@ -73,10 +74,16 @@ import ModuleKit
     @ObservationIgnored private(set) var loading: Task<Void, Never>?
     /// `ULID.new` in the app; tests make it fail.
     @ObservationIgnored private let makeTabID: () throws -> String
+    /// The search engine in use, read at each search (`BrowserSearchEngineSetting.current` in the app).
+    @ObservationIgnored private let searchEngine: @MainActor () -> SearchEngine
     @ObservationIgnored private var owner: BrowserTabWriter.Owner?
     @ObservationIgnored private var lastSaved: SavedTabs?
     @ObservationIgnored private var lastActivityTitle: String?
     @ObservationIgnored private var showCounter = 0
+    /// The latest opening of the screen seen (`ModuleSession.opening`), by `follow` or OpenURL's `openTab`. The shell keeps
+    /// a screen's destination for as long as that opening lasts, so a lock's rebuild hands it over again; this keeps it
+    /// from dragging the user back to a tab they left, and lets a later opening win over one still waiting for the tabs.
+    @ObservationIgnored private var latestOpening: Int?
 
     init(
         engine: (any BrowserEngine)?,
@@ -84,9 +91,11 @@ import ModuleKit
         shell: ShellInteraction,
         liveLimit: Int = BrowserScreenModel.defaultLiveLimit,
         tabLimit: Int = BrowserScreenModel.defaultTabLimit,
+        searchEngine: @escaping @MainActor () -> SearchEngine = { BrowserSettings.defaultValue.searchEngine },
         makeTabID: @escaping () throws -> String = ULID.new
     ) {
         self.makeTabID = makeTabID
+        self.searchEngine = searchEngine
         self.engine = engine
         self.writer = writer
         self.shell = shell
@@ -154,6 +163,22 @@ import ModuleKit
         tabsChanged()
     }
 
+    /// What the screen calls with its session's destination and opening each time it is built (ISA-76). Each opening is
+    /// followed once: a lock's rebuild of it does nothing, and a new route, even to the same tab, selects it again. A
+    /// `tab:<ulid>` selects that tab once the tabs are read, closing the tabs window and the "i" sheet, unless a later
+    /// opening came meanwhile. A tab that is gone leaves the Browser where it is; a tab OpenURL is adding right then is
+    /// selected by `openTab` when it arrives.
+    func follow(destination: String?, opening: Int) async {
+        // Strictly newer: the same opening again is a rebuild.
+        guard latestOpening.map({ opening > $0 }) ?? true else { return }
+        latestOpening = opening
+        guard let destination, let id = BrowserDestination.tabID(from: destination) else { return }
+        await load()
+        guard !isClosed, latestOpening == opening, tabs.contains(where: { $0.id == id }) else { return }
+        showingInfo = false
+        selectTab(id: id)
+    }
+
     /// Shows the selected tab, making its page if it has none. Safe to repeat; does nothing before the load.
     func preparePage() {
         guard let tab = selectedTab else { return }
@@ -173,6 +198,35 @@ import ModuleKit
         endEditing()
         wantsAddressFocus = true
         show(tab)
+        tabsChanged()
+    }
+
+    /// The tab list is read and has no room for another tab.
+    var isFull: Bool { loadState == .ready && !isClosed && tabs.count >= tabLimit }
+
+    /// OpenURL (ISA-76): a new tab `id` after the last one, on `url`'s page, selected with the tabs window and the "i"
+    /// sheet closed; the tab left behind pauses, as with any new tab. `opening` is the session the shell showed it in:
+    /// when a later opening came meanwhile (another OpenURL, a route), the tab is added but not selected, so the last call
+    /// wins. The tab keeps `url` from the start, so it is saved with it and loads it whenever its page is made, even if no
+    /// page can be made right now. Call it after `load()`: unread or unreadable tabs can't take it (`couldNotOpen`), and
+    /// neither can a full list (`tabLimitReached`). A closed model (its module stopped) is `unavailable`, as the Browser
+    /// is to the caller.
+    func openTab(id: String, loading url: URL, opening: Int) throws {
+        guard !isClosed else { throw CapabilityError.unavailable(OpenURL.id) }
+        guard loadState == .ready else { throw OpenURL.Failure.couldNotOpen }
+        guard !isFull else { throw OpenURL.Failure.tabLimitReached }
+        let tab = track(BrowserTab(id: id, url: url))
+        tabs.append(tab)
+        // The opening the screen may have followed already (it couldn't find the tab yet), or a newer one.
+        if latestOpening.map({ opening >= $0 }) ?? true {
+            latestOpening = opening
+            selectedTab?.page?.pauseMedia()
+            selectedTabID = id
+            showingTabs = false
+            showingInfo = false
+            endEditing()
+            show(tab)
+        }
         tabsChanged()
     }
 
@@ -288,12 +342,12 @@ import ModuleKit
         isEditingAddress = true
     }
 
-    /// Opens what was typed in the selected tab: a web address, or a search. From home it loads into the tab's page, so
-    /// WebKit drops the page's forward list and Back revisits the page left behind. A refused scheme leaves the page as it
-    /// is and says why.
+    /// Opens what was typed in the selected tab: a web address, or a search with the saved engine. From home it loads into
+    /// the tab's page, so WebKit drops the page's forward list and Back revisits the page left behind. A refused scheme
+    /// leaves the page as it is and says why.
     func submitAddress() {
         guard !isClosed, let tab = selectedTab else { return }
-        switch BrowserAddress.resolve(addressDraft) {
+        switch BrowserAddress.resolve(addressDraft, searchEngine: searchEngine()) {
         case .empty:
             return
         case .refused:

@@ -41,17 +41,20 @@ public struct ShellInteraction: Sendable {
     private let setBadgeAction: @MainActor @Sendable (Int?) -> Void
     private let returnHomeAction: @MainActor @Sendable () -> Void
     private let setActivityTitleAction: @MainActor @Sendable (String?) -> Void
+    private let openAction: @MainActor @Sendable (String?) async -> ModuleSession?
 
     /// The shell's navigation bar is not here: a screen sets its bar buttons, Back, and forward from its view (see
     /// `shellBarButtons`, `shellBack`, `shellForward`), and no module can hide the bar.
     public init(
         setBadge: @escaping @MainActor @Sendable (Int?) -> Void,
         returnHome: @escaping @MainActor @Sendable () -> Void,
-        setActivityTitle: @escaping @MainActor @Sendable (String?) -> Void = { _ in }
+        setActivityTitle: @escaping @MainActor @Sendable (String?) -> Void = { _ in },
+        open: @escaping @MainActor @Sendable (String?) async -> ModuleSession? = { _ in nil }
     ) {
         setBadgeAction = setBadge
         returnHomeAction = returnHome
         setActivityTitleAction = setActivityTitle
+        openAction = open
     }
 
     /// Shows a count on the module's Home tile; nil or zero clears it.
@@ -62,6 +65,20 @@ public struct ShellInteraction: Sendable {
 
     /// A short description of what the open session is doing, shown in Recents; nil clears it.
     @MainActor public func setActivityTitle(_ title: String?) { setActivityTitleAction(title) }
+
+    /// Brings this module's own screen forward, over whatever shows (another module, a shell screen), at `destination`
+    /// when the module accepts it (`ShellModuleRouting`), otherwise at its root. It ends in the same step as the shell's
+    /// one route (`ModuleHost.route(to:destination:)`, which notification taps take), so the shell decides and nothing
+    /// reaches into another module's screen: to show another module, call its capability, and that module shows itself
+    /// (Browser's OpenURL does).
+    ///
+    /// Returns the session now showing, so the module can get that session's model (`SessionScreenModel.model(for:)`) and
+    /// act on the screen the user is about to see; nil when the shell couldn't show it (this run has ended, the module
+    /// isn't ready yet, as inside its own `start()`, or the session couldn't be opened). It reuses the open session, so the screen's model stays. Call it only in answer to
+    /// something that asked to show the module (a capability whose contract says it shows), never on your own: the user
+    /// didn't ask to be taken away from what they were doing.
+    @discardableResult
+    @MainActor public func open(destination: String? = nil) async -> ModuleSession? { await openAction(destination) }
 }
 
 // MARK: Notifications and permissions

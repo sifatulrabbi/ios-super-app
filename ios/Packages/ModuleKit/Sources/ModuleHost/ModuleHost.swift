@@ -108,8 +108,10 @@ public enum AppLifecycleEvent: Sendable, Hashable {
             if openModule != oldValue { openDestination = nil }
         }
     }
-    /// Where the open screen started, when it was opened from a notification. Ends with that screen.
+    /// Where the open screen started, when it was opened at a destination the module accepted. Ends with that screen.
     private var openDestination: String?
+    /// The open screen's opening (`ModuleSession.opening`): every open adds one, so each counts as new to its screen.
+    private var opening = 0
     /// Activity titles waiting to be saved, newest per session. One writer saves them, so titles never pile up in the session chain.
     private var pendingTitles: [String: String?] = [:]
     private var titleWriter: Task<Void, Never>?
@@ -225,6 +227,7 @@ public enum AppLifecycleEvent: Sendable, Hashable {
                 host.publishRecents()
                 host.openModule = id
                 host.openDestination = destination
+                host.opening += 1
                 opened.withLock { $0 = true }
             } catch {
                 host.sessionProblem = "Could not open this module. Its data was not changed."
@@ -244,27 +247,65 @@ public enum AppLifecycleEvent: Sendable, Hashable {
         case abandoned
     }
 
-    /// Opens what a notification points at, after the shell is unlocked. A destination the module no longer accepts (stale)
-    /// opens the module's root instead. A module still starting is waited for, up to the startup limit. The entry is marked
-    /// read once its module opens; if the module can't open, it stays unread for the user to find.
+    /// Where `route(to:destination:)` left the user.
+    public enum RouteResult: Equatable, Sendable {
+        /// The module's screen is showing, at `destination` when the module accepted it, otherwise at its root.
+        case opened(ModuleID, destination: String?)
+        /// The module is disabled, missing from this build, or didn't become ready.
+        case moduleUnavailable(ModuleID)
+        /// The shell locked or switched accounts while routing; nothing should react to it.
+        case abandoned
+    }
+
+    /// The shell's one way to show a module's screen at a destination (ISA-57): a notification tap, and later the in-app
+    /// agent, come through here. A module bringing its own screen forward (`ShellInteraction.open(destination:)`) shares
+    /// its last step (`show`) but not the wait, since that module is already running. A destination the module doesn't
+    /// accept (`ShellModuleRouting`, or none at all) opens its root instead. A module still starting is waited for, up
+    /// to the startup limit. It shows only in the account that was open when it was
+    /// called. The app's navigation follows `openModule` (see ShellView).
+    public func route(to id: ModuleID, destination: String?) async -> RouteResult {
+        guard let account = workspace?.account, active.contains(id), let lane = lanes[id] else { return .moduleUnavailable(id) }
+        // Everything queued in the lane (a start after unlock, say) finishes before the module's state is final.
+        _ = await waitAtMost(startupLimit) { await lane.settled() }
+        guard workspace?.account == account else { return .abandoned }
+        return await show(id, destination: destination, in: account)
+    }
+
+    /// Shows a ready module at `destination` if it accepts it, else at its root, without waiting on its lane: a module
+    /// asking for its own screen is running (and may be inside a hook of its own, which holds the lane).
+    private func show(_ id: ModuleID, destination: String?, in account: AccountContext) async -> RouteResult {
+        guard laneHealth(id) == .ready, let module = lanes[id]?.readyInstance else { return .moduleUnavailable(id) }
+        let accepted = destination.flatMap { candidate in (module as? ShellModuleRouting)?.accepts(destination: candidate) == true ? candidate : nil }
+        guard await open(id, destination: accepted) else {
+            return workspace?.account == account ? .moduleUnavailable(id) : .abandoned
+        }
+        return .opened(id, destination: accepted)
+    }
+
+    /// A running module's `ShellInteraction.open(destination:)`: the session now showing, or nil.
+    private func showForModule(_ id: ModuleID, destination: String?) async -> ModuleSession? {
+        guard let account = workspace?.account, case .opened = await show(id, destination: destination, in: account) else { return nil }
+        return session(for: id)
+    }
+
+    /// Opens what a notification points at, after the shell is unlocked, through `route(to:destination:)`. A destination
+    /// the module no longer accepts (stale) opens the module's root instead. The entry is marked read once its module
+    /// opens; if the module can't open, it stays unread for the user to find.
     public func openNotification(_ notificationID: String) async -> NotificationRoute {
         guard let workspace, let inbox = workspace.notificationInbox else { return .notFound }
         let account = workspace.account
         let entry = try? await inbox.entry(id: notificationID)
         guard self.workspace?.account == account else { return .abandoned }
         guard let entry else { return .notFound }
-        let id = entry.moduleID
-        guard active.contains(id), let lane = lanes[id] else { return .moduleUnavailable(id) }
-        // Everything queued in the lane (a start after unlock, say) finishes before the module's state is final.
-        _ = await waitAtMost(startupLimit) { await lane.settled() }
-        guard self.workspace?.account == account else { return .abandoned }
-        guard laneHealth(id) == .ready, let module = lane.readyInstance else { return .moduleUnavailable(id) }
-        let destination = entry.destination.flatMap { candidate in (module as? ShellModuleRouting)?.accepts(destination: candidate) == true ? candidate : nil }
-        guard await open(id, destination: destination) else {
-            return self.workspace?.account == account ? .moduleUnavailable(id) : .abandoned
+        switch await route(to: entry.moduleID, destination: entry.destination) {
+        case let .opened(id, destination):
+            await notifications.setRead(true, id: entry.id)
+            return .opened(id, destination: destination)
+        case let .moduleUnavailable(id):
+            return .moduleUnavailable(id)
+        case .abandoned:
+            return .abandoned
         }
-        await notifications.setRead(true, id: entry.id)
-        return .opened(id, destination: destination)
     }
 
     /// Closes whatever module screen is showing, without closing its session.
@@ -300,7 +341,9 @@ public enum AppLifecycleEvent: Sendable, Hashable {
 
     /// The open session of a module, for building its screen.
     public func session(for id: ModuleID) -> ModuleSession? {
-        sessionsByModule[id].map { ModuleSession(id: $0.id, destination: openModule == id ? openDestination : nil) }
+        sessionsByModule[id].map { record in
+            openModule == id ? ModuleSession(id: record.id, destination: openDestination, opening: opening) : ModuleSession(id: record.id)
+        }
     }
 
     /// Closes a session: it leaves Recents and its screen closes, but the module keeps running and keeps its data. Once
@@ -768,6 +811,7 @@ public enum AppLifecycleEvent: Sendable, Hashable {
                 if self?.openModule == id { self?.openModule = nil }
             },
             onActivityTitle: { [weak self] id, title in self?.setActivityTitle(title, for: id) },
+            onOpen: { [weak self] id, destination in await self?.showForModule(id, destination: destination) },
             onNotificationPosted: { [weak self] in self?.notifications.didPost() },
             onFailure: { [weak self] id, failure, account in self?.onModuleFailure?(id, failure, account) }
         )

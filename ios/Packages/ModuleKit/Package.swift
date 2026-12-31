@@ -4,8 +4,9 @@ import PackageDescription
 // ModuleKit is the public module API. A module target depends on ModuleKit and may add a third-party library this manifest
 // declares (GRDB today). It never depends on ModuleHost, the app, or another module, so a module can't import the app
 // target, shell tables, auth tokens, or another module. The one exception is another module's `<Name>Contracts` target,
-// which holds only the capability types that module provides (NotesContracts) and depends on ModuleKit alone. This is a
-// compile-time boundary, not a sandbox. ModuleHost is the shell-side startup runner and is imported only by the app.
+// which holds only the capability types that module provides (NotesContracts, BrowserContracts) and depends on ModuleKit
+// alone. This is a compile-time boundary, not a sandbox. ModuleHost is the shell-side startup runner and is imported only
+// by the app.
 let package = Package(
     name: "ModuleKit",
     platforms: [.iOS(.v26), .macOS(.v26)],
@@ -25,24 +26,28 @@ let package = Package(
     targets: [
         .target(name: "ModuleKit"),
         .target(name: "ModuleHost", dependencies: ["ModuleKit"]),
-        // Calls Notes' CreateNote ("Save to Notes") through its contract, never NotesModule itself.
-        .target(name: "FixtureModule", dependencies: ["ModuleKit", "NotesContracts"]),
+        // Calls Notes' CreateNote ("Save to Notes") and the Browser's OpenURL ("Open in Browser") through their contracts,
+        // never NotesModule or BrowserModule themselves.
+        .target(name: "FixtureModule", dependencies: ["ModuleKit", "NotesContracts", "BrowserContracts"]),
         // The smallest correct module, to copy when starting a new one (see AUTHORING.md). The app doesn't register it.
         .target(name: "TemplateModule", dependencies: ["ModuleKit"]),
         // The capabilities Notes provides (CreateNote). Callers (the Fixture, later the Browser) depend on this alone.
         .target(name: "NotesContracts", dependencies: ["ModuleKit"]),
+        // The capabilities the Browser provides (OpenURL). Callers (the Fixture, later Tasks and the agent) depend on this alone.
+        .target(name: "BrowserContracts", dependencies: ["ModuleKit"]),
         // The first product module: plain-text notes in one SQLite file under its storage root.
         .target(name: "NotesModule", dependencies: ["ModuleKit", "NotesContracts", .product(name: "GRDB", package: "GRDB.swift")]),
         // The web browser: tabs on a WebKit data store of its own for each account (ISA-74), saved in one SQLite file under
         // its storage root (ISA-75). The store lives with WebKit, so it has an external cleanup.
-        .target(name: "BrowserModule", dependencies: ["ModuleKit", .product(name: "GRDB", package: "GRDB.swift")]),
-        .testTarget(name: "ModuleKitTests", dependencies: ["ModuleKit", "ModuleHost", "FixtureModule", "NotesContracts"]),
+        .target(name: "BrowserModule", dependencies: ["ModuleKit", "BrowserContracts", .product(name: "GRDB", package: "GRDB.swift")]),
+        .testTarget(name: "ModuleKitTests", dependencies: ["ModuleKit", "ModuleHost", "FixtureModule", "NotesContracts", "BrowserContracts"]),
         .testTarget(name: "TemplateModuleTests", dependencies: ["ModuleKit", "ModuleHost", "TemplateModule"]),
         // Only the contract, so these tests prove a caller needs nothing else.
         .testTarget(name: "NotesContractsTests", dependencies: ["ModuleKit", "NotesContracts"]),
+        .testTarget(name: "BrowserContractsTests", dependencies: ["ModuleKit", "BrowserContracts"]),
         // No web views here: pages and the store directory are behind fakes, and web views and stores run in the app's
         // tests. The one exception is the cold-start exit tests, which call WebKit's static store calls in a child process.
-        .testTarget(name: "BrowserModuleTests", dependencies: ["ModuleKit", "ModuleHost", "BrowserModule", .product(name: "GRDB", package: "GRDB.swift")]),
+        .testTarget(name: "BrowserModuleTests", dependencies: ["ModuleKit", "ModuleHost", "BrowserModule", "BrowserContracts", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "NotesModuleTests", dependencies: ["ModuleKit", "ModuleHost", "NotesModule", "NotesContracts", .product(name: "GRDB", package: "GRDB.swift")]),
     ]
 )
