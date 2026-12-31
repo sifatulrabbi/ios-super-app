@@ -26,7 +26,8 @@ struct BackgroundTaskToken: Hashable {
 }
 
 /// Asks iOS for a few seconds to finish work after the app leaves the screen. This is a finite background task, not a
-/// background mode: it only lets work already started finish (V1 spec has no background execution).
+/// background mode: it only lets work already started finish (V1 spec has no background execution of its own; the app's
+/// one background mode, `audio`, is for the Browser's media, ISA-90).
 protocol BackgroundTaskRunning: AnyObject {
     /// nil when iOS won't grant the time. `expiration` runs on the main thread when the time is nearly up; the task must
     /// be ended then.
