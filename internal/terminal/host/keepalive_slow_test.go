@@ -68,7 +68,7 @@ func TestAnAppOnASlowNetworkWithABigSendBufferStaysConnected(t *testing.T) {
 // can show that the app is gone.
 func TestADeadAppIsDroppedWhileItsInputWaits(t *testing.T) {
 	f := newFixture(t, func(c *host.Config) {
-		c.PingInterval, c.PingTimeout = 50*time.Millisecond, 50*time.Millisecond
+		c.PingInterval = 50 * time.Millisecond
 		c.Start = func(host.Size) (host.Process, error) { return &fakeProcess{closed: make(chan struct{})}, nil }
 	})
 	var socket *net.TCPConn
@@ -172,7 +172,9 @@ func (l *bufferedLink) deliver() {
 		l.buffer = l.buffer[n:]
 		l.change.Broadcast()
 		l.mu.Unlock()
-		_, _ = l.Conn.Write(chunk)
+		if len(chunk) > 0 { // net.Pipe passes empty writes on, and a reader gives up after 100 of them
+			_, _ = l.Conn.Write(chunk)
+		}
 	}
 }
 

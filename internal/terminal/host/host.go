@@ -55,7 +55,6 @@ type Config struct {
 
 	FirstResizeWait time.Duration // how long to wait for a size before starting at 80x24 (2 s)
 	PingInterval    time.Duration // 20 s; Cloudflare drops a socket that is idle for 100 s
-	PingTimeout     time.Duration // 20 s
 	WriteTimeout    time.Duration // 2 min; a tunnel with a full buffer can hold up a write for over a minute
 }
 
@@ -85,7 +84,6 @@ func New(cfg Config) (*Host, error) {
 	}
 	setDefault(&cfg.FirstResizeWait, 2*time.Second)
 	setDefault(&cfg.PingInterval, 20*time.Second)
-	setDefault(&cfg.PingTimeout, 20*time.Second)
 	setDefault(&cfg.WriteTimeout, 2*time.Minute)
 	return &Host{cfg: cfg, tokenDigest: [sha256.Size]byte(digest)}, nil
 }
@@ -109,8 +107,9 @@ func (h *Host) serveTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	var s *session
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		// Also a pong that comes after its ping timed out. Only s.run reads, so s is set by then.
-		OnPongReceived: func(context.Context, []byte) { s.received.Add(1) },
+		// Only s.run reads, so s is set by then.
+		OnPingReceived: func(ctx context.Context, payload []byte) bool { return s.pinged(ctx, payload) },
+		OnPongReceived: func(ctx context.Context, payload []byte) { s.ponged(ctx, payload) },
 		Subprotocols:   []string{Subprotocol},
 		// The origin check protects cookie logins from other websites. Here only the Authorization header
 		// counts, which a web page cannot set on a WebSocket, and a tunnel may rewrite Host.

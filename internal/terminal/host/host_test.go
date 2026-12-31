@@ -340,7 +340,7 @@ func TestClosesOnABinaryFrameOverTheLimit(t *testing.T) {
 }
 
 func TestPingsAndDropsASilentApp(t *testing.T) {
-	quick := func(c *host.Config) { c.PingInterval, c.PingTimeout = 20*time.Millisecond, 50*time.Millisecond }
+	quick := func(c *host.Config) { c.PingInterval = 20 * time.Millisecond }
 	f := newFixture(t, quick, "cat")
 	dial(t, f) // it never reads, so it never answers a ping
 	waitUntil(t, "connected", func() bool { return f.host.Status().Connected })

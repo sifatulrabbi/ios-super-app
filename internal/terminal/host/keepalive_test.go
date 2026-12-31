@@ -53,7 +53,7 @@ func dialWithSlowUpload(t *testing.T, f fixture) *app {
 }
 
 func TestASlowUploadCountsAsAnAnswerToPings(t *testing.T) {
-	f := newFixture(t, func(c *host.Config) { c.PingInterval, c.PingTimeout = 50*time.Millisecond, 50*time.Millisecond }, "cat")
+	f := newFixture(t, func(c *host.Config) { c.PingInterval = 50 * time.Millisecond }, "cat")
 	a := dialWithSlowUpload(t, f)
 	outcome := startCall(a.ctx, f.host, "browser.screenshot.v1", `{}`)
 	id := a.nextMessage()["id"].(string)
@@ -66,7 +66,7 @@ func TestASlowUploadCountsAsAnAnswerToPings(t *testing.T) {
 }
 
 func TestAnAppThatReceivesOutputSlowlyStaysConnected(t *testing.T) {
-	f := newFixture(t, func(c *host.Config) { c.PingInterval, c.PingTimeout = 100*time.Millisecond, 100*time.Millisecond }, "yes")
+	f := newFixture(t, func(c *host.Config) { c.PingInterval = 100 * time.Millisecond }, "yes")
 	server := httptest.NewUnstartedServer(f.host.Handler())
 	server.Listener = slowLink{server.Listener}
 	server.Start()
@@ -83,7 +83,7 @@ func TestAnAppThatReceivesOutputSlowlyStaysConnected(t *testing.T) {
 
 func TestADeadAppIsDroppedWhileOutputTrickles(t *testing.T) {
 	f := newFixture(t, func(c *host.Config) {
-		c.PingInterval, c.PingTimeout, c.WriteTimeout = 50*time.Millisecond, 50*time.Millisecond, 100*time.Millisecond
+		c.PingInterval, c.WriteTimeout = 50*time.Millisecond, 100*time.Millisecond
 	}, "sh", "-c", "while :; do echo working; sleep 0.01; done")
 	a := dial(t, f)
 	a.send(`{"type":"resize","cols":80,"rows":24}`) // then it never reads again
@@ -92,7 +92,7 @@ func TestADeadAppIsDroppedWhileOutputTrickles(t *testing.T) {
 
 func TestADeadAppIsDroppedWhileOutputFloods(t *testing.T) {
 	f := newFixture(t, func(c *host.Config) {
-		c.PingInterval, c.PingTimeout, c.WriteTimeout = 50*time.Millisecond, 50*time.Millisecond, 100*time.Millisecond
+		c.PingInterval, c.WriteTimeout = 50*time.Millisecond, 100*time.Millisecond
 	}, "yes")
 	a := dial(t, f)
 	a.send(`{"type":"resize","cols":80,"rows":24}`)

@@ -1,10 +1,12 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -58,15 +60,37 @@ type session struct {
 
 	input    chan []byte
 	resizes  chan Size    // holds only the newest size
-	received atomic.Int64 // grows with every byte and pong from the app, which proves that it is alive
+	received atomic.Int64 // grows with every byte, ping and pong from the app, which proves that it is alive
+	sent     atomic.Int64 // bytes written, with those of the write in progress
+	arrived  atomic.Int64 // how many of the sent bytes the app has confirmed, by answering a ping sent after them
+
+	writeTurn chan struct{}     // held during a write, so a write's timeout covers only that write
+	control   chan controlFrame // pings and pongs that wait for their turn
 
 	mu           sync.Mutex
 	capabilities []string
 	pending      map[string]chan callResult
 }
 
-// maxMissedPings leaves time for a pong to wait behind output that a slow network has queued.
-const maxMissedPings = 5
+const (
+	maxMissedPings = 5
+	// slowestLink is the rate, in bytes a second, at which output still counts as on its way to the app.
+	slowestLink = 16 << 10
+	// maxQueued bounds the time that a dead app keeps its place, however much a tunnel buffers. 4 MB take 256 s.
+	maxQueued = 5 * time.Minute
+)
+
+// The library's own Ping and pong give up after 5 s, and that ends the connection. A slow network with a full buffer
+// holds up a write for longer, so these frames go through write instead. The library passes the opcode on as it is.
+const (
+	pingFrame websocket.MessageType = 9
+	pongFrame websocket.MessageType = 10
+)
+
+type controlFrame struct {
+	kind    websocket.MessageType
+	payload []byte
+}
 
 func newSession(cfg Config, conn *websocket.Conn) *session {
 	return &session{
@@ -78,6 +102,8 @@ func newSession(cfg Config, conn *websocket.Conn) *session {
 		resizes:      make(chan Size, 1),
 		capabilities: []string{},
 		pending:      map[string]chan callResult{},
+		writeTurn:    make(chan struct{}, 1),
+		control:      make(chan controlFrame, 64),
 	}
 }
 
@@ -85,6 +111,7 @@ func (s *session) run() {
 	var tasks sync.WaitGroup
 	tasks.Go(s.runTerminal)
 	tasks.Go(s.keepAlive)
+	tasks.Go(s.sendControl)
 	s.readFrames()
 	s.end(websocket.StatusNormalClosure, "")
 	tasks.Wait()
@@ -212,7 +239,7 @@ func (s *session) runTerminal() {
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := process.Read(buffer)
-		if n > 0 && s.write(websocket.MessageBinary, buffer[:n]) != nil {
+		if n > 0 && s.write(context.Background(), websocket.MessageBinary, buffer[:n]) != nil {
 			return
 		}
 		if err != nil {
@@ -222,7 +249,7 @@ func (s *session) runTerminal() {
 	code := process.Wait()
 	if !s.hasEnded() {
 		s.cfg.Logger.Info("terminal process exited", "code", code)
-		_ = s.writeJSON(exitMessage{Type: "exit", Code: code})
+		_ = s.writeJSON(context.Background(), exitMessage{Type: "exit", Code: code})
 		s.end(websocket.StatusNormalClosure, "")
 	}
 }
@@ -256,6 +283,7 @@ func (s *session) pumpResizes(process Process) {
 // keepAlive pings the app and drops it after maxMissedPings without a sign of life. A pong cannot overtake a big
 // frame that the app is still sending, such as a screenshot on a slow network, so received bytes count as an
 // answer too. Sent bytes do not: a write succeeds as soon as the system buffers it, even when the app is gone.
+// Output still on its way holds up the ping behind it, so the app gets the time that output takes on a slow link.
 func (s *session) keepAlive() {
 	ticker := time.NewTicker(s.cfg.PingInterval)
 	defer ticker.Stop()
@@ -266,25 +294,51 @@ func (s *session) keepAlive() {
 		case <-s.ended:
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PingTimeout)
-		err := s.conn.Ping(ctx)
-		// The library gives up on sending a ping after 5 s, for example while a slow network holds up a write. The app
-		// could not answer that ping. A write that stays stuck ends the session by WriteTimeout.
-		unsent := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
-		cancel()
-		// Compared with the last round, so a pong that arrives between two pings counts too.
-		if received := s.received.Load(); err == nil || received != seen {
+		if received := s.received.Load(); received != seen {
 			missed, seen = 0, received
-			continue
+		} else {
+			missed++
 		}
-		if unsent {
-			continue
-		}
-		if missed++; missed == maxMissedPings {
+		queued := min(time.Duration(s.sent.Load()-s.arrived.Load())*time.Second/slowestLink, maxQueued)
+		if missed >= maxMissedPings+int(queued/s.cfg.PingInterval) {
 			if !s.hasEnded() {
 				s.cfg.Logger.Warn("the app stopped answering pings")
 			}
 			s.endWith(func() { _ = s.conn.CloseNow() })
+			return
+		}
+		s.queueControl(pingFrame, strconv.AppendInt(nil, s.sent.Load(), 10))
+	}
+}
+
+// pinged answers the app's ping later, because the library would answer it while nothing else can be read.
+func (s *session) pinged(_ context.Context, payload []byte) bool {
+	s.received.Add(1)
+	s.queueControl(pongFrame, bytes.Clone(payload)) // the library reuses payload
+	return false
+}
+
+func (s *session) ponged(_ context.Context, payload []byte) {
+	s.received.Add(1)
+	if sent, err := strconv.ParseInt(string(payload), 10, 64); err == nil && sent > s.arrived.Load() && sent <= s.sent.Load() {
+		s.arrived.Store(sent)
+	}
+}
+
+// queueControl drops the frame when many wait already: the app then floods us with pings or takes nothing.
+func (s *session) queueControl(kind websocket.MessageType, payload []byte) {
+	select {
+	case s.control <- controlFrame{kind, payload}:
+	default:
+	}
+}
+
+func (s *session) sendControl() {
+	for {
+		select {
+		case frame := <-s.control:
+			_ = s.write(context.Background(), frame.kind, frame.payload)
+		case <-s.ended:
 			return
 		}
 	}
@@ -306,9 +360,10 @@ func (s *session) call(ctx context.Context, capability string, input json.RawMes
 		s.mu.Unlock()
 	}()
 
-	// In its own goroutine, so a slow connection cannot hold the caller past ctx. A failed write ends the session.
+	// In its own goroutine, so a slow connection cannot hold the caller past ctx. A call still waiting for its turn
+	// then is not sent, because nobody waits for its answer.
 	go func() {
-		_ = s.writeJSON(callMessage{Type: "call", ID: id, Capability: capability, Input: input})
+		_ = s.writeJSON(ctx, callMessage{Type: "call", ID: id, Capability: capability, Input: input})
 	}()
 	select {
 	case result := <-answer:
@@ -337,21 +392,32 @@ func (s *session) finishCall(message clientMessage) {
 	}
 }
 
-func (s *session) writeJSON(message any) error {
+func (s *session) writeJSON(turn context.Context, message any) error {
 	data, err := terminal.EncodeJSON(message)
 	if err != nil {
 		return err
 	}
-	return s.write(websocket.MessageText, data)
+	return s.write(turn, websocket.MessageText, data)
 }
 
-// write sends one frame. A failure can leave half a frame on the wire, so it ends the session.
-func (s *session) write(kind websocket.MessageType, data []byte) error {
+// write sends one frame. It waits for its turn until turn is done, and then sends nothing. A failed write can leave
+// half a frame on the wire, so it ends the session.
+func (s *session) write(turn context.Context, kind websocket.MessageType, data []byte) error {
+	select {
+	case s.writeTurn <- struct{}{}:
+		defer func() { <-s.writeTurn }()
+	case <-turn.Done():
+	case <-s.ended:
+	}
+	if err := turn.Err(); err != nil {
+		return err
+	}
 	if s.hasEnded() {
 		return errors.New("the session has ended")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.WriteTimeout)
 	defer cancel()
+	s.sent.Add(int64(len(data)))
 	err := s.conn.Write(ctx, kind, data)
 	if err != nil {
 		s.endWith(func() { _ = s.conn.CloseNow() })
