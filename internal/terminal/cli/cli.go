@@ -217,7 +217,7 @@ func (c command) run(ctx context.Context, args []string, env Env) error {
 			}
 		}
 	}
-	input, err := json.Marshal(fields)
+	input, err := terminal.EncodeJSON(fields)
 	if err != nil {
 		return err
 	}
@@ -249,7 +249,7 @@ func runStatus(ctx context.Context, args []string, env Env) error {
 		return err
 	}
 	if parsed.has("json") {
-		data, err := encodeJSON(status)
+		data, err := terminal.EncodeJSON(status)
 		if err != nil {
 			return err
 		}

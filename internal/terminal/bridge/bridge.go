@@ -24,7 +24,11 @@ const (
 
 	defaultTimeout = 60 * time.Second
 	maxTimeout     = 300 * time.Second
-	maxBody        = 32 << 20 // the same as the app's biggest text frame
+	// A bigger call would hold up a slow connection's pings and output for minutes. Answers may be much bigger,
+	// because screenshots are.
+	maxCall = 1 << 20
+	// Read well past maxCall, so a call that is too big gets an answer instead of a broken connection.
+	maxBody = 4 << 20
 )
 
 // Error codes the bridge adds to the app's own.
@@ -72,11 +76,20 @@ func Handler(app App) http.Handler {
 func serveCall(app App, w http.ResponseWriter, r *http.Request) {
 	var request callRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&request); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			failTooBig(w, "more than 4 MiB")
+			return
+		}
 		fail(w, http.StatusBadRequest, CodeInvalidRequest, "the body is not a valid call")
 		return
 	}
 	if request.Capability == "" || request.TimeoutSeconds < 0 {
 		fail(w, http.StatusBadRequest, CodeInvalidRequest, "capability is required and timeoutSeconds cannot be negative")
+		return
+	}
+	if size := len(request.Capability) + len(request.Input); size > maxCall {
+		failTooBig(w, fmt.Sprintf("%d bytes", size))
 		return
 	}
 	if request.Input == nil {
@@ -115,6 +128,10 @@ func callTimeout(seconds float64) time.Duration {
 	}
 }
 
+func failTooBig(w http.ResponseWriter, size string) {
+	fail(w, http.StatusRequestEntityTooLarge, CodeInvalidRequest, fmt.Sprintf("the call's input is too big: %s, and the limit is %d bytes (1 MiB)", size, maxCall))
+}
+
 func fail(w http.ResponseWriter, status int, code, message string) {
 	respond(w, status, callResponse{Error: &terminal.Error{Code: code, Message: message}})
 }
@@ -122,9 +139,9 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 func respond(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	encoder := json.NewEncoder(w)
-	encoder.SetEscapeHTML(false) // page text is full of < and &, and an agent reads this
-	_ = encoder.Encode(body)
+	if data, err := terminal.EncodeJSON(body); err == nil {
+		_, _ = w.Write(data)
+	}
 }
 
 // Listen opens the socket for this user only. A socket left by an earlier run is replaced.
@@ -169,7 +186,7 @@ func NewClient(path string) *Client {
 
 // Call runs a capability in the app. A failed call returns a *terminal.Error.
 func (c *Client) Call(ctx context.Context, capability string, input json.RawMessage) (json.RawMessage, error) {
-	body, err := json.Marshal(callRequest{Capability: capability, Input: input})
+	body, err := terminal.EncodeJSON(callRequest{Capability: capability, Input: input})
 	if err != nil {
 		return nil, err
 	}

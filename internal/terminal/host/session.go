@@ -338,7 +338,7 @@ func (s *session) finishCall(message clientMessage) {
 }
 
 func (s *session) writeJSON(message any) error {
-	data, err := json.Marshal(message)
+	data, err := terminal.EncodeJSON(message)
 	if err != nil {
 		return err
 	}

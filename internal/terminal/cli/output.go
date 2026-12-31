@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -63,17 +62,6 @@ func withoutControls(text string) string {
 func printJSON(env Env, output json.RawMessage) error {
 	_, err := fmt.Fprintf(env.Stdout, "%s\n", output)
 	return err
-}
-
-// encodeJSON leaves &, < and > as they are, so a URL or path in the answer can be copied.
-func encodeJSON(value any) (json.RawMessage, error) {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSpace(out.Bytes()), nil
 }
 
 func decode(output json.RawMessage, into any) error {
@@ -209,7 +197,7 @@ func saveScreenshot(env Env, a arguments, output json.RawMessage) (json.RawMessa
 	}
 	delete(fields, "data")
 	fields["path"] = path
-	return encodeJSON(fields)
+	return terminal.EncodeJSON(fields)
 }
 
 func showScreenshot(env Env, output json.RawMessage) error {
