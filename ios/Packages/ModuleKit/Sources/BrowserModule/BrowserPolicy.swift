@@ -41,6 +41,11 @@ enum BrowserPolicy {
     /// `playsinline` videos; WebKit still opens its player for a full-screen tap or request.
     static let playsVideoInline = true
 
+    /// A video may play in a picture-in-picture window (ISA-90), from its own control or, as WebKit decides, from its
+    /// full-screen player when the app leaves the foreground. WebKit offers no public way to start it on its own from an
+    /// inline video. It needs the app's audio background mode, and keeps playing over the PIN gate.
+    static let allowsPictureInPicture = true
+
     /// What a page can't start playing without a tap. Sound needs one, as in Safari; a muted video, like a feed's, may
     /// start on its own. WebKit's iPhone default (`.all`) keeps even muted feed videos still until tapped.
     static let mediaRequiringUserAction: WKAudiovisualMediaTypes = .audio

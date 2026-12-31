@@ -1848,6 +1848,41 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(waitForLabelPrefix(app.buttons["browserTab.0"], "Page one"))
     }
 
+    /// ISA-90: a page's sound plays on when the user leaves the Browser for the shell's Home, and when they leave the app
+    /// and come back to the PIN gate; Back to the tab's home screen still pauses it. The page's own status line says what
+    /// it heard: a pause on the way out would have turned it to "Sound: paused".
+    @MainActor
+    func testTheBrowserKeepsPlayingAfterLeavingItAndTheAppAndPausesAtTheTabsHome() throws {
+        let server = try LocalPageServer()
+        defer { server.stop() }
+        let app = XCUIApplication()
+        createFirstPIN(app, pin: "004286")
+        openBrowser(app)
+        browse(app, to: server.url("/sound"))
+        let play = app.webViews.buttons["Play sound"]
+        XCTAssertTrue(play.waitForExistence(timeout: 15))
+        play.tap()
+        let playing = webText(app, "Sound: playing")
+        let paused = webText(app, "Sound: paused")
+        XCTAssertTrue(playing.waitForExistence(timeout: 10), "The sound started")
+
+        app.buttons["shellHome"].tap()
+        XCTAssertTrue(screenTitle(app, "Home").waitForExistence(timeout: 5))
+        openBrowser(app)
+        XCTAssertTrue(playing.waitForExistence(timeout: 10), "Still playing after the shell's Home")
+        XCTAssertFalse(paused.waitForExistence(timeout: 3), "Never paused on the way out")
+
+        lockAndReturn(app)
+        enterUnlockPIN(app, "004286")
+        XCTAssertTrue(playing.waitForExistence(timeout: 15), "Still playing after leaving the app and the PIN gate")
+        XCTAssertFalse(paused.waitForExistence(timeout: 3), "Never paused while away")
+
+        app.buttons["shellBack"].tap()
+        XCTAssertTrue(app.textFields["browserSearch"].waitForExistence(timeout: 5), "Back from the first page shows the tab's home")
+        swipeFromEdge(app, left: false)
+        XCTAssertTrue(paused.waitForExistence(timeout: 10), "The tab's home screen paused it")
+    }
+
     /// ISA-57: another module calls the Browser's OpenURL (the Fixture's "Open in Browser"), and the Browser shows itself on
     /// a new tab with that page, over the Fixture. Back goes through the tab's home screen to the shell's Home. (The stack
     /// is already empty here, the Fixture having opened from Home, so this doesn't prove ShellView's `onChange` empties it.)

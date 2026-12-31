@@ -15,8 +15,10 @@ import Foundation
 ///   new model would vanish). Snapshots the old model handed in before the new load are already waiting, and the load
 ///   waits for them, so nothing it saved is lost. A load that fails leaves no owner, so nothing is saved over a file
 ///   that couldn't be read.
-/// - A save that fails is reported (by the error's type) and dropped; the model's next change saves the whole list again.
-///   A save after `stop()` closed the file is dropped without a report.
+/// - A save that fails is reported (by the error's type) and kept: the next flush (the trip to the background or back, a
+///   load, `willDrop`) writes it again, once, unless a newer list came in first. The app now runs while the device is locked
+///   when a page plays (ISA-90), and `.complete` data protection fails every write then, so the next change may never
+///   come. A save after `stop()` closed the file is dropped without a report.
 @MainActor final class BrowserTabWriter {
     /// Which model may save. Only `load()` makes one.
     struct Owner: Equatable, Sendable { fileprivate let value: Int }
@@ -26,6 +28,8 @@ import Foundation
     private var owner: Owner?
     private var nextOwner = 0
     private var pending: SavedTabs?
+    /// The last list whose save failed, for the next flush; cleared by a newer list.
+    private var failed: SavedTabs?
     private var writing: Task<Void, Never>?
 
     /// Nonisolated, so the module's nonisolated `init` can build it; it touches nothing until it is used.
@@ -66,15 +70,25 @@ import Foundation
     func save(_ tabs: SavedTabs, from owner: Owner) {
         guard owner == self.owner else { return }
         pending = tabs
-        guard writing == nil else { return }
-        writing = Task { await self.writePending() }
+        failed = nil
+        startWriting()
     }
 
-    /// Returns once every snapshot handed in so far is written (or failed). It keeps waiting even when the calling task is
-    /// cancelled (a stop cancels a lifecycle hook): each write is one small transaction, and a caller that returned early
-    /// would let the stop close the file under it.
+    /// Writes again the last list whose save failed, then returns once every snapshot handed in so far is written (or
+    /// failed). It keeps waiting even when the calling task is cancelled (a stop cancels a lifecycle hook): each write is
+    /// one small transaction, and a caller that returned early would let the stop close the file under it.
     func flush() async {
+        if pending == nil, let failed {
+            self.failed = nil
+            pending = failed
+            startWriting()
+        }
         while let writing { await writing.value }
+    }
+
+    private func startWriting() {
+        guard writing == nil else { return }
+        writing = Task { await self.writePending() }
     }
 
     private func writePending() async {
@@ -86,6 +100,7 @@ import Foundation
                 // `stop()` closed the file: nothing is wrong, and nothing more can be saved in this run.
             } catch {
                 reportSaveFailure(error)
+                if pending == nil { failed = next }
             }
         }
         writing = nil

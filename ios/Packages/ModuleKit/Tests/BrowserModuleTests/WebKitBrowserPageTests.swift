@@ -15,17 +15,19 @@ import Testing
         return (page, webView, recorder)
     }
 
-    /// Stop, then `about:blank` so nothing on the page keeps running, then out of its container and released: a web view
-    /// still held would keep the data store "in use" and the cleanup would have to wait for it.
+    /// Stop, then pause its audio and video and close any picture in picture or full-screen player (ISA-90: media plays on
+    /// in the background, so a sign-out, an erase, or a Recents close must end it now, not whenever WebKit lets the web
+    /// view go), then `about:blank` so nothing on the page keeps running, then out of its container and released: a web
+    /// view still held would keep the data store "in use" and the cleanup would have to wait for it.
     /// The page never touches the web view's delegates (`BrowserWebView` has no way to): the web view keeps its own, so
     /// it lives as long as the web view does (see `WebKitBrowserPage`; the simulator test checks the real one).
-    @Test func closeStopsLoadsBlankThenTakesTheWebViewOutAndLetsItGo() {
+    @Test func closeStopsEndsItsMediaLoadsBlankThenTakesTheWebViewOutAndLetsItGo() {
         let webView = FakeWebView()
         let page = WebKitBrowserPage(webView: webView)
 
         page.close()
 
-        #expect(webView.calls == [.stop, .clear, .detach])
+        #expect(webView.calls == [.stop, .pauseMedia, .closeMediaPresentations, .clear, .detach])
         #expect(page.webView == nil)
         #expect(page.hostView == nil)
     }
@@ -49,7 +51,7 @@ import Testing
         page.goBack()
         page.contentProcessEnded()
         page.stateChanged()
-        #expect(webView.calls == [.stop, .clear, .detach])
+        #expect(webView.calls == [.stop, .pauseMedia, .closeMediaPresentations, .clear, .detach])
         #expect(recorder.events.isEmpty)
     }
 

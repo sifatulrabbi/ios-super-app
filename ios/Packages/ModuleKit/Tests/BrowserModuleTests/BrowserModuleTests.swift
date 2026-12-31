@@ -135,7 +135,9 @@ import BrowserContracts
     }
 
     /// Stop saves the tabs, then closes every tab's page through the model, then shuts the engine down (so nothing holds
-    /// the WebKit store the cleanup may remove next), then closes the tabs file.
+    /// the WebKit store the cleanup may remove next), then closes the tabs file. Every way the shell ends the Browser's run
+    /// (sign-out, erase, Clear Data, turning it off) is a stop, and closing a page ends its media (ISA-90; see
+    /// `WebKitBrowserPageTests`), so nothing keeps playing after it.
     @Test(.timeLimit(.minutes(1))) func stopSavesClosesEveryPageThenShutsDownTheEngineThenClosesTheFile() async throws {
         let services = try TestServices()
         let saved = SavedTabs(tabs: [SavedTab(id: "01J9ZQ3M6V8X0B2C4D5E6F7G8A", url: one, title: "One"), SavedTab(id: "01J9ZQ3M6V8X0B2C4D5E6F7G8B", url: two, title: "Two")], selectedID: "01J9ZQ3M6V8X0B2C4D5E6F7G8A")
@@ -205,6 +207,82 @@ import BrowserContracts
         model.preparePage()
         #expect(model.pageUnavailable)
         #expect(engine.pages.isEmpty)
+    }
+
+    // MARK: Background playback (ISA-90)
+
+    /// Start sets the app's audio session up for playback (with the app's audio background mode, that is what lets a
+    /// page's sound, and a video in picture in picture, carry on outside the app). Only once the tabs file opened: a start
+    /// that fails sets nothing up, and `init` touches nothing.
+    @Test(.timeLimit(.minutes(1))) func startSetsTheAudioSessionUpForPlayback() async throws {
+        let services = try TestServices()
+        let audio = AudioSessionSpy()
+        let module = BrowserModule(context: services.context(), engine: FakeBrowserEngine(), repository: InMemoryBrowserTabRepository(), setUpPlaybackAudio: audio.setUp)
+        #expect(audio.count == 0, "init touches nothing")
+        try await module.start()
+        #expect(audio.count == 1)
+        await module.stop()
+        #expect(audio.count == 1, "Stop leaves it: closing the pages already ended their media")
+
+        let unreadable = InMemoryBrowserTabRepository()
+        unreadable.failOpen()
+        let failing = BrowserModule(context: services.context(), engine: FakeBrowserEngine(), repository: unreadable, setUpPlaybackAudio: audio.setUp)
+        await #expect(throws: (any Error).self) { try await failing.start() }
+        await failing.stop()
+        #expect(audio.count == 1, "A failed start sets nothing up")
+    }
+
+    /// Background playback is a nicety: an audio session that can't be set up is logged, and the Browser still starts.
+    @Test(.timeLimit(.minutes(1))) func anAudioSessionThatCantBeSetUpStillStartsTheBrowser() async throws {
+        let services = try TestServices()
+        let audio = AudioSessionSpy(failing: true)
+        let module = BrowserModule(context: services.context(), engine: FakeBrowserEngine(), repository: InMemoryBrowserTabRepository(), setUpPlaybackAudio: audio.setUp)
+        try await module.start()
+        #expect(audio.count == 1)
+        let model = try await shownModel(module)
+        #expect(model.loadState == .ready)
+        await module.stop()
+    }
+
+    /// A tab change saved while the device was locked fails (the app runs then when a page plays, ISA-90); coming back to
+    /// the app writes it.
+    @Test(.timeLimit(.minutes(1))) func aSaveThatFailedWhileLockedIsWrittenOnTheReturn() async throws {
+        let services = try TestServices()
+        let (module, _, repository) = makeModule(services)
+        try await module.start()
+        let model = try await shownModel(module)
+        search(model, for: one)
+        await module.appDidEnterBackground()
+        let saved = repository.saves.count
+
+        repository.failNextSave()
+        model.openTab()
+        // Waits for the failing write without retrying it, so the list is kept for the next flush.
+        await model.flush()
+        #expect(repository.saves.count == saved, "The locked save failed")
+
+        await module.appWillEnterForeground()
+        #expect(repository.saves.count == saved + 1)
+        await module.stop()
+    }
+
+    /// Nothing the shell tells the module pauses the page on show: not the app leaving (Home, a lock) or coming back, and
+    /// not a memory warning, which lets only hidden pages go.
+    @Test(.timeLimit(.minutes(1))) func theBackgroundTheReturnAndAMemoryWarningLeaveTheShownPagePlaying() async throws {
+        let services = try TestServices()
+        let (module, engine, _) = makeModule(services)
+        try await module.start()
+        let model = try await shownModel(module)
+        search(model, for: one)
+
+        await module.appDidEnterBackground()
+        await module.appWillEnterForeground()
+        await module.didReceiveMemoryWarning()
+        model.screenDisappeared()
+
+        #expect(engine.pages.count == 1)
+        #expect(engine.pages[0].calls == [.load(one)], "No pause, no stop, no close")
+        await module.stop()
     }
 
     // MARK: Lifecycle hooks

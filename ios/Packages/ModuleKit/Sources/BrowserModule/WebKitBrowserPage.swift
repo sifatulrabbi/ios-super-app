@@ -12,6 +12,8 @@ import WebKit
     func reloadPage()
     func stop()
     func pauseMedia()
+    /// Closes a picture-in-picture window or full-screen player showing the page's video.
+    func closeMediaPresentations()
     /// Loads `about:blank`, so nothing on the old page keeps running.
     func clear()
     /// WebKit's opaque back and forward history (`WKWebView.interactionState`). Setting it loads its current entry.
@@ -107,15 +109,19 @@ import WebKit
     func history() -> BrowserHistory? { webView?.interactionState.map(BrowserHistory.init) }
     func restore(_ history: BrowserHistory) { webView?.interactionState = history.value }
 
-    /// Stops loading, loads `about:blank` so no script or media on the page keeps running, then lets the web view (and
-    /// with it its delegate and its hold on the data store) go. Releasing it, not only taking it off screen, is what lets
-    /// the store be removed soon after `stop()`.
+    /// Stops loading, pauses the page's audio and video and closes its picture-in-picture window (media plays on in the
+    /// background since ISA-90, so a sign-out or erase must end it at once, not when WebKit frees the web view), loads
+    /// `about:blank` so no script or media on the page keeps running, then lets the web view (and with it its delegate and
+    /// its hold on the data store) go. Releasing it, not only taking it off screen, is what lets the store be removed soon
+    /// after `stop()`.
     func close() {
         guard let webView else { return }
         lastState = webView.pageState
         for observation in observations { observation.invalidate() }
         observations = []
         webView.stop()
+        webView.pauseMedia()
+        webView.closeMediaPresentations()
         webView.clear()
         webView.detach()
         self.webView = nil
@@ -216,6 +222,7 @@ extension WKWebView: BrowserWebView {
     func reloadPage() { reload() }
     func stop() { stopLoading() }
     func pauseMedia() { pauseAllMediaPlayback(completionHandler: nil) }
+    func closeMediaPresentations() { closeAllMediaPresentations(completionHandler: nil) }
     func clear() { load(URLRequest(url: URL(string: "about:blank")!)) }
     func detach() { removeFromSuperview() }
     var hasHistory: Bool { backForwardList.currentItem != nil }
