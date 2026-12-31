@@ -131,6 +131,7 @@ extension BrowserModule {
             let contents: Contents = try await self.run(BrowserPageScript.read, on: page, with: [
                 "maxTextLength": input.maxTextLength ?? ReadPage.Input.defaultMaxTextLength,
                 "maxElements": ReadPage.Output.maxElements,
+                "readID": target.tab.beginRead(),
             ])
             return ReadPage.Output(
                 tabID: target.tab.id, url: URL(string: contents.url), title: contents.title,
@@ -175,7 +176,7 @@ extension BrowserModule {
         struct Done: Decodable {}
         let page = try await readyPage(of: target)
         let started = target.tab.navigationsStarted
-        let _: Done = try await run(script, on: page, with: arguments)
+        let _: Done = try await run(script, on: page, with: arguments.merging(["readID": target.tab.lastRead]) { $1 })
         try await settle(target, since: started)
         return target.summary
     }

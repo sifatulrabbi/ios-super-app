@@ -26,6 +26,8 @@ import Observation
     private(set) var shownFailure: (reason: BrowserLoadFailure, url: URL?)?
     /// How many navigations the tab's pages have begun, so an action can tell that it started one.
     @ObservationIgnored private(set) var navigationsStarted = 0
+    /// The number of the tab's latest ReadPage, whose refs are the ones that count.
+    @ObservationIgnored private(set) var lastRead = 0
     /// Taken when the page is let go to free memory, given to the next page. Never saved.
     @ObservationIgnored private var history: BrowserHistory?
     /// When the tab was last shown, on the screen model's counter; the least recent live page is let go first.
@@ -128,6 +130,12 @@ import Observation
         page.onEvent = nil
         page.close()
         self.page = nil
+    }
+
+    /// Numbers a new read, which ends every earlier one's refs.
+    func beginRead() -> Int {
+        lastRead += 1
+        return lastRead
     }
 
     func load(_ url: URL) {

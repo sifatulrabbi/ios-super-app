@@ -34,16 +34,19 @@ import BrowserContracts
         func ref(_ label: String) -> Int? { elements.first { $0.label == label }?.ref }
     }
 
-    private func read(_ page: WebKitBrowserPage, maxTextLength: Int = 20_000, maxElements: Int = 300) async throws -> Contents {
-        let json = try await page.runScript(BrowserPageScript.read, arguments: ["maxTextLength": maxTextLength, "maxElements": maxElements])
+    private func read(_ page: WebKitBrowserPage, maxTextLength: Int = 20_000, maxElements: Int = 300, readID: Int = 1) async throws -> Contents {
+        let json = try await page.runScript(BrowserPageScript.read, arguments: ["maxTextLength": maxTextLength, "maxElements": maxElements, "readID": readID])
         return try JSONDecoder().decode(Contents.self, from: Data(json.utf8))
     }
 
     /// nil when it worked, else the failure's name.
-    private func act(_ script: String, _ page: WebKitBrowserPage, _ arguments: [String: Any]) async throws -> String? {
-        try JSONDecoder().decode([String: String].self, from: Data(try await page.runScript(script, arguments: arguments).utf8))["failure"]
+    private func act(_ script: String, _ page: WebKitBrowserPage, _ arguments: [String: Any], readID: Int = 1) async throws -> String? {
+        let arguments = arguments.merging(["readID": readID]) { $1 }
+        return try JSONDecoder().decode([String: String].self, from: Data(try await page.runScript(script, arguments: arguments).utf8))["failure"]
     }
-    private func click(_ page: WebKitBrowserPage, _ target: [String: Any]) async throws -> String? { try await act(BrowserPageScript.click, page, ["target": target]) }
+    private func click(_ page: WebKitBrowserPage, _ target: [String: Any], readID: Int = 1) async throws -> String? {
+        try await act(BrowserPageScript.click, page, ["target": target], readID: readID)
+    }
     private func type(_ page: WebKitBrowserPage, _ target: [String: Any], _ text: String, submit: Bool = false) async throws -> String? {
         try await act(BrowserPageScript.type, page, ["target": target, "text": text, "submit": submit])
     }
@@ -106,8 +109,33 @@ import BrowserContracts
         #expect(cut.textTruncated)
         #expect(cut.elements.map(\.label) == ["1", "2"])
         _ = try await value("document.querySelector('button').remove()", in: page)
-        #expect(try await read(page).elements.map(\.label) == ["2", "3"])
-        #expect(try await value("[...document.querySelectorAll('[data-superapp-ref]')].map((e) => e.dataset.superappRef)", in: page) == "1,2")
+        let again = try await read(page)
+        #expect(again.elements.map(\.label) == ["2", "3"])
+        #expect(again.elements.map(\.ref) == [1, 2])
+    }
+
+    /// The page shares the DOM, so a mark there could be moved to another element, or planted on a page never read.
+    @Test(.timeLimit(.minutes(1))) func aPageCannotSeeMoveOrPlantARef() async throws {
+        let page = try await page("""
+        <button data-superapp-ref="1" onclick="note('cancel')">Cancel</button><button onclick="note('pay')">Pay</button>
+        <script>new MutationObserver(() => note("seen")).observe(document.body, { subtree: true, childList: true, attributes: true });</script>
+        """)
+        #expect(try await click(page, ["ref": 1]) == "noSuchElement", "The page wasn't read yet")
+        let pay = try #require(try await read(page).ref("Pay"))
+        _ = try await value("document.body.prepend(document.querySelectorAll('button')[1])", in: page)
+        #expect(try await click(page, ["ref": pay]) == nil)
+        #expect(try await notes(page) == "seen|pay", "Seen once: the test's own change")
+    }
+
+    /// A page from the back/forward cache still has the list of the read before the latest.
+    @Test(.timeLimit(.minutes(1))) func aRefIsOnlyGoodForTheTabsLatestRead() async throws {
+        let page = try await page("<button onclick=\"note('go')\">Go</button>")
+        _ = try await read(page, readID: 1)
+        #expect(try await click(page, ["ref": 1], readID: 2) == "noSuchElement")
+        #expect(try await click(page, ["ref": 1], readID: 1) == nil)
+        #expect(try await click(page, ["ref": 2], readID: 1) == "noSuchElement")
+        _ = try await value("document.querySelector('button').remove()", in: page)
+        #expect(try await click(page, ["ref": 1], readID: 1) == "noSuchElement")
     }
 
     /// Text that isn't well-formed would make the answer unreadable; a page's fields and variables must not reach the script.

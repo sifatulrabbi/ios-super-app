@@ -13,19 +13,20 @@ enum BrowserPageScript {
     return JSON.stringify({ url: location.href, hasBody: document.body !== null });
     """#
 
-    /// Arguments: `maxTextLength`, `maxElements`. Tags the elements it lists with their ref.
+    /// Arguments: `maxTextLength`, `maxElements`, `readID` (this read's number in its tab). Keeps the elements it lists, in
+    /// this world, for `target`'s refs: the page can't see that it was read, nor change what a ref names.
     static let read = common + #"""
     const body = own(document, "body"), root = own(document, "documentElement");
     const full = (body && own(body, "innerText")) ?? root?.textContent ?? "";
-    for (const el of queryAll(`[${REF}]`)) el.removeAttribute(REF);
-    const elements = [];
+    const elements = [], listed = [];
     for (const el of queryAll(INTERACTIVE)) {
       if (elements.length >= maxElements) break;
       if (!isShown(el)) continue;
-      const ref = elements.length + 1;
-      el.setAttribute(REF, String(ref));
-      elements.push(describe(el, ref));
+      listed.push(el);
+      elements.push(describe(el, listed.length));
     }
+    kept.readID = readID;
+    kept.listed = listed;
     return answer({
       url: location.href, title: own(document, "title"),
       text: cut(full, maxTextLength), textTruncated: full.length > maxTextLength,
@@ -33,7 +34,7 @@ enum BrowserPageScript {
     });
     """#
 
-    /// Arguments: `target` (`{ref}`, `{selector}` or `{text}`). Sends the events a tap does, then the click.
+    /// Arguments: `target` (`{ref}`, `{selector}` or `{text}`), `readID` (the tab's latest read, whose refs count). Sends the events a tap does, then the click.
     static let click = common + #"""
     const { el, failure } = find(target);
     if (failure) return answer({ failure });
@@ -55,7 +56,7 @@ enum BrowserPageScript {
     return answer({});
     """#
 
-    /// Arguments: `target` (`{ref}` or `{selector}`), `text`, `submit`.
+    /// Arguments: `target` (`{ref}` or `{selector}`), `readID`, `text`, `submit`.
     static let type = common + #"""
     const { el, failure } = find(target);
     if (failure) return answer({ failure });
@@ -117,7 +118,8 @@ enum BrowserPageScript {
     """#
 
     private static let common = #"""
-    const REF = "data-superapp-ref";
+    // Stays in this world as long as the document does, the back/forward cache included.
+    const kept = (globalThis.kept ??= { readID: undefined, listed: [] });
     const INTERACTIVE = [
       "a[href]", "button", "input:not([type=hidden])", "textarea", "select", "summary",
       "[contenteditable='']", "[contenteditable=true]", "[contenteditable=plaintext-only]", "[onclick]",
@@ -231,7 +233,9 @@ enum BrowserPageScript {
     function find({ ref, selector, text }) {
       let el;
       if (ref !== undefined) {
-        el = queryAll(`[${REF}="${ref}"]`)[0];
+        // A page kept from before, or one never read, has another read's list or none.
+        el = kept.readID === readID ? kept.listed[ref - 1] : undefined;
+        if (el && !own(el, "isConnected")) el = undefined;
       } else if (selector !== undefined) {
         let matches;
         try { matches = queryAll(selector); } catch { return { failure: "invalidSelector" }; }

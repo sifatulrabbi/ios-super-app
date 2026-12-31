@@ -444,6 +444,15 @@ import BrowserContracts
         await browser.module.stop()
     }
 
+    @Test(.timeLimit(.minutes(1))) func aClickNamesItsTabsLatestRead() async throws {
+        let browser = try await started(page: answering(Self.contents))
+        for id in [a, b, a] { _ = try await browser.perform(ReadPage.self, ReadPage.Input(tabID: id)) }
+        for page in browser.engine.pages { page.onScript = { _ in "{}" } }
+        for id in [a, b] { _ = try await browser.perform(ClickElement.self, ClickElement.Input(tabID: id, ref: 1)) }
+        #expect(browser.engine.pages.map { $0.scripts.map { $0.arguments["readID"] as? Int } } == [[1, 2, 2], [1, 1]])
+        await browser.module.stop()
+    }
+
     @Test(.timeLimit(.minutes(1))) func aScriptThatThrowsHangsOrAnswersNonsenseIsScriptFailed() async throws {
         let answers: [() async throws -> String] = [
             { throw BrowserPageError.closed },
