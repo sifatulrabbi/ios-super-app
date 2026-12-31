@@ -95,7 +95,8 @@ enum BrowserPageScript {
     }
 
     // Enter as a browser handles it: unless the page took the key, the field's form is submitted through its first submit
-    // button, or directly when it has none. WebKit does that itself for an <input>, but not for the other fields.
+    // button, or directly when it has none. For an <input> WebKit presses the button itself, and a page that cancels that
+    // press sends no `submit` event, so it is never pressed again here.
     function pressEnter(field) {
       const key = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
       let submitted = false;
@@ -106,7 +107,8 @@ enum BrowserPageScript {
       const form = field.form ?? field.closest("form");
       if (goesOn && !submitted && form) {
         const button = [...field.getRootNode().querySelectorAll("button, input")].find((b) => b.form === form && ["submit", "image"].includes(b.type));
-        if (!button) HTMLFormElement.prototype.requestSubmit.call(form); else if (!isDisabled(button)) button.click();
+        if (!button) HTMLFormElement.prototype.requestSubmit.call(form);
+        else if (field.localName !== "input" && !isDisabled(button)) button.click();
       }
       field.dispatchEvent(new KeyboardEvent("keyup", key));
     }

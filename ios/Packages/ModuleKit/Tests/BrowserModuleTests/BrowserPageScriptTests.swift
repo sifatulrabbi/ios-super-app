@@ -234,6 +234,18 @@ import BrowserContracts
         #expect(noted == "Enter13|submit with|Enter13|submit without|Enter13|Enter13|Enter13|Enter13|submit area")
     }
 
+    /// The button's own handler may send the form itself, so a second press would send it twice.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("the button's handler takes over", "<input id=f><button onclick=\"event.preventDefault(); note('click')\">Go</button>", "click"),
+        ("the same from a text area", "<textarea id=f></textarea><button onclick=\"event.preventDefault(); note('click')\">Go</button>", "click"),
+        ("another field isn't filled in", "<input id=f><input required oninvalid=\"note('invalid')\"><button onclick=\"note('click')\">Go</button>", "click|invalid"),
+        ("the button is hidden", "<input id=f><input><button style=\"display:none\" onclick=\"note('click')\">Go</button>", "click|submit"),
+    ]) func submitPressesTheButtonOnce(name: String, form: String, expected: String) async throws {
+        let page = try await page("<form onsubmit=\"event.preventDefault(); note('submit')\">\(form)</form>")
+        #expect(try await type(page, ["selector": "#f"], "x", submit: true) == nil)
+        #expect(try await notes(page) == expected, "\(name)")
+    }
+
     @Test(.timeLimit(.minutes(1))) func typingSaysWhyItCant() async throws {
         let page = try await page("""
         <button>B</button><input type="checkbox"><input id="ro" readonly><input id="off" disabled><input id="n" type="number"><p>Text</p>
