@@ -40,8 +40,8 @@ import BrowserContracts
     }
 
     /// nil when it worked, else the failure's name.
-    private func act(_ script: String, _ page: WebKitBrowserPage, _ arguments: [String: Any], readID: Int = 1) async throws -> String? {
-        let arguments = arguments.merging(["readID": readID]) { $1 }
+    private func act(_ script: String, _ page: WebKitBrowserPage, _ arguments: [String: Any], readID: Int = 1, secondsLeft: Double = 60) async throws -> String? {
+        let arguments = arguments.merging(["readID": readID, "expires": Date.now.addingTimeInterval(secondsLeft).timeIntervalSince1970 * 1_000]) { $1 }
         return try JSONDecoder().decode([String: String].self, from: Data(try await page.runScript(script, arguments: arguments).utf8))["failure"]
     }
     private func click(_ page: WebKitBrowserPage, _ target: [String: Any], readID: Int = 1) async throws -> String? {
@@ -339,6 +339,20 @@ import BrowserContracts
         #expect(try await type(page, ["selector": "#n"], "abc") == "textNotAccepted")
         #expect(try await type(page, ["selector": "#n"], "12") == nil)
         #expect(try await type(page, ["ref": 9], "x") == "noSuchElement")
+    }
+
+    /// A busy page runs the script once it is free, when the caller was already told that it failed.
+    @Test(.timeLimit(.minutes(1))) func anActionPastItsTimeDoesNothing() async throws {
+        let page = try await page("""
+        <button onclick="note('go')">Go</button>
+        <form onsubmit="event.preventDefault(); note('submit')"><input oninput="const end = Date.now() + 300; while (Date.now() < end); note('typed')"></form>
+        """)
+        let button = ["target": ["selector": "button"]], field: [String: Any] = ["target": ["selector": "input"], "text": "x", "submit": true]
+        #expect(try await act(BrowserPageScript.click, page, button, secondsLeft: -1) == "scriptFailed")
+        #expect(try await act(BrowserPageScript.type, page, field, secondsLeft: -1) == "scriptFailed")
+        #expect(try await notes(page) == "")
+        #expect(try await act(BrowserPageScript.type, page, field, secondsLeft: 0.2) == "scriptFailed", "Time ran out before Enter")
+        #expect(try await notes(page) == "typed")
     }
 
     // MARK: The page itself

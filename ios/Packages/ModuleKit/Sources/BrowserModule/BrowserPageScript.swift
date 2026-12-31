@@ -34,8 +34,10 @@ enum BrowserPageScript {
     });
     """#
 
-    /// Arguments: `target` (`{ref}`, `{selector}` or `{text}`), `readID` (the tab's latest read, whose refs count). Sends the events a tap does, then the click.
+    /// Arguments: `target` (`{ref}`, `{selector}` or `{text}`), `readID` (the tab's latest read, whose refs count),
+    /// `expires` (when the caller stops waiting, after which nothing is done). Sends the events a tap does, then the click.
     static let click = common + #"""
+    if (Date.now() > expires) return answer({ failure: "scriptFailed" });
     const { el, failure } = find(target);
     if (failure) return answer({ failure });
     if (isDisabled(el)) return answer({ failure: "elementDisabled" });
@@ -56,8 +58,9 @@ enum BrowserPageScript {
     return answer({});
     """#
 
-    /// Arguments: `target` (`{ref}` or `{selector}`), `readID`, `text`, `submit`.
+    /// Arguments: `target` (`{ref}` or `{selector}`), `readID`, `expires`, `text`, `submit`.
     static let type = common + #"""
+    if (Date.now() > expires) return answer({ failure: "scriptFailed" });
     const { el, failure } = find(target);
     if (failure) return answer({ failure });
     if (isDisabled(el)) return answer({ failure: "elementDisabled" });
@@ -88,6 +91,7 @@ enum BrowserPageScript {
     if (submit) {
       // A turn of the page's event loop, so a page that renders from its fields has taken the text in.
       await new Promise((resolve) => setTimeout(resolve, 0));
+      if (Date.now() > expires) return answer({ failure: "scriptFailed" });
       pressEnter(el);
     }
     return answer({});

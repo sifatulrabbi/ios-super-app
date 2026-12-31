@@ -176,7 +176,11 @@ extension BrowserModule {
         struct Done: Decodable {}
         let page = try await readyPage(of: target)
         let started = target.tab.navigationsStarted
-        let _: Done = try await run(script, on: page, with: arguments.merging(["readID": target.tab.lastRead]) { $1 })
+        let _: Done = try await run(script, on: page, with: arguments.merging([
+            "readID": target.tab.lastRead,
+            // In JavaScript's milliseconds. A page too busy to answer in time must not do it later, unasked and maybe unseen.
+            "expires": Date.now.addingTimeInterval(limits.answer / .seconds(1)).timeIntervalSince1970 * 1_000,
+        ]) { $1 })
         try await settle(target, since: started)
         return target.summary
     }
