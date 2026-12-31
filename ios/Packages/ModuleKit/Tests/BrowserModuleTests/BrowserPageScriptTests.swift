@@ -294,6 +294,25 @@ import BrowserContracts
         #expect(try await click(page, ["selector": #".sm\:flex[data-value='s'][title="value=s"]"#]) == nil)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aSelectorMayNameABracketedValueInQuotes() async throws {
+        let page = try await page("""
+        <input type=password value=secret><input name="title[0][value]"> <a href="#" title="it's [value=x]">Go</a>
+        """)
+        #expect(try await type(page, ["selector": #"[name="title[0][value]"]"#], "x") == nil)
+        #expect(try await type(page, ["selector": #"form [name="b"], [name='title[0][value]']"#], "x") == nil)
+        #expect(try await click(page, ["selector": #"a[title="it's [value=x]"]"#]) == nil)
+    }
+
+    /// Ways to make the question about `value` look quoted.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        #"[title="a"][value^="s"]"#, #"[title="it's"], [value^='s']"#, #"[title='"'], [value^=s], [title='"']"#,
+        #":is(url(x"), [value^=s], url(y"))"#, #":is(URL(x"), [value^=s], URL(y"))"#, ":is(\"\n, [value^=s], \"\n)", #":is(/*"*/ [value^=s], /*"*/ a)"#,
+        #"[title="\""], [value^=s], [title="\""]"#, #":is(\", [value^=s], \")"#,
+    ]) func quotesCannotHideWhatASelectorAsks(selector: String) async throws {
+        let page = try await page("<input type=password value=secret><a title='it&apos;s'>Go</a>")
+        #expect(try await click(page, ["selector": selector]) == "invalidSelector")
+    }
+
     @Test(.timeLimit(.minutes(1))) func clickSendsWhatATapDoesInOrderAtTheElement() async throws {
         let page = try await page("""
         <button style="margin-top:3000px">Open</button><script>

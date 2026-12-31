@@ -47,7 +47,8 @@ public enum BrowserActionFailure: Error, Equatable, Sendable {
     /// Nothing on the page matches; read the page again for fresh refs.
     case noSuchElement
     /// The CSS selector isn't one the page's engine can read, or it asks about a `value` attribute, which could spell out a
-    /// password.
+    /// password. A `[value` inside quotes is fine, unless the selector also has a backslash, a comment, a line break or
+    /// `url(`: use a ref or an id then.
     case invalidSelector
     /// The element is disabled.
     case elementDisabled

@@ -270,13 +270,18 @@ enum BrowserPageScript {
       };
     }
     // Whether the selector asks about a `value` attribute. Some pages copy a password there, and which selectors match would
-    // then spell it out. Read in the engine's own spelling, so an escape or a comment hides nothing. Text in quotes isn't told
-    // apart, so `[title="[value=a]"]` is refused too: the engine writes some quotes unescaped, and a selector could use one
+    // then spell it out. With no escape, comment, line break or url() in it, a quote always starts a text that the next one
+    // ends, so `[name="a[value]"]` is told apart. Any other selector is read in the engine's own spelling, where an escape or
+    // a comment hides nothing, quoted text included: the engine writes some quotes unescaped, and a selector could use one
     // to make the real question look quoted.
     function asksForValue(selector) {
-      const sheet = new CSSStyleSheet();
-      sheet.insertRule(`${selector} {}`);
-      return /\[(?:[^\]|]*\|)?value\s*(?:[~|^$*]?=|\])/i.test(sheet.cssRules[0].selectorText);
+      let asked = selector.replace(/"[^"]*(?:"|$)|'[^']*(?:'|$)/g, "''");
+      if (/[\\\n\r\f]|\/\*|url\(/i.test(selector)) {
+        const sheet = new CSSStyleSheet();
+        sheet.insertRule(`${selector} {}`);
+        asked = sheet.cssRules[0].selectorText;
+      }
+      return /\[\s*(?:[^\]|]*\|)?value\s*(?:[~|^$*]?=|\])/i.test(asked);
     }
     // `{el}`, or `{failure}`.
     function find({ ref, selector, text }) {
