@@ -9,7 +9,7 @@ import ModuleHost
 
     /// A module with a saved address and token, unless `configured` is false.
     private func module(configured: Bool = true, tokens: MemoryTokenStore? = nil, transport: FakeTransport = FakeTransport(), display: FakeDisplay = FakeDisplay()) async throws -> TerminalModule {
-        let module = TerminalModule(context: testContext(), tokens: tokens ?? MemoryTokenStore(configured ? testEndpoint.token : nil), transport: transport, makeDisplay: { display })
+        let module = TerminalModule(context: testContext(), tokens: tokens ?? MemoryTokenStore(configured ? testToken : nil), transport: transport, makeDisplay: { display })
         if configured { try await module.configuration.save(serverURL: testEndpoint.url, token: nil) }
         return module
     }
@@ -92,7 +92,7 @@ import ModuleHost
     }
 
     @Test(.timeLimit(.minutes(1))) func anUnreadableTokenIsSaidAndCanBeTriedAgain() async throws {
-        let tokens = MemoryTokenStore(testEndpoint.token)
+        let tokens = MemoryTokenStore(testToken)
         let model = try await module(tokens: tokens).screen.model(for: session)
         tokens.setFails(true)
         await model.appear()
@@ -153,7 +153,7 @@ import ModuleHost
 
     @Test(.timeLimit(.minutes(1))) func aRealHostStartsItToReadyAndAClosedSessionDisconnects() async throws {
         let transport = FakeTransport(), display = FakeDisplay()
-        let tokens = MemoryTokenStore(testEndpoint.token)
+        let tokens = MemoryTokenStore(testToken)
         let entry = ModuleEntry(descriptor: TerminalModule.descriptor, storageMigration: nil, cleanupExternalData: nil) {
             TerminalModule(context: $0, tokens: tokens, transport: transport, makeDisplay: { display })
         }

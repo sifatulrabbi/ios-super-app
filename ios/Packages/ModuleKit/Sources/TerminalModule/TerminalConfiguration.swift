@@ -62,10 +62,30 @@ enum TerminalInput {
     }
 }
 
+/// An access token and the one server it may be sent to. They are stored as one item, so no failed write, and no address
+/// saved later, can pair the token with another server.
+struct TerminalToken: Codable, Sendable, Equatable {
+    let value: String
+    private let server: String
+
+    init(_ value: String, for url: URL) {
+        self.value = value
+        server = Self.server(of: url)
+    }
+
+    func belongs(to url: URL) -> Bool { server == Self.server(of: url) }
+
+    /// The scheme, host and port; the path doesn't matter. The host is decoded, as `URLSession` connects to it.
+    private static func server(of url: URL) -> String {
+        let scheme = url.scheme?.lowercased() ?? ""
+        return "\(scheme)://\(url.host(percentEncoded: false)?.lowercased() ?? ""):\(url.port ?? (scheme == "wss" ? 443 : 80))"
+    }
+}
+
 /// Keeps one account's access token.
 protocol TerminalTokenStore: Sendable {
-    func load() throws -> String?
-    func save(_ token: String) throws
+    func load() throws -> TerminalToken?
+    func save(_ token: TerminalToken) throws
     /// Removing what isn't there is success.
     func delete() throws
 }
@@ -76,7 +96,8 @@ struct TerminalKeychainError: Error, Equatable {
 }
 
 /// The token in the Keychain, named by the account's workspace ID alone, so the module's cleanup finds it without the
-/// module running. Readable only while this iPhone is unlocked, and never copied to another device or a backup.
+/// module running. Readable only while this iPhone is unlocked, and never copied to another device or a backup. The item's
+/// data is `{"server": "<scheme>://<host>:<port>", "value": "<token>"}`.
 struct KeychainTerminalTokenStore: TerminalTokenStore {
     static let service = "com.sifatulrabbi.iossuperapp.module.core.terminal"
 
@@ -86,7 +107,8 @@ struct KeychainTerminalTokenStore: TerminalTokenStore {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service, kSecAttrAccount as String: workspaceID]
     }
 
-    func load() throws -> String? {
+    /// An item in any other shape names no server its token may go to, so it counts as none; the next save replaces it.
+    func load() throws -> TerminalToken? {
         var query = selector
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -94,11 +116,11 @@ struct KeychainTerminalTokenStore: TerminalTokenStore {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else { throw TerminalKeychainError(status: status) }
-        return String(decoding: data, as: UTF8.self)
+        return try? JSONDecoder().decode(TerminalToken.self, from: data)
     }
 
-    func save(_ token: String) throws {
-        let data = Data(token.utf8)
+    func save(_ token: TerminalToken) throws {
+        let data = try JSONEncoder().encode(token)
         let updated = SecItemUpdate(selector as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if updated == errSecSuccess { return }
         guard updated == errSecItemNotFound else { throw TerminalKeychainError(status: updated) }
@@ -119,25 +141,13 @@ struct KeychainTerminalTokenStore: TerminalTokenStore {
 struct TerminalConfiguration: Sendable {
     struct Saved: Sendable, Equatable {
         var serverURL: String
-        var token: String?
+        /// Not always the address's: a save or a Clear Data that failed halfway can leave another server's.
+        var token: TerminalToken?
 
-        /// Where to connect, once both parts are there and the address is one.
+        /// Where to connect, once the address is one and the token is for its server.
         var endpoint: TerminalEndpoint? {
-            guard let url = TerminalInput.serverURL(serverURL), let token else { return nil }
-            return TerminalEndpoint(url: url, token: token)
-        }
-
-        /// Whether the saved token may be sent to `url`: only to the server it was saved for, whatever the path. A token
-        /// with no address beside it was never sent anywhere, so it goes with the first one.
-        func tokenBelongs(to url: URL) -> Bool {
-            guard token != nil else { return false }
-            if serverURL.isEmpty { return true }
-            guard let saved = TerminalInput.serverURL(serverURL) else { return false }
-            func server(_ url: URL) -> [String] {
-                let scheme = url.scheme?.lowercased() ?? ""
-                return [scheme, url.host()?.lowercased() ?? "", String(url.port ?? (scheme == "wss" ? 443 : 80))]
-            }
-            return server(saved) == server(url)
+            guard let url = TerminalInput.serverURL(serverURL), let token, token.belongs(to: url) else { return nil }
+            return TerminalEndpoint(url: url, token: token.value)
         }
     }
 
@@ -148,10 +158,10 @@ struct TerminalConfiguration: Sendable {
         Saved(serverURL: try await settings.value(TerminalSettings.self).serverURL, token: try tokens.load())
     }
 
-    /// A nil token keeps the saved one; ask `Saved.tokenBelongs(to:)` first. The token goes first: if the address then fails to save, the old address gets a
-    /// token it refuses, where the other order would send the old token to the new address.
+    /// A nil token keeps the saved one, which is still sent only to its own server. If the second write fails, the saved
+    /// address and token don't match, and nothing connects until the user saves again.
     @concurrent func save(serverURL: URL, token: String?) async throws {
-        if let token { try tokens.save(token) }
+        if let token { try tokens.save(TerminalToken(token, for: serverURL)) }
         try await settings.update(TerminalSettings.self) { $0.serverURL = serverURL.absoluteString }
     }
 }

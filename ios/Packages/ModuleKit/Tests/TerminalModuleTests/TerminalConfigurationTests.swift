@@ -68,18 +68,19 @@ import ModuleKit
 
         await form.save()
 
-        #expect(tokens.current == "secret")
+        #expect(tokens.current == TerminalToken("secret", for: testEndpoint.url))
         #expect(form.token.isEmpty && form.hasSavedToken && form.problem == nil && told == 1)
     }
 
     @Test(.timeLimit(.minutes(1))) func leavingTheTokenEmptyKeepsTheSavedOneForTheSameServer() async {
-        let tokens = MemoryTokenStore("old")
+        let old = TerminalToken("old", for: URL(string: "wss://shell.example.com/v1/terminal")!)
+        let tokens = MemoryTokenStore(old)
         let form = setup(MemorySettingsStorage(), tokens)
         await form.load()
         for address in ["wss://shell.example.com/v1/terminal", "wss://Shell.example.com:443/v2"] {
             form.serverURL = address
             await form.save()
-            #expect(form.problem == nil && tokens.current == "old", "\(address)")
+            #expect(form.problem == nil && tokens.current == old && form.hasSavedToken, "\(address)")
         }
     }
 
@@ -118,8 +119,47 @@ import ModuleKit
         let saved = try await TerminalConfiguration(settings: ModuleSettings(storage: settings), tokens: tokens).load()
         #expect(saved.endpoint == TerminalEndpoint(url: testEndpoint.url, token: "old"), "Nothing changed")
         #expect(form.problem != nil && form.serverURL == address, "The form asks for a token and keeps what was typed")
+        #expect(!form.hasSavedToken, "The field doesn't say a token is saved for this address")
         form.token = "new"
         await form.save()
-        #expect(form.problem == nil && tokens.current == "new")
+        #expect(form.problem == nil && tokens.current == TerminalToken("new", for: URL(string: address)!))
+    }
+
+    /// The token is saved first, then the address fails: the old server must not get the new one's token.
+    @Test(.timeLimit(.minutes(1))) func aSaveThatFailsHalfwayPairsNoTokenWithAnotherServer() async throws {
+        let settings = FailingSettingsStorage(), tokens = MemoryTokenStore(testToken)
+        let configuration = TerminalConfiguration(settings: ModuleSettings(storage: settings), tokens: tokens)
+        try await configuration.save(serverURL: testEndpoint.url, token: nil)
+        let form = TerminalSetupModel(configuration: configuration) {}
+        await form.load()
+        let other = URL(string: "wss://other.example/v1/terminal")!
+        form.serverURL = other.absoluteString
+        form.token = "other-token"
+        settings.setFails(true)
+
+        await form.save()
+
+        #expect(form.problem == "Could not save. Try again.")
+        #expect(try await configuration.load().endpoint == nil)
+        settings.setFails(false)
+        await form.save()
+        #expect(try await configuration.load().endpoint == TerminalEndpoint(url: other, token: "other-token"))
+    }
+
+    /// After a Clear Data that removed the address but not the token.
+    @Test(.timeLimit(.minutes(1))) func aTokenLeftWithoutItsAddressGoesToItsOwnServerOnly() async throws {
+        let configuration = TerminalConfiguration(settings: ModuleSettings(storage: MemorySettingsStorage()), tokens: MemoryTokenStore(testToken))
+        let form = TerminalSetupModel(configuration: configuration) {}
+        await form.load()
+        #expect(form.serverURL.isEmpty && !form.hasSavedToken)
+
+        form.serverURL = "wss://other.example/v1/terminal"
+        await form.save()
+
+        #expect(form.problem != nil)
+        #expect(try await configuration.load().endpoint == nil)
+        // Whatever saved the address, the token doesn't follow it.
+        try await configuration.save(serverURL: URL(string: "wss://other.example/v1/terminal")!, token: nil)
+        #expect(try await configuration.load().endpoint == nil)
     }
 }

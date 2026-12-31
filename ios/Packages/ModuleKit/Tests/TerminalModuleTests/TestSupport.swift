@@ -5,6 +5,8 @@ import ModuleHost
 @testable import TerminalModule
 
 let testEndpoint = TerminalEndpoint(url: URL(string: "ws://127.0.0.1:8436/v1/terminal")!, token: "test-token")
+/// `testEndpoint`'s token as it is stored.
+let testToken = TerminalToken(testEndpoint.token, for: testEndpoint.url)
 
 /// One scripted connection. The test pushes frames in and reads what the app sent.
 final class FakeConnection: TerminalConnection {
@@ -81,14 +83,14 @@ final class FakeTransport: TerminalTransport {
 
 final class MemoryTokenStore: TerminalTokenStore {
     struct Failure: Error {}
-    private let token: Mutex<String?>
+    private let token: Mutex<TerminalToken?>
     private let fails = Mutex(false)
-    init(_ token: String? = nil) { self.token = Mutex(token) }
-    var current: String? { token.withLock { $0 } }
+    init(_ token: TerminalToken? = nil) { self.token = Mutex(token) }
+    var current: TerminalToken? { token.withLock { $0 } }
     func setFails(_ value: Bool) { fails.withLock { $0 = value } }
     private func check() throws { if fails.withLock({ $0 }) { throw Failure() } }
-    func load() throws -> String? { try check(); return current }
-    func save(_ token: String) throws { try check(); self.token.withLock { $0 = token } }
+    func load() throws -> TerminalToken? { try check(); return current }
+    func save(_ token: TerminalToken) throws { try check(); self.token.withLock { $0 = token } }
     func delete() throws { try check(); token.withLock { $0 = nil } }
 }
 
@@ -121,6 +123,21 @@ final class MemorySettingsStorage: ModuleSettingsStorage {
             $0 = settings
             return true
         }
+    }
+}
+
+/// Settings whose saves can be made to fail, as on a full disk.
+final class FailingSettingsStorage: ModuleSettingsStorage {
+    struct Failure: Error {}
+    private let inner = MemorySettingsStorage()
+    private let fails = Mutex(false)
+    func setFails(_ value: Bool) { fails.withLock { $0 = value } }
+    private func check() throws { if fails.withLock({ $0 }) { throw Failure() } }
+    func load() async throws -> StoredModuleSettings? { try await inner.load() }
+    func save(_ settings: StoredModuleSettings) async throws { try check(); try await inner.save(settings) }
+    func save(_ settings: StoredModuleSettings, replacing expected: StoredModuleSettings) async throws -> Bool {
+        try check()
+        return try await inner.save(settings, replacing: expected)
     }
 }
 
