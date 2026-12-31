@@ -24,6 +24,7 @@ import WebKit
         configuration.websiteDataStore = store
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = BrowserPolicy.playsVideoInline
+        configuration.allowsPictureInPictureMediaPlayback = BrowserPolicy.allowsPictureInPicture
         #endif
         configuration.mediaTypesRequiringUserActionForPlayback = BrowserPolicy.mediaRequiringUserAction
         let page = WebKitBrowserPage.make(configuration: configuration)

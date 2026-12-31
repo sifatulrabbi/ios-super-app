@@ -168,6 +168,23 @@ import ModuleKit
         #expect(repository.stored.selectedID == c)
     }
 
+    /// ISA-90 keeps this pause: the tab left behind stops playing, so only the tab on show (or in the background, the one
+    /// last shown) plays. Selecting the tab already shown pauses nothing.
+    @Test(.timeLimit(.minutes(1))) func switchingTabsPausesTheTabLeftBehindAndNothingElse() async throws {
+        let engine = FakeBrowserEngine()
+        let model = await loadedModel(engine: engine, repository: try await openRepository(threeTabs))
+        model.preparePage()
+        let left = try #require(livePage(engine, of: model, b))
+
+        model.selectTab(id: b)
+        #expect(left.calls == [.load(two)], "Selecting the tab on show pauses nothing")
+
+        model.selectTab(id: c)
+
+        #expect(left.calls == [.load(two), .pauseMedia], "Paused, not closed: its page stays live")
+        #expect(livePage(engine, of: model, c)?.calls == [.load(three)], "The tab now shown isn't paused")
+    }
+
     @Test(.timeLimit(.minutes(1))) func closingTheSelectedTabSelectsItsRightNeighborOrItsLeftWhenLast() async throws {
         let repository = try await openRepository(threeTabs)
         let engine = FakeBrowserEngine()
