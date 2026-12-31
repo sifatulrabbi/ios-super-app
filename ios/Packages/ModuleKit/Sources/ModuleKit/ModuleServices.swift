@@ -32,6 +32,21 @@ public enum CapabilityError: Error, Equatable {
 public protocol CapabilityBus: Sendable {
     func register<A: ModuleAction>(_ action: A.Type, handler: @escaping @Sendable (A.Input) async throws -> A.Output) async throws
     func perform<A: ModuleAction>(_ action: A.Type, input: A.Input) async throws -> A.Output
+    /// Calls a capability by its ID, with the contract's `Input` and `Output` as JSON (Swift's synthesized `Codable` shape),
+    /// for a caller that gets the ID and the input from outside the app and so has no contract type: the Terminal, for the
+    /// in-app agent. Code that knows the contract calls `perform`.
+    ///
+    /// Throws `unavailable` when nothing provides `id`, `DecodingError` when `input` isn't the contract's `Input`, and
+    /// whatever the handler throws. It checks nothing else: which IDs an outside caller may use is the calling module's
+    /// decision, made before this call.
+    func performJSON(_ id: CapabilityID, input: Data) async throws -> Data
+}
+
+public extension CapabilityBus {
+    /// A bus without a JSON path (a test's fake) provides nothing through it. The shell's own bus implements it.
+    func performJSON(_ id: CapabilityID, input: Data) async throws -> Data {
+        throw CapabilityError.unavailable(id)
+    }
 }
 
 // MARK: Shell interaction
