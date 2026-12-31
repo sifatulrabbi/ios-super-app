@@ -1,0 +1,47 @@
+# The terminal host: a shell for the app's Terminal module, in which an AI agent can run. It has nothing to do
+# with the API's compose.yaml or `make deploy`. Start it with `make terminal-up`, which passes .env.terminal and
+# the hash of its token.
+#
+# The port is published on 127.0.0.1 unless TERMINAL_BIND names another address of this machine. Anyone who can
+# reach it and has the token gets a shell in the container.
+name: ios-super-app-terminal
+
+services:
+  terminal:
+    build:
+      context: .
+      dockerfile: Dockerfile.terminal
+    # Named after the project, so a trial run under another project name does not replace this one's image.
+    image: ${COMPOSE_PROJECT_NAME}:current
+    environment:
+      # Only the hash: everything the agent runs can read the container's environment.
+      TERMINAL_TOKEN_SHA256: ${TERMINAL_TOKEN_SHA256:?Start it with make terminal-up}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    ports:
+      - "${TERMINAL_BIND:-127.0.0.1}:${TERMINAL_PORT:-8436}:8436"
+    volumes:
+      # Installed agents, their logins, history and the workspace.
+      - home:/home/agent
+    # A runaway agent must not starve the API, which shares Docker's memory.
+    mem_limit: 4g
+    pids_limit: 1024
+    # Reaps the processes that tmux and the agents leave behind.
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8436/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  home:

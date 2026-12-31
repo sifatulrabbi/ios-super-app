@@ -113,6 +113,29 @@ After the first deploy and after a hostname change, with the MacBook off or off 
 5. Forgot PIN: tap Request on the phone, run `make recovery-code` on the server, enter the code, and set a new PIN.
 6. On the server, `make logs` shows those requests by path, and `make status` shows the api as healthy.
 
+## Terminal host
+
+The app's Terminal module shows a shell that runs in its own Docker container on the Mac, separate from the API. In that shell an AI agent (opencode is preinstalled) controls the app through the `superapp` command, whose calls travel back over the same WebSocket. `superapp help` lists the commands.
+
+```sh
+make terminal-token        # creates .env.terminal (0600) with a new token, once; prints no secret
+$EDITOR .env.terminal      # set OPENROUTER_API_KEY
+make terminal-up           # builds, starts, and waits until it is healthy
+make terminal-show-token   # prints the token to paste into the app
+make terminal-logs
+make terminal-down         # stops it; the home folder stays in its volume
+```
+
+- **Simulator:** `ws://127.0.0.1:8436/v1/terminal`.
+- **iPhone:** add a route to `http://127.0.0.1:8436` in the Cloudflare Tunnel and use `wss://<hostname>/v1/terminal`. Or set `TERMINAL_BIND` in `.env.terminal` to another address of the Mac, such as its Tailscale IP; that connection is a plain `ws://`, so use only an address that encrypts by itself, like Tailscale's: on a LAN address the token travels in the clear. `TERMINAL_PORT` changes the port.
+- Whoever has the token gets a shell in the container and, while the app is connected, control of its browser. The token stays in `.env.terminal`: the container gets only its SHA-256, and `terminal-host` hides the copy that each connection brings. That keeps the token out of an agent's easy reach, not out of reach of hostile code, which runs as the same user as `terminal-host`.
+- An agent that a web page has tricked can leak what is in the container, such as `OPENROUTER_API_KEY`, and can reach services on the Mac through `host.docker.internal`, including those that listen only on `127.0.0.1`.
+- To replace the token, delete the `TERMINAL_TOKEN` line, then run `make terminal-token terminal-up`. After hostile code ran in the container, also delete the home volume (`docker volume rm ios-super-app-terminal_home` after `make terminal-down`), because what it left there stays.
+
+The shell is a tmux session, so it and a running agent survive a lost connection. They end when the container is replaced, which `make terminal-up` does after a change to the code or to `.env.terminal`. Everything in `/home/agent` survives that too: installed agents, logins, shell history, and `~/workspace`. The first start puts opencode's settings and the agents' instructions there and never overwrites a file that exists, so an update of those reaches an existing volume only after you delete the old file.
+
+Other agents install without root and find the same instructions: `npm i -g @anthropic-ai/claude-code` or `npm i -g @openai/codex`. opencode's version is pinned in `Dockerfile.terminal`.
+
 ## iOS app configuration
 
 The app reads two public values from its Info.plist: `APIHostname` (the API host, used as `https://<host>`) and `WorkOSClientID`. `ios/iossuperapp/Info.plist` holds them as `$(API_HOSTNAME)` and `$(WORKOS_CLIENT_ID)`, and Xcode fills them in at build time from the target's base xcconfig. While the backend runs only in staging, both the Debug and the Release configuration of the `iossuperapp` target use `ios/iossuperapp/Staging.xcconfig`, so a simulator run, a TestFlight archive, and an App Store archive all talk to staging. A configuration with no base xcconfig still compiles, but its build leaves both values empty and the app stops at launch (`AppConfiguration.value` calls `fatalError`); that is how ISA-66 shipped a Release config that could not run.

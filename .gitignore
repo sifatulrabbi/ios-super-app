@@ -4,6 +4,7 @@ AGENTS.local.md
 .env
 .env.*
 !.env.example
+!.env.terminal.example
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
