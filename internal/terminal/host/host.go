@@ -56,7 +56,7 @@ type Config struct {
 	FirstResizeWait time.Duration // how long to wait for a size before starting at 80x24 (2 s)
 	PingInterval    time.Duration // 20 s; Cloudflare drops a socket that is idle for 100 s
 	PingTimeout     time.Duration // 20 s
-	WriteTimeout    time.Duration // 30 s
+	WriteTimeout    time.Duration // 2 min; a tunnel with a full buffer can hold up a write for over a minute
 }
 
 // Host owns the active connection.
@@ -86,7 +86,7 @@ func New(cfg Config) (*Host, error) {
 	setDefault(&cfg.FirstResizeWait, 2*time.Second)
 	setDefault(&cfg.PingInterval, 20*time.Second)
 	setDefault(&cfg.PingTimeout, 20*time.Second)
-	setDefault(&cfg.WriteTimeout, 30*time.Second)
+	setDefault(&cfg.WriteTimeout, 2*time.Minute)
 	return &Host{cfg: cfg, tokenDigest: [sha256.Size]byte(digest)}, nil
 }
 

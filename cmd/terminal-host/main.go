@@ -107,12 +107,22 @@ func run(logger *slog.Logger) error {
 	return errors.Join(shutdownErrors...)
 }
 
+// sendBuffer caps the output that waits in the kernel for one connection. Left alone, Linux grows it to 4 MB, which
+// on a 20 KB/s network is over three minutes of old output in front of every key press and ping.
+const sendBuffer = 128 << 10
+
 // appServer faces the network. ReadTimeout cuts off a client that never sends the body it announced; it no longer
 // applies once a WebSocket has taken over the connection.
 func appServer(handler http.Handler) *http.Server {
 	return &http.Server{
 		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			if tcp, ok := conn.(*net.TCPConn); ok {
+				_ = tcp.SetWriteBuffer(sendBuffer) // without it the connection still works, with more lag
+			}
+			return ctx
+		},
 	}
 }
 

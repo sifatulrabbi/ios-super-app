@@ -259,19 +259,25 @@ func (s *session) pumpResizes(process Process) {
 func (s *session) keepAlive() {
 	ticker := time.NewTicker(s.cfg.PingInterval)
 	defer ticker.Stop()
-	missed := 0
+	missed, seen := 0, int64(0)
 	for {
 		select {
 		case <-ticker.C:
 		case <-s.ended:
 			return
 		}
-		before := s.received.Load()
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.PingTimeout)
 		err := s.conn.Ping(ctx)
+		// The library gives up on sending a ping after 5 s, for example while a slow network holds up a write. The app
+		// could not answer that ping. A write that stays stuck ends the session by WriteTimeout.
+		unsent := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
 		cancel()
-		if err == nil || s.received.Load() != before {
-			missed = 0
+		// Compared with the last round, so a pong that arrives between two pings counts too.
+		if received := s.received.Load(); err == nil || received != seen {
+			missed, seen = 0, received
+			continue
+		}
+		if unsent {
 			continue
 		}
 		if missed++; missed == maxMissedPings {
