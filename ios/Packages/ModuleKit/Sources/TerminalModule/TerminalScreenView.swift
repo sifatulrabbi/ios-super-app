@@ -117,8 +117,11 @@ struct TerminalSetupSections: View {
             }
         }
         Section {
-            SecureField(model.hasSavedToken ? "Saved. Type to replace it." : "Access token", text: $model.token)
-                .notAPassword()
+            // Not a SecureField: iOS offers to save what is typed in one as a password, whatever its content type (checked on
+            // iOS 27), and that copy, in the synced Passwords, is out of the module's cleanup's reach. So the token shows until
+            // it is saved, and never after.
+            TextField(model.hasSavedToken ? "Saved. Type to replace it." : "Access token", text: $model.token)
+                .tokenInput()
                 .accessibilityLabel("Access token")
                 .accessibilityIdentifier("terminalToken")
         } header: {
@@ -181,13 +184,14 @@ private struct TerminalHost: View {
 #endif
 
 private extension View {
-    /// Without a content type iOS takes the token for a password and offers to save it, which would put a copy in the
-    /// synced Passwords, where the module's cleanup can't reach it. iOS doesn't save one-time codes.
-    func notAPassword() -> some View {
+    /// Without autocorrection the keyboard doesn't learn the token either.
+    func tokenInput() -> some View {
         #if os(iOS)
-        textContentType(.oneTimeCode)
+        keyboardType(.asciiCapable)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
         #else
-        self
+        autocorrectionDisabled()
         #endif
     }
 

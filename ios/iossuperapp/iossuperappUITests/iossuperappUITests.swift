@@ -1918,7 +1918,7 @@ final class IOSSuperAppUITests: XCTestCase {
 
         address.tap()
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 18) + "ws://127.0.0.1:1/v1/terminal")
-        let token = app.secureTextFields["terminalToken"]
+        let token = app.textFields["terminalToken"]
         token.tap()
         token.typeText("test-token")
         app.buttons["terminalSave"].tap()
@@ -1928,6 +1928,7 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertLessThanOrEqual(grid.frame.maxY, app.otherElements["shellNavigationBar"].frame.minY, "The last rows, where the prompt is, are above the bar")
         XCTAssertTrue(app.buttons["terminalReconnect"].waitForExistence(timeout: 20), "Nothing listens there, and the user can try again")
 
+        XCTAssertTrue(waitForHittable(app.buttons["shellHome"]), "iOS's Save Password? would cover the screen: the token must stay out of Passwords")
         app.buttons["shellHome"].tap()
         app.buttons["shellSettings"].tap()
         settingsRow(app, "moduleSettings.core.terminal").tap()
