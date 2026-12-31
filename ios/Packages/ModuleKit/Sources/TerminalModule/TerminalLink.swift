@@ -29,6 +29,9 @@ import Observation
     private var connection: (any TerminalConnection)?
     /// Connects, receives, waits and connects again, until it is cancelled or a reason that needs the user ends it.
     private var run: Task<Void, Never>?
+    /// Attempts in a row that brought nothing. Only a frame from the server ends the row: one that takes the connection and
+    /// then can't start its shell would otherwise be asked again every second.
+    private var failures = 0
     private var calls: [Int: Task<Void, Never>] = [:]
     private var nextCallKey = 0
 
@@ -55,6 +58,7 @@ import Observation
     func start(_ endpoint: TerminalEndpoint) {
         stop()
         self.endpoint = endpoint
+        failures = 0
         status = .connecting
         run = Task { [weak self] in await self?.keepConnected(to: endpoint) }
     }
@@ -84,14 +88,12 @@ import Observation
     }
 
     private func keepConnected(to endpoint: TerminalEndpoint) async {
-        var failures = 0
         while !Task.isCancelled {
             status = .connecting
             let reason: TerminalDisconnect
             do {
                 let connection = try await transport.connect(to: endpoint)
                 guard !Task.isCancelled else { return connection.close() }
-                failures = 0
                 reason = await use(connection)
             } catch {
                 reason = error as? TerminalDisconnect ?? .lost
@@ -118,6 +120,7 @@ import Observation
             while true {
                 let frame = try await connection.receive()
                 guard !Task.isCancelled else { return .lost }
+                failures = 0
                 switch frame {
                 case .binary(let bytes):
                     display.feed(bytes)

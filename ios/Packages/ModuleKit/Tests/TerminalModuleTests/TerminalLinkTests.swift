@@ -116,7 +116,7 @@ import ModuleKit
         #expect(answer("NEXT")?["output"] != nil)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aDropIsRetriedWithGrowingWaitsAndAConnectionStartsThemOver() async throws {
+    @Test(.timeLimit(.minutes(1))) func aDropIsRetriedWithGrowingWaitsAndAWorkingConnectionStartsThemOver() async throws {
         let transport = FakeTransport(failures: [.unreachable("no"), .refused(status: 502)])
         let link = link(transport)
         link.start(testEndpoint)
@@ -129,6 +129,7 @@ import ModuleKit
         #expect(await eventually { link.status == .connected })
         #expect(sleep.asked == [.seconds(1), .seconds(2)])
 
+        transport.connections[0].push(.binary(Data("$ ".utf8)))
         transport.connections[0].drop(.lost)
         #expect(await eventually { sleep.asked.count == 3 })
         #expect(link.status == .disconnected(.lost))
@@ -208,5 +209,22 @@ import ModuleKit
         #expect(connection.sent.count == sent, "Neither the call's answer nor typing goes to an ended connection")
         #expect(link.status == .idle, "It doesn't come back")
         #expect(transport.connections.count == 1)
+    }
+
+    /// A host that accepts and then can't start its shell closes at once, every time.
+    @Test(.timeLimit(.minutes(1))) func aServerThatEndsEveryConnectionAtOnceIsRetriedWithGrowingWaits() async {
+        let transport = FakeTransport()
+        let link = link(transport)
+        link.start(testEndpoint)
+
+        for attempt in 1...3 {
+            #expect(await eventually { transport.connections.count == attempt && link.status == .connected })
+            transport.connections[attempt - 1].drop(.lost)
+            #expect(await eventually { sleep.asked.count == attempt })
+            sleep.wake()
+        }
+        link.stop()
+
+        #expect(sleep.asked == [.seconds(1), .seconds(2), .seconds(4)])
     }
 }
