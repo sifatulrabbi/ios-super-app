@@ -126,6 +126,35 @@ import BrowserContracts
         #expect(try await click(page, ["text": "B"]) == nil)
     }
 
+    /// Elements named like a member of the document or of their form hide that member, in the script's world too.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        #"<form name="body">Only this</form>"#,
+        #"<img name="querySelectorAll">"#,
+        #"<img name="title">"#,
+        #"<img name="documentElement"><img name="execCommand">"#,
+        #"<form onclick="1"><input name="getAttribute"><input name="children"><input name="labels"><input name="localName"><input name="querySelector"><input name="innerText"></form>"#,
+        #"<form onclick="1"><input name="childNodes"><input name="getRootNode"><input name="shadowRoot"><input name="isContentEditable"><input name="href"></form>"#,
+    ]) func namedElementsHideNothingFromTheScripts(clobber: String) async throws {
+        let page = try await page("<p>Real text</p>\(clobber)<button onclick=\"note('go')\">Go</button><textarea id=t></textarea><div id=rich contenteditable=true>Old</div>")
+        let contents = try await read(page)
+        #expect(contents.title == "Test")
+        #expect(contents.text.contains("Real text"))
+        #expect(try await click(page, ["ref": try #require(contents.ref("Go"))]) == nil)
+        #expect(try await click(page, ["text": "real text"]) == nil)
+        #expect(try await notes(page) == "go")
+        #expect(try await type(page, ["selector": "#t"], "x", submit: true) == nil)
+        #expect(try await type(page, ["selector": "#rich"], "New") == nil)
+        #expect(try await read(page).elements.suffix(2).map(\.value) == ["x", "New"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFormWhoseFieldsHideItsMembersIsClicked() async throws {
+        let page = try await page("""
+        <form id="f" onclick="note('form')"><input name="click"><input name="focus"><input name="dispatchEvent"><input name="scrollIntoView"><input name="getBoundingClientRect"></form>
+        """)
+        #expect(try await click(page, ["selector": "#f"]) == nil)
+        #expect(try await notes(page) == "form")
+    }
+
     @Test(.timeLimit(.minutes(1))) func openShadowRootsAreReached() async throws {
         let page = try await page("""
         <div id="host"></div><script>
