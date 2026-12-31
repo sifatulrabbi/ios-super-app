@@ -112,6 +112,7 @@ struct TerminalSetupSections: View {
         }
         Section {
             SecureField(model.hasSavedToken ? "Saved. Type to replace it." : "Access token", text: $model.token)
+                .notAPassword()
                 .accessibilityLabel("Access token")
                 .accessibilityIdentifier("terminalToken")
         } header: {
@@ -169,6 +170,16 @@ private struct TerminalHost: View {
 #endif
 
 private extension View {
+    /// Without a content type iOS takes the token for a password and offers to save it, which would put a copy in the
+    /// synced Passwords, where the module's cleanup can't reach it. iOS doesn't save one-time codes.
+    func notAPassword() -> some View {
+        #if os(iOS)
+        textContentType(.oneTimeCode)
+        #else
+        self
+        #endif
+    }
+
     func addressInput() -> some View {
         #if os(iOS)
         keyboardType(.URL)
