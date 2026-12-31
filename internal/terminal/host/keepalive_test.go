@@ -65,6 +65,16 @@ func TestASlowUploadCountsAsAnAnswerToPings(t *testing.T) {
 	}
 }
 
+// The iPhone app pings the host too, and reconnects when no answer comes.
+func TestAnswersTheAppsPings(t *testing.T) {
+	f := newFixture(t, nil, "cat")
+	a := dial(t, f)
+	a.conn.CloseRead(a.ctx) // reads in the background, which receives the pong
+	if err := a.conn.Ping(a.ctx); err != nil {
+		t.Fatalf("no pong: %v", err)
+	}
+}
+
 func TestAnAppThatReceivesOutputSlowlyStaysConnected(t *testing.T) {
 	f := newFixture(t, func(c *host.Config) { c.PingInterval = 100 * time.Millisecond }, "yes")
 	server := httptest.NewUnstartedServer(f.host.Handler())

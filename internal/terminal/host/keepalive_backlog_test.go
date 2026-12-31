@@ -175,15 +175,20 @@ func TestACallWhoseCallerGaveUpWhileItWaitedIsNotSent(t *testing.T) {
 // Time for output on its way must not keep a dead app forever.
 func TestADeadAppIsDroppedInTime(t *testing.T) {
 	for name, c := range map[string]struct {
-		output int
-		limit  time.Duration
+		output          int
+		delivery, limit time.Duration // the links stall after delivery
 	}{
-		"nothing on its way": {0, 2 * time.Minute},
-		"3 MB on its way":    {3 << 20, 6 * time.Minute},
-		"30 MB on its way":   {30 << 20, 8 * time.Minute}, // in a tunnel that takes everything
+		"nothing on its way": {0, 0, 2 * time.Minute},
+		"5 MB that arrived":  {5 << 20, 5 * time.Minute, 2 * time.Minute}, // 256 s at 20 KB/s
+		"3 MB on its way":    {3 << 20, 0, 6 * time.Minute},
+		"30 MB on its way":   {30 << 20, 0, 8 * time.Minute}, // in a tunnel that takes everything
 	} {
 		t.Run(name, func(t *testing.T) {
 			withSlowApp(t, newBurst(c.output), 40<<20, 20<<10, true, func(t *testing.T, app slowApp) {
+				time.Sleep(c.delivery)
+				if !app.host.Status().Connected {
+					t.Error("dropped before the links stalled")
+				}
 				app.toApp.stall()
 				app.toHost.stall()
 				time.Sleep(c.limit)

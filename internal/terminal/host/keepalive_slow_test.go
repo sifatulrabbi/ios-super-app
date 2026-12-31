@@ -17,8 +17,8 @@ import (
 )
 
 // Linux lets a send buffer grow to 4 MB, and a tunnel in front of the host can have such a buffer too. A write then
-// waits until a third of it is free, over a minute at 20 KB/s. A ping behind that write gives up after 5 s without
-// being sent, and a pong takes minutes.
+// waits until a third of it is free, over a minute at 20 KB/s. A ping waits its turn behind that write, and its pong
+// comes back only after everything written before the ping has arrived, minutes later.
 func TestAnAppOnASlowNetworkWithABigSendBufferStaysConnected(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		process := &fakeProcess{output: make([]byte, 4<<10), closed: make(chan struct{})}
