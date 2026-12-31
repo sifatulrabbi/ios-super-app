@@ -97,6 +97,25 @@ import ModuleKit
         #expect(await eventually { answered() == ["FAST", "SLOW"] })
     }
 
+    /// `-1e999` is JSON, but `JSONSerialization` reads it as infinity and can't write that back: writing raises an
+    /// Objective-C exception, which `try?` doesn't catch and which ends the app.
+    @Test(.timeLimit(.minutes(1)), arguments: ["-1e999", #"{"a":-1e999}"#, #"{"a":[{"b":-1e999}]}"#])
+    func aNumberTooLargeToHoldIsRefusedAndTheConnectionGoesOn(_ input: String) async throws {
+        let transport = FakeTransport()
+        let link = link(transport, bus: ScriptedBus { _, _ in Data("{}".utf8) })
+        link.start(testEndpoint)
+        #expect(await eventually { link.status == .connected })
+        let connection = try #require(transport.connections.first)
+        func answer(_ id: String) -> NSDictionary? { connection.sentTexts.compactMap(json).first { $0["id"] as? String == id } }
+
+        connection.push(.text(#"{"type":"call","id":"HUGE","capability":"no.such.v1","input":\#(input)}"#))
+        connection.push(.text(#"{"type":"call","id":"NEXT","capability":"browser.list-tabs.v1","input":{}}"#))
+
+        #expect(await eventually { answer("NEXT") != nil && answer("HUGE") != nil })
+        #expect(answer("HUGE")?["error"] != nil)
+        #expect(answer("NEXT")?["output"] != nil)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aDropIsRetriedWithGrowingWaitsAndAConnectionStartsThemOver() async throws {
         let transport = FakeTransport(failures: [.unreachable("no"), .refused(status: 502)])
         let link = link(transport)

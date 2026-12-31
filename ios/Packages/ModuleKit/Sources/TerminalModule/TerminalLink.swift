@@ -124,6 +124,8 @@ import Observation
                 case .text(let text):
                     switch TerminalMessages.decode(text) {
                     case .call(let call): answer(call, on: connection)
+                    case .unreadableCall(let id):
+                        connection.send(.text(TerminalMessages.result(id: id, .failure(TerminalCallError(code: .invalidInput, message: "the input has a number too large to read")))))
                     case .exit(let code): exitCode = code
                     case .unknown: break
                     }

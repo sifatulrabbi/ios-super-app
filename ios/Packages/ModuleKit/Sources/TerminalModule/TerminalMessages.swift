@@ -43,6 +43,8 @@ enum TerminalMessages {
 
     enum FromServer: Sendable, Equatable {
         case call(TerminalCall)
+        /// A call whose input can't be passed on; it is answered `invalid_input`.
+        case unreadableCall(id: String)
         /// The shell ended; the server closes the connection next.
         case exit(code: Int)
         /// An unknown type, or a frame that isn't the protocol's: ignored, so a newer server can add types.
@@ -54,9 +56,12 @@ enum TerminalMessages {
         switch type {
         case "call":
             // Without an ID there is nothing to answer.
-            guard let id = object["id"] as? String, let capability = object["capability"] as? String,
-                  let input = try? JSONSerialization.data(withJSONObject: object["input"] ?? [String: Any](), options: .fragmentsAllowed)
-            else { return .unknown }
+            guard let id = object["id"] as? String, let capability = object["capability"] as? String else { return .unknown }
+            let value = object["input"] ?? [String: Any]()
+            // `-1e999` is read as infinity, and writing that back raises an Objective-C exception, which `try?` doesn't catch
+            // and which would end the app. So ask first.
+            guard JSONSerialization.isValidJSONObject([value]), let input = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)
+            else { return .unreadableCall(id: id) }
             return .call(TerminalCall(id: id, capability: capability, input: input))
         case "exit":
             return .exit(code: object["code"] as? Int ?? 0)
