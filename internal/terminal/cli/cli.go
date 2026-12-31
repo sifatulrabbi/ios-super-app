@@ -249,7 +249,7 @@ func runStatus(ctx context.Context, args []string, env Env) error {
 		return err
 	}
 	if parsed.has("json") {
-		data, err := json.Marshal(status)
+		data, err := encodeJSON(status)
 		if err != nil {
 			return err
 		}

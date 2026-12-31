@@ -41,3 +41,22 @@ func TestReadableOutputHasNoControlCharacters(t *testing.T) {
 		})
 	}
 }
+
+func TestScreenshotWithJSONDoesNotEscapeTheURLOrPath(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "a&b.jpg")
+	app := &fakeApp{output: `{"url":"https://a.b/?a=1&b=<2>","width":1,"height":1,"data":"aGVsbG8="}`}
+	got := run(t, app, t.TempDir(), "", "browser", "screenshot", "--json", "--out", out)
+	if got.code != 0 || !strings.Contains(got.stdout, `"https://a.b/?a=1&b=<2>"`) || !strings.Contains(got.stdout, `"`+out+`"`) {
+		t.Fatalf("exit %d %s, printed %q", got.code, got.stderr, got.stdout)
+	}
+}
+
+func TestAScreenshotOfAnUnknownShapeDoesNotSuggestJSON(t *testing.T) {
+	app := &fakeApp{output: `{"width":1.5,"height":1,"data":"aGVsbG8="}`}
+	for _, args := range [][]string{{"browser", "screenshot"}, {"browser", "screenshot", "--json"}} {
+		got := run(t, app, t.TempDir(), "", args...)
+		if got.code != 1 || !strings.HasPrefix(got.stderr, "error: unexpected_output: ") || strings.Contains(got.stderr, "--json") {
+			t.Fatalf("%v: got %+v", args, got)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -62,6 +63,17 @@ func withoutControls(text string) string {
 func printJSON(env Env, output json.RawMessage) error {
 	_, err := fmt.Fprintf(env.Stdout, "%s\n", output)
 	return err
+}
+
+// encodeJSON leaves &, < and > as they are, so a URL or path in the answer can be copied.
+func encodeJSON(value any) (json.RawMessage, error) {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSpace(out.Bytes()), nil
 }
 
 func decode(output json.RawMessage, into any) error {
@@ -168,17 +180,19 @@ func elementLine(e element) string {
 // saveScreenshot writes the image to a file and puts the file's path in the answer in place of the image, which
 // would fill an agent's context. The raw answer is still there through "superapp call".
 func saveScreenshot(env Env, a arguments, output json.RawMessage) (json.RawMessage, error) {
-	var shot screenshot
-	if err := decode(output, &shot); err != nil {
-		return nil, err
+	// --json needs the image too, so it cannot show what is wrong. head keeps a good image out of the way.
+	unreadable := &terminal.Error{
+		Code:    "unexpected_output",
+		Message: "the app's answer has no image this command can read; look at it with: superapp call browser.screenshot.v1 | head -c 500",
 	}
+	var shot screenshot
 	var fields map[string]any
-	if err := decode(output, &fields); err != nil {
-		return nil, err
+	if json.Unmarshal(output, &shot) != nil || json.Unmarshal(output, &fields) != nil {
+		return nil, unreadable
 	}
 	image, err := base64.StdEncoding.DecodeString(shot.Data)
 	if err != nil || len(image) == 0 {
-		return nil, &terminal.Error{Code: "unexpected_output", Message: "the app's answer has no readable image"}
+		return nil, unreadable
 	}
 	path := a.flags["out"]
 	if path == "" {
@@ -195,7 +209,7 @@ func saveScreenshot(env Env, a arguments, output json.RawMessage) (json.RawMessa
 	}
 	delete(fields, "data")
 	fields["path"] = path
-	return json.Marshal(fields)
+	return encodeJSON(fields)
 }
 
 func showScreenshot(env Env, output json.RawMessage) error {
