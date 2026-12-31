@@ -50,6 +50,8 @@ struct BrowserHistory {
     func stopLoading()
     /// Pauses audio and video, for when the screen goes away (Home, Recents, a lock).
     func pauseMedia()
+    /// A page has arrived: the history has an entry. False while the first load is still on its way.
+    var hasHistory: Bool { get }
     /// The user can see the view: it is in a window with some size, and the app is active. False while the app is locked,
     /// since the lock takes the whole shell off screen, and in the background.
     var isOnScreen: Bool { get }

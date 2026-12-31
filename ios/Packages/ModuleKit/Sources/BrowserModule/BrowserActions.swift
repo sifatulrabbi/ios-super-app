@@ -90,7 +90,8 @@ extension BrowserModule {
 
     // MARK: The page
 
-    /// Doesn't wait for a load in progress first: this one replaces it.
+    /// Doesn't wait for a load in progress first, since this one replaces it, unless it is the tab's first and nothing of it
+    /// arrived yet (a saved tab not shown since the relaunch): the tab would lose that page, with nothing to go back to.
     func navigate(_ input: NavigateTab.Input) async throws -> NavigateTab.Output {
         try input.validate()
         return try await act(on: input.tabID, for: NavigateTab.id, needsPage: false) { target in
@@ -98,6 +99,10 @@ extension BrowserModule {
             let wasAtHome = target.tab.isAtHome
             target.model.setAtHome(false, target.tab)
             do {
+                _ = try await self.wait(self.limits.load) {
+                    let page = try self.page(of: target)
+                    return page.hasHistory || !page.state.isLoading || target.tab.failure != nil
+                }
                 _ = try await self.shownPage(of: target)
             } catch {
                 if wasAtHome { target.model.setAtHome(true, target.tab) }
@@ -110,9 +115,11 @@ extension BrowserModule {
         }
     }
 
+    /// Works after a failed load too, whose page never came: back is a way out of it, as for the user.
     func goBack(_ input: GoBack.Input) async throws -> GoBack.Output {
         try await act(on: input.tabID, for: GoBack.id) { target in
-            let page = try await self.readyPage(of: target)
+            _ = try await self.wait(self.limits.load) { try !self.page(of: target).state.isLoading || target.tab.failure != nil }
+            let page = try await self.shownPage(of: target)
             guard page.state.canGoBack else { throw BrowserActionFailure.nothingToGoBackTo }
             let started = target.tab.navigationsStarted
             page.goBack()
@@ -224,7 +231,12 @@ extension BrowserModule {
             guard let id = known ?? model.selectedTabID, let tab = model.bringForward(id: id, opening: session.opening) else {
                 throw model.isClosed ? CapabilityError.unavailable(capability) : model.loadState == .unreadable ? BrowserActionFailure.tabsUnreadable : BrowserActionFailure.noSuchTab
             }
-            return try await work(Target(capability: capability, model: model, tab: tab))
+            do {
+                return try await work(Target(capability: capability, model: model, tab: tab))
+            } catch let failure as BrowserActionFailure {
+                // A stop closes the page under a script or a picture, which then fails for that.
+                throw model.isClosed ? CapabilityError.unavailable(capability) : failure
+            }
         }
         lastAction = Task { _ = await action.result }
         return try await withTaskCancellationHandler { try await action.value } onCancel: { action.cancel() }
@@ -306,10 +318,12 @@ extension BrowserModule {
     /// Step 4: waits for a navigation begun since the count was `started`, if one begins, and for its load. A load still
     /// going at the limit is left to go on.
     private func settle(_ target: Target, since started: Int) async throws {
-        let navigates = try await wait(limits.settle) { try self.page(of: target).state.isLoading || target.tab.navigationsStarted > started }
-        if navigates {
-            _ = try await wait(limits.load) { try !self.page(of: target).state.isLoading }
+        // Loading alone may be an earlier load, which can end before this navigation begins.
+        _ = try await wait(limits.settle) {
+            _ = try self.page(of: target)
+            return target.tab.navigationsStarted > started
         }
+        _ = try await wait(limits.load) { try !self.page(of: target).state.isLoading }
         if target.tab.failure != nil { throw BrowserActionFailure.pageNotLoaded }
     }
 

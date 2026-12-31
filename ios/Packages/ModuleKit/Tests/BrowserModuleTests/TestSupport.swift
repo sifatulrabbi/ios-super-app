@@ -323,6 +323,7 @@ struct NoSessions: ModuleSessionStore {
     /// Every load and Back finishes at once, with a history, as a fast site would; otherwise a test sends the events.
     var loadsAtOnce = false
     private var visited: [URL] = []
+    var hasHistory = false
     /// What `isOnScreen` answers the first times it is asked, before the value it was set to.
     var firstLooks: [Bool] = []
     private var isShown = true
@@ -429,6 +430,7 @@ struct NoSessions: ModuleSessionStore {
     func pauseMedia() { calls.append(.pauseMedia) }
     func clear() { calls.append(.clear) }
     func detach() { calls.append(.detach) }
+    var hasHistory = false
     var isOnScreen = true
     var scriptAnswer: Result<String, any Error> = .success("")
     private(set) var scripts: [(body: String, arguments: [String: Any])] = []

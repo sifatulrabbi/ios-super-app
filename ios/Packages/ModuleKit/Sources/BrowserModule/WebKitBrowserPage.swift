@@ -18,6 +18,7 @@ import WebKit
     var interactionState: Any? { get set }
     /// Takes the view out of whatever shows it.
     func detach()
+    var hasHistory: Bool { get }
     var isOnScreen: Bool { get }
     /// Answers later, once, rather than being `async`: an `async` call would keep the web view (and so the account's data
     /// store) alive until a hung page answered, long after the page closed.
@@ -83,6 +84,7 @@ import WebKit
     func stopLoading() { webView?.stop() }
     func pauseMedia() { webView?.pauseMedia() }
 
+    var hasHistory: Bool { webView?.hasHistory ?? false }
     var isOnScreen: Bool { webView?.isOnScreen ?? false }
 
     func runScript(_ body: String, arguments: [String: Any]) async throws -> String {
@@ -214,6 +216,7 @@ extension WKWebView: BrowserWebView {
     func pauseMedia() { pauseAllMediaPlayback(completionHandler: nil) }
     func clear() { load(URLRequest(url: URL(string: "about:blank")!)) }
     func detach() { removeFromSuperview() }
+    var hasHistory: Bool { backForwardList.currentItem != nil }
     /// Only while the app is active: in the background the view keeps its window (a PIN lock comes only on the way back),
     /// and in the app switcher `AppSwitcherCover` hides it.
     var isOnScreen: Bool {

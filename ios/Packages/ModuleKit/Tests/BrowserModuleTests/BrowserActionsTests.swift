@@ -261,6 +261,50 @@ import BrowserContracts
         await browser.module.stop()
     }
 
+    @Test(.timeLimit(.minutes(1))) func anActionCancelledWhileWaitingItsTurnShowsNothing() async throws {
+        let hold = Gate()
+        let browser = try await started(limits: Self.patient, page: { page in
+            page.loadsAtOnce = true
+            page.onScript = { _ in await hold.wait(); return Self.contents }
+        })
+        let first = Task { try await browser.perform(ReadPage.self, ReadPage.Input(tabID: a)) }
+        #expect(await eventually { browser.engine.pages.first?.scripts.count == 1 })
+        let second = Task { try await browser.perform(ReadPage.self, ReadPage.Input(tabID: b)) }
+        for _ in 0..<50 { await Task.yield() }
+        second.cancel()
+        hold.open()
+
+        _ = try await first.value
+        await #expect(throws: CancellationError.self) { try await second.value }
+        #expect(browser.shows.shown == ["tab:\(a)"])
+        await browser.module.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aLaterOpeningKeepsTheScreenFromAnEarlierAction() async throws {
+        let browser = try await started(page: answering(Self.contents))
+        let model = await browser.openScreen()
+        await model.follow(destination: BrowserDestination.make(tabID: b), opening: 100)
+
+        // The recorder hands this action opening 1, older than the one followed. Only the selection matters here.
+        _ = try? await browser.perform(ReadPage.self, ReadPage.Input(tabID: a))
+
+        #expect(model.selectedTabID == b)
+        await browser.module.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStopWhileAScriptRunsMakesTheActionUnavailable() async throws {
+        let hold = Gate()
+        let browser = try await started(limits: Self.patient, page: { page in
+            page.loadsAtOnce = true
+            page.onScript = { _ in await hold.wait(); throw BrowserPageError.closed }
+        })
+        let reading = Task { try await browser.perform(ReadPage.self, ReadPage.Input()) }
+        #expect(await eventually { browser.engine.pages.first?.scripts.count == 1 })
+        await browser.module.stop()
+        hold.open()
+        await #expect(throws: CapabilityError.unavailable(ReadPage.id)) { try await reading.value }
+    }
+
     // MARK: Waiting for the page
 
     @Test(.timeLimit(.minutes(1))) func anActionWaitsForALoadInProgress() async throws {
@@ -409,6 +453,26 @@ import BrowserContracts
         await browser.module.stop()
     }
 
+    /// The load that navigate replaces ends first, before the new one begins.
+    @Test(.timeLimit(.minutes(1))) func theEndOfTheLoadNavigateReplacesIsNotItsOwn() async throws {
+        var limits = Self.patient
+        limits.settle = .seconds(30)
+        let browser = try await started(limits: limits, page: { page in
+            page.hasHistory = true
+            page.state = BrowserPageState(url: URL(string: "https://example.com/one"), isLoading: true)
+        })
+        let navigating = Task { try await browser.perform(NavigateTab.self, NavigateTab.Input(url: next)) }
+        #expect(await eventually { browser.engine.pages.first?.calls.contains(.load(next)) == true })
+        let page = browser.engine.pages[0]
+        page.send(.stateChanged(BrowserPageState(url: one, title: "One")))
+        try await Task.sleep(for: .milliseconds(30))
+        page.send(.started)
+        page.send(.stateChanged(BrowserPageState(url: next, isLoading: true)))
+        page.send(.stateChanged(BrowserPageState(url: next, title: "Next")))
+        #expect(try await navigating.value == PageSummary(tabID: a, url: next, title: "Next"))
+        await browser.module.stop()
+    }
+
     @Test(.timeLimit(.minutes(1))) func aNavigationThatFailsIsPageNotLoaded() async throws {
         let browser = try await started(limits: Self.patient, page: { _ in })
         let navigating = Task { try await browser.perform(NavigateTab.self, NavigateTab.Input(url: next)) }
@@ -426,6 +490,37 @@ import BrowserContracts
         #expect(try await browser.perform(GoBack.self, GoBack.Input()) == PageSummary(tabID: a, url: one, title: "Title of one"))
         await #expect(throws: BrowserActionFailure.nothingToGoBackTo) { try await browser.perform(GoBack.self, GoBack.Input()) }
         #expect(browser.module.screen.current?.isAtHome == false)
+        await browser.module.stop()
+    }
+
+    /// The failed page never came, so Back leaves the one still there, as the user's own Back does.
+    @Test(.timeLimit(.minutes(1))) func goBackWorksAfterANavigationThatFailed() async throws {
+        let browser = try await started()
+        _ = try await browser.perform(NavigateTab.self, NavigateTab.Input(url: next))
+        browser.engine.pages[0].send(.started)
+        browser.engine.pages[0].send(.failed(.hostNotFound, failingURL: two))
+
+        #expect(try await browser.perform(GoBack.self, GoBack.Input()).url == one)
+        await browser.module.stop()
+    }
+
+    /// A tab not shown since the relaunch: replacing its saved page before that arrives would leave nothing to go back to.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func navigateLetsATabsFirstPageArriveOrFailFirst(arrives: Bool) async throws {
+        let browser = try await started(limits: Self.patient, page: { $0.state = BrowserPageState(isLoading: true) })
+        let navigating = Task { try await browser.perform(NavigateTab.self, NavigateTab.Input(tabID: b, url: next)) }
+        #expect(await eventually { browser.engine.pages.first?.calls.contains(.load(two)) == true })
+        let page = browser.engine.pages[0]
+        page.send(.started)
+        page.send(.stateChanged(BrowserPageState(url: two, isLoading: true)))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(page.calls == [.load(two)])
+
+        // It arrived, though the rest of it still loads.
+        if arrives { page.hasHistory = true } else { page.send(.failed(.offline, failingURL: two)) }
+        #expect(await eventually { page.calls.contains(.load(next)) })
+        page.send(.started)
+        page.send(.stateChanged(BrowserPageState(url: next, title: "Next")))
+        #expect(try await navigating.value.url == next)
         await browser.module.stop()
     }
 
