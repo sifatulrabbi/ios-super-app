@@ -175,6 +175,44 @@ import Testing
         #expect(peer.texts.map(\.count) == [screenshot.count])
     }
 
+    /// The first screenshot arrived and the second is still on its way when the app asks.
+    @Test(.timeLimit(.minutes(1))) func aSlowUploadAfterAnotherIsNotADeadConnection() async throws {
+        let server = try LoopbackWebSocketServer(readsPerSecond: 300_000)
+        defer { server.stop() }
+        let (connection, peer) = try await connect(to: server)
+        defer { connection.close() }
+        let screenshots = [600_000, 2_700_000]
+
+        for length in screenshots { connection.send(.text(String(repeating: "a", count: length))) }
+        #expect(await eventually { !peer.texts.isEmpty || peer.isOver })
+        try await Task.sleep(for: .seconds(1))
+        connection.checkAlive()
+
+        #expect(await eventually { peer.texts.count == 2 || peer.isOver })
+        #expect(peer.texts.map(\.count) == screenshots)
+    }
+
+    /// Screenshots that arrived long ago say nothing about how long the next ping may take.
+    @Test(.timeLimit(.minutes(1)), arguments: [1, 12]) func whatArrivedBeforeGivesADeadConnectionNoMoreTime(screenshots: Int) async throws {
+        let server = try LoopbackWebSocketServer()
+        defer { server.stop() }
+        let (connection, peer) = try await connect(to: server)
+        defer { connection.close() }
+        // As the link does all along: `URLSession` reads the answers to its pings only while something waits for a frame.
+        let receiving = Task { try await connection.receive() }
+        for _ in 0..<screenshots { connection.send(.text(String(repeating: "a", count: 1_200_000 / screenshots))) }
+        #expect(await eventually { peer.texts.count == screenshots })
+        // Time for the server's answers to come back.
+        try await Task.sleep(for: .seconds(1))
+
+        peer.goSilent()
+        let asked = ContinuousClock.now
+        connection.checkAlive()
+
+        await #expect(throws: TerminalDisconnect.lost) { try await receiving.value }
+        #expect(ContinuousClock.now - asked < .seconds(12))
+    }
+
     /// A long output on a slow network: the answer to the ping comes behind what the server already sent.
     @Test(.timeLimit(.minutes(1))) func aSlowDownloadIsNotADeadConnection() async throws {
         let server = try LoopbackWebSocketServer()
