@@ -204,4 +204,23 @@ import ModuleHost
         await module.stop()
         #expect(module.settingsForm == nil)
     }
+
+    /// An address typed in Settings and abandoned, then another server saved on the Terminal's screen.
+    @Test(.timeLimit(.minutes(1))) func anAddressAbandonedInSettingsGivesWayToTheOneSavedSince() async throws {
+        let module = try await module()
+        _ = module.makeSettingsView()
+        let form = try #require(module.settingsForm)
+        await form.load()
+        form.serverURL = "wss://abandoned.example/v1/terminal"
+        let next = URL(string: "wss://next.example/v1/terminal")!
+        try await module.configuration.save(serverURL: next, token: "first")
+
+        _ = module.makeSettingsView()
+        await form.load()
+        #expect(form.serverURL == next.absoluteString && !form.hasEdits)
+        form.token = "second"
+        await form.save()
+
+        #expect(try await module.configuration.load().endpoint == TerminalEndpoint(url: next, token: "second"))
+    }
 }

@@ -12,8 +12,8 @@ import Observation
     private(set) var isSaving = false
     private(set) var problem: String?
 
-    /// The address last read or saved, to tell what was typed since.
-    private var savedURL = ""
+    /// The address last read or saved, to tell what was typed since. The terminal uses this one until a save.
+    private(set) var savedURL = ""
     private var savedToken: TerminalToken?
 
     private let configuration: TerminalConfiguration
@@ -25,7 +25,9 @@ import Observation
         self.onSaved = onSaved
     }
 
-    private var hasEdits: Bool { serverURL != savedURL || !token.isEmpty }
+    /// Whether something typed isn't saved. The form says so: what is typed stays, and would pass for what is saved.
+    var hasEdits: Bool { hasEditedURL || !token.isEmpty }
+    var hasEditedURL: Bool { serverURL != savedURL }
 
     /// Whether there is a saved token for the address in the field, which then needs none typed.
     var hasSavedToken: Bool {
@@ -33,13 +35,13 @@ import Observation
         return savedToken.belongs(to: url)
     }
 
-    /// Reads what is saved, unless something typed isn't saved yet: a lock builds the settings screen again, and leaving to
-    /// copy the token is what locks. For the settings screen; the Terminal's screen calls `show` instead.
+    /// Reads what is saved. What is typed and not saved stays, since a lock builds the settings screen again and leaving to
+    /// copy the token is what locks; but not once another address was saved since, on the Terminal's screen: it was typed
+    /// over one that is gone. For the settings screen; the Terminal's screen calls `show` instead.
     func load() async {
-        guard !hasEdits else { return }
         do {
             let saved = try await configuration.load()
-            guard !hasEdits else { return }
+            guard !hasEdits || saved.serverURL != savedURL else { return }
             show(saved)
         } catch {
             problem = "Could not read the Terminal's settings."
@@ -52,6 +54,12 @@ import Observation
         savedToken = saved.token
         token = ""
         problem = nil
+    }
+
+    /// Back to what is saved, read again: a save that failed halfway may have changed it.
+    func discardChanges() async {
+        (serverURL, token) = (savedURL, "")
+        await load()
     }
 
     func save() async {

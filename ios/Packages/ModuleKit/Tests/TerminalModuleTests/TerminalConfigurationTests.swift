@@ -162,4 +162,23 @@ import ModuleKit
         try await configuration.save(serverURL: URL(string: "wss://other.example/v1/terminal")!, token: nil)
         #expect(try await configuration.load().endpoint == nil)
     }
+
+    @Test(.timeLimit(.minutes(1))) func theFormSaysWhatIsNotSavedAndCanDiscardIt() async {
+        let form = setup(MemorySettingsStorage(), MemoryTokenStore())
+        #expect(!form.hasEdits)
+        form.serverURL = testEndpoint.url.absoluteString
+        form.token = "secret"
+        #expect(form.hasEdits && form.hasEditedURL)
+        await form.save()
+        #expect(!form.hasEdits)
+
+        form.token = "typed"
+        #expect(form.hasEdits && !form.hasEditedURL)
+        form.serverURL = "wss://abandoned.example"
+        #expect(form.hasEditedURL && form.savedURL == testEndpoint.url.absoluteString)
+        await form.discardChanges()
+
+        #expect(!form.hasEdits && form.token.isEmpty && form.hasSavedToken)
+        #expect(form.serverURL == testEndpoint.url.absoluteString)
+    }
 }

@@ -1914,6 +1914,7 @@ final class IOSSuperAppUITests: XCTestCase {
         enterUnlockPIN(app, "004286")
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         XCTAssertEqual(address.value as? String, "http://127.0.0.1:1")
+        XCTAssertTrue(app.staticTexts["terminalNotSaved"].exists, "What is only typed doesn't pass for what is saved")
 
         address.tap()
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 18) + "ws://127.0.0.1:1/v1/terminal")
@@ -1926,6 +1927,18 @@ final class IOSSuperAppUITests: XCTestCase {
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(grid.frame.maxY, app.otherElements["shellNavigationBar"].frame.minY, "The last rows, where the prompt is, are above the bar")
         XCTAssertTrue(app.buttons["terminalReconnect"].waitForExistence(timeout: 20), "Nothing listens there, and the user can try again")
+
+        app.buttons["shellHome"].tap()
+        app.buttons["shellSettings"].tap()
+        settingsRow(app, "moduleSettings.core.terminal").tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["terminalDiscard"].exists)
+        address.tap()
+        address.typeText("/abandoned")
+        XCTAssertTrue(app.staticTexts["terminalNotSaved"].waitForExistence(timeout: 5))
+        app.buttons["terminalDiscard"].tap()
+        XCTAssertTrue(app.staticTexts["terminalNotSaved"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(address.value as? String, "ws://127.0.0.1:1/v1/terminal")
     }
 
     /// Leaves the app and comes back with the default Immediately auto-lock, so the PIN gate shows.

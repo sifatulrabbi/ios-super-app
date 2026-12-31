@@ -109,6 +109,12 @@ struct TerminalSetupSections: View {
                 .accessibilityIdentifier("terminalServerURL")
         } header: {
             Text("Server address")
+        } footer: {
+            // An address left here for days would pass for the one in use, and get the next token typed below it.
+            if model.hasEditedURL {
+                Text(model.savedURL.isEmpty ? "Not saved yet." : "Not saved. The Terminal still uses \(model.savedURL)")
+                    .accessibilityIdentifier("terminalNotSaved")
+            }
         }
         Section {
             SecureField(model.hasSavedToken ? "Saved. Type to replace it." : "Access token", text: $model.token)
@@ -124,6 +130,11 @@ struct TerminalSetupSections: View {
             Button("Save and connect") { Task { await model.save() } }
                 .disabled(model.isSaving)
                 .accessibilityIdentifier("terminalSave")
+            if model.hasEdits {
+                Button("Discard changes", role: .destructive) { Task { await model.discardChanges() } }
+                    .disabled(model.isSaving)
+                    .accessibilityIdentifier("terminalDiscard")
+            }
         } footer: {
             if let problem = model.problem {
                 Text(problem).foregroundStyle(.red).accessibilityIdentifier("terminalProblem")
